@@ -1688,3 +1688,136 @@ def test_soft_pen_multiply_followed_by_layer_composite_matches_csp_faint_ink():
         f"(~0.72); got {out_lum:.3f} — too dark means saturation still "
         f"collapses to pitch black, too light means the scale undershoots"
     )
+
+
+# ---------------------------------------------------------------------------
+# _soft_pen_multiply_or_fallback cascade damping — Issue #44 Phase B3
+# ---------------------------------------------------------------------------
+
+
+def test_soft_pen_multiply_no_cascade_uses_base_scale():
+    """Depth=0 (no MULTIPLY ancestors) keeps the Phase B baseline scale."""
+    brush = types.SimpleNamespace(
+        composite_mode=2,
+        hardness=0.01,
+        pattern_style=0,
+        texture_pattern=0,
+    )
+    buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)
+    stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)
+    from clip_tools.rendering import (
+        SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE,
+        _soft_pen_multiply_or_fallback,
+    )
+
+    _soft_pen_multiply_or_fallback(
+        brush, buf, stroke_alpha, (0, 0, 0), multiply_cascade_depth=0
+    )
+    assert buf[0, 0, 3] == pytest.approx(SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE)
+
+
+def test_soft_pen_multiply_cascade_depth_1_damps_scale():
+    """Depth=1 (one MULTIPLY ancestor) damps the scale by one factor."""
+    from clip_tools.rendering import (
+        SOFT_PEN_MULTIPLY_CASCADE_DAMPING,
+        SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE,
+        _soft_pen_multiply_or_fallback,
+    )
+
+    brush = types.SimpleNamespace(
+        composite_mode=2,
+        hardness=0.01,
+        pattern_style=0,
+        texture_pattern=0,
+    )
+    buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)
+    stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)
+    _soft_pen_multiply_or_fallback(
+        brush, buf, stroke_alpha, (0, 0, 0), multiply_cascade_depth=1
+    )
+    expected = SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE * SOFT_PEN_MULTIPLY_CASCADE_DAMPING
+    assert buf[0, 0, 3] == pytest.approx(expected)
+
+
+def test_soft_pen_multiply_cascade_depth_2_damps_twice():
+    """Depth=2 (two MULTIPLY ancestors, Y4 LOSS case) applies damping squared."""
+    from clip_tools.rendering import (
+        SOFT_PEN_MULTIPLY_CASCADE_DAMPING,
+        SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE,
+        _soft_pen_multiply_or_fallback,
+    )
+
+    brush = types.SimpleNamespace(
+        composite_mode=2,
+        hardness=0.01,
+        pattern_style=0,
+        texture_pattern=0,
+    )
+    buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)
+    stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)
+    _soft_pen_multiply_or_fallback(
+        brush, buf, stroke_alpha, (0, 0, 0), multiply_cascade_depth=2
+    )
+    expected = (
+        SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE * SOFT_PEN_MULTIPLY_CASCADE_DAMPING**2
+    )
+    assert buf[0, 0, 3] == pytest.approx(expected)
+
+
+def test_compute_multiply_cascade_depths_empty_dfs():
+    """Missing Layer or VectorObjectList returns empty dict (safe default)."""
+    import pandas as pd
+    from clip_tools.rendering import _compute_multiply_cascade_depths
+
+    assert _compute_multiply_cascade_depths({}) == {}
+    assert _compute_multiply_cascade_depths({"Layer": pd.DataFrame()}) == {}
+
+
+def test_compute_multiply_cascade_depths_single_vector_in_cascade():
+    """Minimal synthetic layer tree: vector under MULTIPLY + MULTIPLY cascade
+    returns depth 2 for that vector's key."""
+    import pandas as pd
+    from clip_tools.rendering import _compute_multiply_cascade_depths
+
+    # Layer tree: root(folder) -> LOSS(MUL folder) -> A(MUL folder) -> leaf
+    layer_df = pd.DataFrame(
+        [
+            # root
+            {
+                "MainId": 1,
+                "LayerFolder": 0x11,
+                "LayerFirstChildIndex": 2,
+                "LayerNextIndex": 0,
+                "LayerComposite": 0,
+            },
+            # LOSS (MULTIPLY, first child under root)
+            {
+                "MainId": 2,
+                "LayerFolder": 0x11,
+                "LayerFirstChildIndex": 3,
+                "LayerNextIndex": 0,
+                "LayerComposite": 2,
+            },
+            # A (MULTIPLY, first child under LOSS)
+            {
+                "MainId": 3,
+                "LayerFolder": 0x11,
+                "LayerFirstChildIndex": 4,
+                "LayerNextIndex": 0,
+                "LayerComposite": 2,
+            },
+            # leaf (NORMAL vector, child under A)
+            {
+                "MainId": 4,
+                "LayerFolder": 0x0,
+                "LayerFirstChildIndex": 0,
+                "LayerNextIndex": 0,
+                "LayerComposite": 0,
+            },
+        ]
+    )
+    vector_df = pd.DataFrame([{"VectorData": b"extvec001", "LayerId": 4}])
+    dfs = {"Layer": layer_df, "VectorObjectList": vector_df}
+    depths = _compute_multiply_cascade_depths(dfs)
+    # Leaf (depth 0 itself) + A (MUL, +1) + LOSS (MUL, +1) = 2
+    assert depths["extvec001"] == 2

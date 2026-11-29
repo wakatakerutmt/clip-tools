@@ -60,12 +60,13 @@ _WORKER_CTX: Dict[str, Any] = {}
 
 
 def _rasterize_vectors_worker_init(
-    canvas_shape, brush_styles, pattern_images, dfs
+    canvas_shape, brush_styles, pattern_images, dfs, multiply_cascade_depths
 ) -> None:
     _WORKER_CTX["canvas_shape"] = canvas_shape
     _WORKER_CTX["brush_styles"] = brush_styles
     _WORKER_CTX["pattern_images"] = pattern_images
     _WORKER_CTX["dfs"] = dfs
+    _WORKER_CTX["multiply_cascade_depths"] = multiply_cascade_depths
 
 
 def _rasterize_one(args):
@@ -77,10 +78,17 @@ def _rasterize_one(args):
     brush_styles = _WORKER_CTX["brush_styles"]
     pattern_images = _WORKER_CTX["pattern_images"]
     dfs = _WORKER_CTX["dfs"]
+    multiply_cascade_depths = _WORKER_CTX.get("multiply_cascade_depths", {})
+    depth = multiply_cascade_depths.get(key, 0)
 
     strokes = parse_vector_binary(value)
     rendered, skipped = render_vector_line_stamp(
-        strokes, canvas_shape, brush_styles, pattern_images, dfs
+        strokes,
+        canvas_shape,
+        brush_styles,
+        pattern_images,
+        dfs,
+        multiply_cascade_depth=depth,
     )
     if skipped:
         poly = rasterize_polylines(skipped, canvas_shape, brush_styles)
@@ -597,6 +605,14 @@ def composite_alpha_onto(
 
 SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD = 0.1
 SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE = 0.37
+# When a soft-pen MULTIPLY stroke's layer sits under one or more
+# MULTIPLY blend groups, downstream per-layer MULTIPLY composites
+# amplify the stroke's colored contribution (CSP's layer blend math
+# with a non-black source intensifies hue on each cascade). Scale
+# ``stroke_alpha`` by this factor per MULTIPLY ancestor to counter the
+# amplification and keep colored strokes (e.g. Y4 LOSS/A2 cyan) at
+# roughly the GT-measured saturation level.
+SOFT_PEN_MULTIPLY_CASCADE_DAMPING = 0.7
 
 
 def _soft_pen_multiply_or_fallback(
@@ -604,6 +620,7 @@ def _soft_pen_multiply_or_fallback(
     buf_region: np.ndarray,
     stroke_alpha: np.ndarray,
     color: Tuple[int, int, int],
+    multiply_cascade_depth: int = 0,
 ) -> None:
     """Composite a composite_mode=2 (MULTIPLY) brush stroke into a layer
     buffer. Soft-pen variants take an OVER path; harder brushes keep the
@@ -655,7 +672,10 @@ def _soft_pen_multiply_or_fallback(
     pipeline more than this scoped fix can safely cover in a single PR.
     """
     if brush.hardness < SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD:
-        stroke_alpha *= SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE
+        scale = SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE
+        if multiply_cascade_depth > 0:
+            scale *= SOFT_PEN_MULTIPLY_CASCADE_DAMPING**multiply_cascade_depth
+        stroke_alpha *= scale
         composite_alpha_onto(buf_region, stroke_alpha, color)
     else:
         multiply_alpha_onto(buf_region, stroke_alpha, color)
@@ -1452,6 +1472,7 @@ def render_vector_line_stamp(
     brush_styles: Optional[pd.DataFrame],
     pattern_images: Dict[int, np.ndarray],
     dfs: Dict[str, pd.DataFrame],
+    multiply_cascade_depth: int = 0,
 ) -> Tuple[Optional[np.ndarray], List[VectorStroke]]:
     """Line-stamp renderer: walk each stroke's sampled path, stamp brush texture.
 
@@ -1899,7 +1920,13 @@ def render_vector_line_stamp(
             # and Multiply (2) are observed on sen/nuri brushes in the
             # fixture set, and only Multiply changes behavior from OVER.
             if brush.composite_mode == 2:
-                _soft_pen_multiply_or_fallback(brush, buf_region, stroke_alpha, color)
+                _soft_pen_multiply_or_fallback(
+                    brush,
+                    buf_region,
+                    stroke_alpha,
+                    color,
+                    multiply_cascade_depth=multiply_cascade_depth,
+                )
             else:
                 composite_alpha_onto(buf_region, stroke_alpha, color)
 
@@ -1958,6 +1985,90 @@ def render_vector_line_stamp(
     return rendered, skipped
 
 
+def _compute_multiply_cascade_depths(
+    dfs: Dict[str, pd.DataFrame],
+) -> Dict[str, int]:
+    """Return ``{vector_data_key: number of MULTIPLY blend ancestors}``.
+
+    Keys are the ``clip_data`` dict keys that ``rasterize_vectors``
+    iterates (``VectorObjectList.VectorData`` external-id strings).
+    Depth counts MULTIPLY (``LayerComposite == 2``) on the vector's
+    owning layer itself and every ancestor group. A leaf under
+    ``LOSS[MUL] -> A[MUL]`` returns 2; under a single MULTIPLY group
+    returns 1; otherwise 0.
+
+    Used by ``_soft_pen_multiply_or_fallback`` to dampen colored stroke
+    saturation under MULTIPLY cascades, countering the compositor's
+    hue-amplification effect on non-black sources (Y4 LOSS/A2 cyan
+    appeared over-saturated vs CSP GT; Issue #44 Phase B3).
+
+    Returns ``{}`` on missing tables; callers treat a miss as depth 0.
+    """
+    layer_df = dfs.get("Layer")
+    vector_df = dfs.get("VectorObjectList")
+    if (
+        layer_df is None
+        or len(layer_df) == 0
+        or vector_df is None
+        or len(vector_df) == 0
+    ):
+        return {}
+
+    main_ids = layer_df["MainId"].to_list()
+    layer_folder = layer_df["LayerFolder"].to_list()
+    first_child = layer_df["LayerFirstChildIndex"].to_list()
+    next_idx = layer_df["LayerNextIndex"].to_list()
+    composite = layer_df["LayerComposite"].to_list()
+
+    id_to_pos = {mid: i for i, mid in enumerate(main_ids)}
+    parent_of: Dict[int, int] = {}
+    for i, mid in enumerate(main_ids):
+        if not (int(layer_folder[i]) & 0x10):  # LayerFolderBit.IS_FOLDER
+            continue
+        child_id = int(first_child[i])
+        while child_id != 0:
+            parent_of[child_id] = mid
+            pos = id_to_pos.get(child_id)
+            if pos is None:
+                break
+            child_id = int(next_idx[pos])
+
+    MULTIPLY_VALUE = 2  # LayerComposite.MULTIPLY
+
+    def count_cascade(mid: int) -> int:
+        n = 0
+        pos = id_to_pos.get(mid)
+        if pos is not None and int(composite[pos]) == MULTIPLY_VALUE:
+            n += 1
+        parent = parent_of.get(mid, 0)
+        while parent != 0:
+            p_pos = id_to_pos.get(parent)
+            if p_pos is None:
+                break
+            if int(composite[p_pos]) == MULTIPLY_VALUE:
+                n += 1
+            parent = parent_of.get(parent, 0)
+        return n
+
+    layer_id_to_depth = {mid: count_cascade(mid) for mid in main_ids}
+    result: Dict[str, int] = {}
+    for vdata, lid in zip(
+        vector_df["VectorData"].to_list(), vector_df["LayerId"].to_list()
+    ):
+        if vdata is None:
+            continue
+        try:
+            key = (
+                vdata.decode("ascii")
+                if isinstance(vdata, (bytes, bytearray))
+                else str(vdata)
+            )
+        except UnicodeDecodeError:
+            continue
+        result[key] = layer_id_to_depth.get(int(lid), 0)
+    return result
+
+
 def rasterize_vectors(
     clip_data: Dict[str, Union[Dict[int, bytes], bytes, np.ndarray]],
     dfs: Dict[str, pd.DataFrame],
@@ -1980,6 +2091,7 @@ def rasterize_vectors(
     """
     brush_styles = dfs.get("BrushStyle")
     pattern_images = extract_brush_pattern_images(clip_data, dfs)
+    multiply_cascade_depths = _compute_multiply_cascade_depths(dfs)
 
     # Collect vector tasks up front so we know whether to parallelize.
     tasks = [
@@ -2011,9 +2123,15 @@ def rasterize_vectors(
 
     if not use_parallel:
         for key, value in tasks:
+            depth = multiply_cascade_depths.get(key, 0)
             strokes = parse_vector_binary(value)
             rendered, skipped = render_vector_line_stamp(
-                strokes, canvas_shape, brush_styles, pattern_images, dfs
+                strokes,
+                canvas_shape,
+                brush_styles,
+                pattern_images,
+                dfs,
+                multiply_cascade_depth=depth,
             )
             if skipped:
                 poly = rasterize_polylines(skipped, canvas_shape, brush_styles)
@@ -2046,7 +2164,13 @@ def rasterize_vectors(
     with ProcessPoolExecutor(
         max_workers=workers,
         initializer=_rasterize_vectors_worker_init,
-        initargs=(canvas_shape, brush_styles, pattern_images, dfs),
+        initargs=(
+            canvas_shape,
+            brush_styles,
+            pattern_images,
+            dfs,
+            multiply_cascade_depths,
+        ),
     ) as pool:
         for key, rendered in pool.map(_rasterize_one, tasks):
             clip_data[key] = rendered
