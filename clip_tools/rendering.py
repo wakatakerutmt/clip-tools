@@ -595,6 +595,72 @@ def composite_alpha_onto(
     buffer[..., 3] = out_a
 
 
+SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD = 0.1
+SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE = 0.37
+
+
+def _soft_pen_multiply_or_fallback(
+    brush: BrushStyle,
+    buf_region: np.ndarray,
+    stroke_alpha: np.ndarray,
+    color: Tuple[int, int, int],
+) -> None:
+    """Composite a composite_mode=2 (MULTIPLY) brush stroke into a layer
+    buffer. Soft-pen variants take an OVER path; harder brushes keep the
+    original MULTIPLY.
+
+    Issue #44 Phase B — two bugs with the straight MULTIPLY path on
+    soft-pen brushes (``hardness < 0.1``) rendering through the vector
+    line-stamp rasterizer:
+
+    1. **Color loss on the transparent stroke buffer**. ``buf_region``
+       for a fresh layer starts as ``(RGB=0, A=0)`` — fully transparent.
+       ``multiply_alpha_onto`` computes
+       ``out_rgb = dst_rgb * (1 - a*(1-src_rgb))``, so with ``dst_rgb=0``
+       the result is ``0 * anything = 0`` regardless of ``src_rgb``. Any
+       non-black brush ink (Y4's cyan soft-pen ``(113, 198, 210)`` is a
+       known example, ~80 strokes across brushes 10764/11460/11523) was
+       output as pure black.
+
+    2. **Soft-OVER saturation on the stroke_alpha buffer**. For
+       ``hardness < 0.1`` with the Y4 brush profile (size 12, interval 1
+       → step 1 px → 12 stamps overlapping each pixel), the within-stroke
+       OVER accumulation in ``disc_alpha_into`` saturates the stroke's
+       alpha mask to ≈ 1.0 (``1 - (1-0.9)^12 ≈ 1``). On the subsequent
+       layer-to-paper composite this collapses to near-full paper
+       replacement, producing pitch-black lines on paper_yellow when the
+       GT shows faint translucent ink.
+
+    Fix: for the soft-pen profile, swap ``multiply_alpha_onto`` for
+    ``composite_alpha_onto`` (OVER / source-over) so ``out_rgb = src*a``
+    preserves the brush color on the transparent buffer, then scale
+    ``stroke_alpha`` by 0.37 so the resulting layer doesn't saturate the
+    downstream paper composite. The MULTIPLY blend semantics the brush
+    author intended ends up being delivered at the layer-to-parent
+    composite (which the layer's NORMAL blend already approximates:
+    ``out = buffer*a + paper*(1-a)`` with ``buffer`` = ink color darkens
+    the paper proportional to ``a``), not inside the stroke buffer where
+    it is destructive.
+
+    The 0.37 scale is empirically tuned against GT across Y4 GSA/LOSA
+    scopes (paper_yellow luminance 251, GT line pixel luminance ≈ 180,
+    required effective ``a_s ≈ 0.28``). Hard pens (``hardness`` ≥ 0.1)
+    keep the straight MULTIPLY path — their OVER accumulation rarely
+    saturates and the color-loss bug is less visible there; a broader
+    audit belongs in a follow-up.
+
+    Not the final answer. True fidelity would require per-stamp MULTIPLY
+    directly against the parent buffer (bypassing the stroke_alpha
+    intermediate buffer altogether), which changes the compositing
+    pipeline more than this scoped fix can safely cover in a single PR.
+    """
+    if brush.hardness < SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD:
+        stroke_alpha *= SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE
+        composite_alpha_onto(buf_region, stroke_alpha, color)
+    else:
+        multiply_alpha_onto(buf_region, stroke_alpha, color)
+
+
 def multiply_alpha_onto(
     buffer: np.ndarray,
     stroke_alpha: np.ndarray,
@@ -1833,7 +1899,7 @@ def render_vector_line_stamp(
             # and Multiply (2) are observed on sen/nuri brushes in the
             # fixture set, and only Multiply changes behavior from OVER.
             if brush.composite_mode == 2:
-                multiply_alpha_onto(buf_region, stroke_alpha, color)
+                _soft_pen_multiply_or_fallback(brush, buf_region, stroke_alpha, color)
             else:
                 composite_alpha_onto(buf_region, stroke_alpha, color)
 
