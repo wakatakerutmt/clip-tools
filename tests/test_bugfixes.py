@@ -32,6 +32,8 @@ import pytest
 from clip_tools.api.clip_layer import ClipLayer
 from clip_tools.composite.compositor import _solid_fill_rgba
 from clip_tools.rendering import (
+    SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD,
+    SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE,
     STAMP_ALPHA_CAP,
     STAMP_PAINT_THRESHOLD,
     _compute_stamp_alpha,
@@ -39,6 +41,7 @@ from clip_tools.rendering import (
     _compute_stamp_size,
     _has_implicit_pressure_flow,
     _sample_paper_grain_patch,
+    _soft_pen_multiply_or_fallback,
     composite_alpha_onto,
     multiply_alpha_onto,
     stamp_pattern,
@@ -1564,3 +1567,124 @@ def test_clipping_group_group_base_falls_back_to_drop():
     )
     # Outside the inner leaf: nothing (clipped dropped, group empty here).
     assert alpha[5, 5, 0] == 0.0, f"outside group: transparent; got {alpha[5, 5, 0]}"
+
+
+# ---------------------------------------------------------------------------
+# _soft_pen_multiply_or_fallback — Issue #44 Phase B
+#
+# Two bugs with the straight multiply_alpha_onto path for soft-pen MULTIPLY
+# brushes (composite_mode=2 + hardness<0.1):
+#   (1) Color loss: MULTIPLY on the transparent stroke buffer zeros RGB
+#       regardless of brush color (dst=0 → dst*anything=0), so Y4's cyan
+#       strokes (113,198,210) rendered as pure black.
+#   (2) OVER-saturation: soft discs with brush_size/interval overlap heavily,
+#       stroke_alpha saturates to ≈1.0, layer composite on paper_yellow
+#       collapses to pitch black instead of GT's faint translucent ink.
+# Fix: soft-pen profile swaps MULTIPLY for OVER (color preserved) and
+# scales stroke_alpha by 0.37 (CSP-derived; keeps ink faint on paper).
+# ---------------------------------------------------------------------------
+
+
+def _soft_pen_multiply_brush() -> object:
+    """Y4 GSA/A/1/line profile (brushes 10678/10790/11445 et al)."""
+    return types.SimpleNamespace(
+        composite_mode=2,
+        hardness=0.01,
+        pattern_style=0,
+        texture_pattern=0,
+    )
+
+
+def _hard_pen_multiply_brush() -> object:
+    """Harder MULTIPLY brush (``hardness`` at or above the threshold) —
+    stays on the straight multiply_alpha_onto path."""
+    return types.SimpleNamespace(
+        composite_mode=2,
+        hardness=SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD,  # exactly at the boundary
+        pattern_style=0,
+        texture_pattern=0,
+    )
+
+
+def test_soft_pen_multiply_preserves_cyan_brush_color():
+    """Core color-loss bug: a cyan brush stroke on a transparent buffer
+    must leave cyan in the buffer, not black."""
+    brush = _soft_pen_multiply_brush()
+    buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)  # fully transparent
+    stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)  # saturated
+    cyan = (113, 198, 210)
+    _soft_pen_multiply_or_fallback(brush, buf, stroke_alpha, cyan)
+    # OVER on transparent + scale=0.37 → out_rgb = src * 0.37
+    r, g, b, a = (float(buf[0, 0, k]) for k in range(4))
+    assert a == pytest.approx(SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE)
+    assert r == pytest.approx(cyan[0] / 255.0, abs=1e-3)
+    assert g == pytest.approx(cyan[1] / 255.0, abs=1e-3)
+    assert b == pytest.approx(cyan[2] / 255.0, abs=1e-3)
+    # Reject the old MULTIPLY-on-transparent behaviour that zeroed RGB
+    assert (r, g, b) != (0.0, 0.0, 0.0)
+
+
+def test_soft_pen_multiply_scales_saturated_alpha():
+    """Soft-OVER saturation bug: a saturated stroke_alpha (1.0) must
+    end up as the scale factor in the buffer, not 1.0 (which would
+    collapse the paper beneath to black on downstream composite)."""
+    brush = _soft_pen_multiply_brush()
+    buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)
+    stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)
+    _soft_pen_multiply_or_fallback(brush, buf, stroke_alpha, (0, 0, 0))
+    assert buf[0, 0, 3] == pytest.approx(SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE)
+
+
+def test_soft_pen_multiply_scales_low_alpha_proportionally():
+    """Scale (vs cap) applies uniformly to low- and high-coverage pixels
+    so the stroke keeps a smooth AA gradient, not a hard cap boundary."""
+    brush = _soft_pen_multiply_brush()
+    buf = _mk_rgba(2, 1, 0.0, 0.0, 0.0, 0.0)
+    stroke_alpha = np.array([[0.5], [0.2]], dtype=np.float32)
+    _soft_pen_multiply_or_fallback(brush, buf, stroke_alpha, (0, 0, 0))
+    assert buf[0, 0, 3] == pytest.approx(0.5 * SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE)
+    assert buf[1, 0, 3] == pytest.approx(0.2 * SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE)
+
+
+def test_soft_pen_multiply_hard_profile_stays_on_multiply_path():
+    """Hardness at or above the threshold keeps the straight MULTIPLY
+    behaviour (dst=0 → RGB=0). This is the fallback branch — the fix is
+    narrowly scoped to the soft-pen profile."""
+    brush = _hard_pen_multiply_brush()
+    buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)
+    stroke_alpha = np.full((1, 1), 0.5, dtype=np.float32)
+    _soft_pen_multiply_or_fallback(brush, buf, stroke_alpha, (128, 128, 128))
+    # multiply_alpha_onto on dst=0 → out_rgb=0 regardless of src
+    assert buf[0, 0, 0] == pytest.approx(0.0)
+    assert buf[0, 0, 1] == pytest.approx(0.0)
+    assert buf[0, 0, 2] == pytest.approx(0.0)
+    assert buf[0, 0, 3] == pytest.approx(0.5)
+
+
+def test_soft_pen_multiply_followed_by_layer_composite_matches_csp_faint_ink():
+    """End-to-end sanity: after the fix writes the stroke into the layer
+    buffer, the resulting NORMAL layer composite onto paper_yellow must
+    produce a faint translucent ink (matching GT), not pitch black.
+
+    Simulates:
+      1. layer buffer starts transparent
+      2. soft-pen stroke of pure black ink lays down with the fix
+      3. layer composites to paper_yellow via NORMAL blend
+    """
+    brush = _soft_pen_multiply_brush()
+    buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)
+    stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)
+    _soft_pen_multiply_or_fallback(brush, buf, stroke_alpha, (0, 0, 0))
+    # Layer composites onto paper_yellow via NORMAL (source-over):
+    #   out = buffer_rgb * buffer_a + paper_rgb * (1 - buffer_a)
+    paper = np.array([255, 255, 219], dtype=np.float32) / 255.0
+    buffer_rgb = buf[0, 0, :3]
+    buffer_a = buf[0, 0, 3]
+    layer_out = buffer_rgb * buffer_a + paper * (1.0 - buffer_a)
+    out_lum = 0.299 * layer_out[0] + 0.587 * layer_out[1] + 0.114 * layer_out[2]
+    # GT lineL on paper_yellow ≈ 0.72 (luminance 180 / 251)
+    assert 0.55 < out_lum < 0.80, (
+        f"faint ink on paper_yellow should land near GT luminance "
+        f"(~0.72); got {out_lum:.3f} — too dark means saturation still "
+        f"collapses to pitch black, too light means the scale undershoots"
+    )
