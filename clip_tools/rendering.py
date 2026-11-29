@@ -595,6 +595,42 @@ def composite_alpha_onto(
     buffer[..., 3] = out_a
 
 
+SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD = 0.1
+SOFT_PEN_MULTIPLY_STROKE_ALPHA_CAP = 0.3
+
+
+def _cap_soft_pen_multiply_stroke_alpha(
+    brush: BrushStyle, stroke_alpha: np.ndarray
+) -> None:
+    """Cap ``stroke_alpha`` in-place for soft-pen MULTIPLY strokes.
+
+    Soft brushes (``hardness < 0.1``) that composite via
+    ``brush.composite_mode == 2`` (MULTIPLY) accumulate per-stamp alpha
+    through within-stroke OVER until the silhouette saturates to peak
+    ≈ 1.0. Applied MULTIPLY on a saturated stroke_alpha then produces
+    near-full darkening: ``out_rgb = dst * (1 - a_s*(1 - src_rgb))``
+    with ``a_s ≈ 1, src_rgb ≈ 0`` collapses to pure black. CSP's native
+    rendering of the same strokes (e.g. Y4_13_302 GSA/A/1/line) shows
+    a faint translucent ink (effective ``a_s ≈ 0.27-0.3``), so the
+    saturated accumulation here is pathological for the MULTIPLY path.
+
+    The cap (0.3, matching the measured CSP effective alpha) limits
+    saturated interiors while preserving low-coverage tails, which keeps
+    thin stroke ends soft instead of hard-clipping them. Narrowed to
+    composite_mode=2 + hardness<0.1 so hard pens and non-MULTIPLY soft
+    brushes (OVER accumulators) stay on their existing path.
+
+    Called by the line-stamp renderer immediately before
+    ``multiply_alpha_onto``. In-place mutation to avoid an extra array
+    allocation inside the per-stroke composite step.
+    """
+    if (
+        brush.composite_mode == 2
+        and brush.hardness < SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD
+    ):
+        np.minimum(stroke_alpha, SOFT_PEN_MULTIPLY_STROKE_ALPHA_CAP, out=stroke_alpha)
+
+
 def multiply_alpha_onto(
     buffer: np.ndarray,
     stroke_alpha: np.ndarray,
@@ -1833,6 +1869,12 @@ def render_vector_line_stamp(
             # and Multiply (2) are observed on sen/nuri brushes in the
             # fixture set, and only Multiply changes behavior from OVER.
             if brush.composite_mode == 2:
+                # Phase B of #44: soft-pen MULTIPLY strokes saturate the
+                # OVER-accumulated stroke_alpha to ≈ 1.0, which makes
+                # MULTIPLY collapse to pitch black (see
+                # ``_cap_soft_pen_multiply_stroke_alpha`` for math /
+                # fixture reference).
+                _cap_soft_pen_multiply_stroke_alpha(brush, stroke_alpha)
                 multiply_alpha_onto(buf_region, stroke_alpha, color)
             else:
                 composite_alpha_onto(buf_region, stroke_alpha, color)

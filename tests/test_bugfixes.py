@@ -32,8 +32,11 @@ import pytest
 from clip_tools.api.clip_layer import ClipLayer
 from clip_tools.composite.compositor import _solid_fill_rgba
 from clip_tools.rendering import (
+    SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD,
+    SOFT_PEN_MULTIPLY_STROKE_ALPHA_CAP,
     STAMP_ALPHA_CAP,
     STAMP_PAINT_THRESHOLD,
+    _cap_soft_pen_multiply_stroke_alpha,
     _compute_stamp_alpha,
     _compute_stamp_dimensions,
     _compute_stamp_size,
@@ -1491,3 +1494,112 @@ def test_clipping_group_group_base_falls_back_to_drop():
     )
     # Outside the inner leaf: nothing (clipped dropped, group empty here).
     assert alpha[5, 5, 0] == 0.0, f"outside group: transparent; got {alpha[5, 5, 0]}"
+
+
+# ---------------------------------------------------------------------------
+# _cap_soft_pen_multiply_stroke_alpha: Issue #44 Phase B
+#
+# Soft-pen MULTIPLY strokes (composite_mode=2 + hardness<0.1) accumulate
+# per-stamp alpha via within-stroke OVER until the silhouette peaks at
+# ≈ 1.0. Applied MULTIPLY on a saturated stroke_alpha collapses to pitch
+# black. kakidashi-kun GSA/A1 CLIP output measured -83 lum darker than
+# CSP native (GT) on these brushes; the cap limits saturated interiors
+# to a_s = 0.3 (matching CSP effective alpha).
+# ---------------------------------------------------------------------------
+
+
+def _soft_pen_multiply_brush() -> object:
+    """Namespace mirroring the Y4 GSA/A1 line brush profile: standard pen
+    (pattern_style=0), composite_mode=2 (MULTIPLY), hardness=0.01, no grain."""
+    return types.SimpleNamespace(
+        composite_mode=2,
+        hardness=0.01,
+        pattern_style=0,
+        texture_pattern=0,
+    )
+
+
+def test_cap_soft_pen_multiply_clamps_saturated_stroke_alpha():
+    """Saturated stroke_alpha (1.0) must be capped to the Phase B limit
+    for the matching brush profile."""
+    brush = _soft_pen_multiply_brush()
+    stroke_alpha = np.full((4, 4), 1.0, dtype=np.float32)
+    _cap_soft_pen_multiply_stroke_alpha(brush, stroke_alpha)
+    assert stroke_alpha.max() == pytest.approx(SOFT_PEN_MULTIPLY_STROKE_ALPHA_CAP)
+    assert np.all(stroke_alpha == SOFT_PEN_MULTIPLY_STROKE_ALPHA_CAP)
+
+
+def test_cap_soft_pen_multiply_preserves_low_coverage_tails():
+    """Low-coverage pixels (stroke tails) stay below the cap and must
+    pass through unchanged. Only saturated interiors get clipped."""
+    brush = _soft_pen_multiply_brush()
+    stroke_alpha = np.array([0.05, 0.15, 0.3, 0.7, 1.0], dtype=np.float32)
+    _cap_soft_pen_multiply_stroke_alpha(brush, stroke_alpha)
+    assert stroke_alpha[0] == pytest.approx(0.05)
+    assert stroke_alpha[1] == pytest.approx(0.15)
+    assert stroke_alpha[2] == pytest.approx(0.3)
+    assert stroke_alpha[3] == pytest.approx(SOFT_PEN_MULTIPLY_STROKE_ALPHA_CAP)
+    assert stroke_alpha[4] == pytest.approx(SOFT_PEN_MULTIPLY_STROKE_ALPHA_CAP)
+
+
+def test_cap_soft_pen_multiply_skips_hard_pens():
+    """Hard pens (hardness >= the threshold) use pure OVER accumulation
+    that rarely saturates; the cap must not reach them."""
+    brush = types.SimpleNamespace(
+        composite_mode=2,
+        hardness=SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD,  # equal to threshold → skip
+        pattern_style=0,
+        texture_pattern=0,
+    )
+    stroke_alpha = np.full((2, 2), 1.0, dtype=np.float32)
+    _cap_soft_pen_multiply_stroke_alpha(brush, stroke_alpha)
+    assert np.all(stroke_alpha == 1.0), "hardness >= threshold must not be capped"
+
+
+def test_cap_soft_pen_multiply_skips_normal_composite():
+    """OVER-composite brushes (composite_mode=0) use Porter-Duff OVER
+    which doesn't suffer from the MULTIPLY saturation collapse — the
+    cap is specifically for composite_mode=2 and must not fire here."""
+    brush = types.SimpleNamespace(
+        composite_mode=0,
+        hardness=0.01,
+        pattern_style=0,
+        texture_pattern=0,
+    )
+    stroke_alpha = np.full((2, 2), 1.0, dtype=np.float32)
+    _cap_soft_pen_multiply_stroke_alpha(brush, stroke_alpha)
+    assert np.all(stroke_alpha == 1.0), "composite_mode != 2 must not be capped"
+
+
+def test_cap_soft_pen_multiply_followed_by_multiply_matches_csp_target():
+    """End-to-end sanity: saturated stroke_alpha + cap + multiply_alpha_onto
+    produces an output close to the CSP-measured target (effective a_s
+    ≈ 0.3 against a paper-tone dst).
+
+    The point of the cap is this exact pipeline, so the test asserts the
+    output dst that a real line pixel would end up at, not just the
+    intermediate clip. Without the cap, dst would collapse to pitch
+    black (dst * (1 - 1 * (1 - 0)) = 0)."""
+    brush = _soft_pen_multiply_brush()
+    paper_rgb = (255, 255, 219)  # Y4 GSA paper_yellow tone
+    buf = _mk_rgba(
+        1, 1, paper_rgb[0] / 255.0, paper_rgb[1] / 255.0, paper_rgb[2] / 255.0, 1.0
+    )
+    stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)  # pre-cap saturated
+    _cap_soft_pen_multiply_stroke_alpha(brush, stroke_alpha)
+    multiply_alpha_onto(buf, stroke_alpha, (0, 0, 0))  # black ink
+    # With a_s capped to 0.3 and src=(0,0,0):
+    #   out_r = 255/255 * (1 - 0.3 * (1 - 0)) = 1.0 * 0.7 = 0.7  → 178
+    #   out_g = same as r  → 178
+    #   out_b = 219/255 * 0.7 ≈ 0.6  → 153
+    # Target luminance with 0.299R + 0.587G + 0.114B:
+    #   = 0.299*0.7 + 0.587*0.7 + 0.114*0.6 ≈ 0.69 (vs no-cap ≈ 0.0)
+    out_lum = 0.299 * buf[0, 0, 0] + 0.587 * buf[0, 0, 1] + 0.114 * buf[0, 0, 2]
+    assert out_lum > 0.5, (
+        f"capped soft-pen MULTIPLY must leave the stroke visibly translucent "
+        f"on a bright paper; got luminance {out_lum:.3f}, would be ~0.0 without the cap"
+    )
+    assert out_lum < 0.8, (
+        f"cap must still produce a visible darkening on paper; got {out_lum:.3f}, "
+        f"an uncapped non-multiplying path would leave the pixel near 1.0"
+    )
