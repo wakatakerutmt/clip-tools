@@ -678,6 +678,12 @@ def _soft_pen_multiply_or_fallback(
         stroke_alpha *= scale
         composite_alpha_onto(buf_region, stroke_alpha, color)
     else:
+        # Medium hardness cmode=2 brush under MULTIPLY cascade: pre-boost
+        # stroke_alpha to compensate for CSP's layer-aware density. Target:
+        # LOSS/A/1 pencil sketches (brushes 10948/10945/10939 etc.) which
+        # read ~1.8x too light vs GT without this boost.
+        if multiply_cascade_depth > 0:
+            stroke_alpha = np.clip(stroke_alpha * 2.0, 0.0, 1.0).astype(np.float32)
         multiply_alpha_onto(buf_region, stroke_alpha, color)
 
 

@@ -1821,3 +1821,49 @@ def test_compute_multiply_cascade_depths_single_vector_in_cascade():
     depths = _compute_multiply_cascade_depths(dfs)
     # Leaf (depth 0 itself) + A (MUL, +1) + LOSS (MUL, +1) = 2
     assert depths["extvec001"] == 2
+
+
+def test_medium_cmode2_cascade_boosts_stroke_alpha():
+    """Medium hardness (0.1 <= h < 0.9) composite_mode=2 brush under MULTIPLY
+    cascade (depth > 0) pre-boosts stroke_alpha 2x before multiply_alpha_onto
+    is called. Target: LOSS/A/1 pencil sketches (brush 10948 hardness=0.2,
+    cmode=2) rendered ~2x too light in the stroke_alpha buffer when depth>0.
+    """
+    brush = types.SimpleNamespace(composite_mode=2, hardness=0.2)
+    buf = np.zeros((1, 1, 4), dtype=np.float32)
+    stroke_alpha = np.array([[0.3]], dtype=np.float32)
+    color = np.array([0, 0, 0], dtype=np.uint8)
+    _soft_pen_multiply_or_fallback(
+        brush, buf, stroke_alpha, color, multiply_cascade_depth=2
+    )
+    # 2x boost: 0.3 * 2 = 0.6; buffer alpha should reflect that amplified stroke
+    assert buf[0, 0, 3] == pytest.approx(0.6, rel=0.05)
+
+
+def test_medium_cmode2_no_cascade_leaves_stroke_alpha_unboosted():
+    """When depth == 0 (not under MULTIPLY cascade), medium cmode=2 brush
+    takes the plain multiply_alpha_onto path — stroke_alpha is NOT boosted,
+    preserving GSA/LOSA scopes that don't live under MULTIPLY groups.
+    """
+    brush = types.SimpleNamespace(composite_mode=2, hardness=0.2)
+    buf = np.zeros((1, 1, 4), dtype=np.float32)
+    stroke_alpha = np.array([[0.3]], dtype=np.float32)
+    color = np.array([0, 0, 0], dtype=np.uint8)
+    _soft_pen_multiply_or_fallback(
+        brush, buf, stroke_alpha, color, multiply_cascade_depth=0
+    )
+    # No boost: alpha stays at 0.3
+    assert buf[0, 0, 3] == pytest.approx(0.3, rel=0.05)
+
+
+def test_medium_cmode2_cascade_boost_clips_to_1():
+    """2x boost is clipped to [0, 1]: stroke_alpha 0.7 → 1.4 → clip to 1.0,
+    so already-strong strokes don't overshoot."""
+    brush = types.SimpleNamespace(composite_mode=2, hardness=0.2)
+    buf = np.zeros((1, 1, 4), dtype=np.float32)
+    stroke_alpha = np.array([[0.7]], dtype=np.float32)
+    color = np.array([0, 0, 0], dtype=np.uint8)
+    _soft_pen_multiply_or_fallback(
+        brush, buf, stroke_alpha, color, multiply_cascade_depth=1
+    )
+    assert buf[0, 0, 3] == pytest.approx(1.0, rel=0.01)
