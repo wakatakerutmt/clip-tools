@@ -153,14 +153,9 @@ CANVAS_IGNORED_COLUMNS = frozenset(
         "OnionSkinUseOpacity",
         "OnionSkinStartOpacity",
         "OnionSkinStepOpaciy",  # CSP misspelling — column name is verbatim
-        "OnionSkinUseColor",
-        "OnionSkinHalfColor",
-        "OnionSkinFrontColorRed",
-        "OnionSkinFrontColorGreen",
-        "OnionSkinFrontColorBlue",
-        "OnionSkinBehindColorRed",
-        "OnionSkinBehindColorGreen",
-        "OnionSkinBehindColorBlue",
+        # NOTE: `OnionSkin*Color*` are NOT in this ignore set — they drive
+        # the light-table tint applied to layers with `light_table_info`
+        # (Issue #61). See `CanvasRecord.onion_skin_*` below.
         "CanvasWorkTime",
         "TimeLineFrameDisplay",
         "TimeLineEditMode",
@@ -250,9 +245,31 @@ CANVAS_IGNORED_COLUMNS = frozenset(
 )
 
 
+def _onion_skin_byte(row, col):
+    """Normalize a `Canvas.OnionSkin*Color*` uint32 (0..0xFFFFFFFF) to a
+    byte (0..255). CSP stores each RGB channel as a full-range unsigned
+    32-bit intensity; dividing by the max gives the fraction, then scale
+    to byte range. Returns 0 when the column is missing / NULL."""
+    val = row.get(col) if hasattr(row, "get") else None
+    try:
+        val = int(val) if val is not None else 0
+    except (TypeError, ValueError):
+        return 0
+    if val <= 0:
+        return 0
+    return int(round(val / 0xFFFFFFFF * 255))
+
+
 @dataclass
 class CanvasRecord:
-    """A row of the `Canvas` table — global canvas geometry + DPI."""
+    """A row of the `Canvas` table — global canvas geometry + DPI.
+
+    The ``onion_skin_*`` fields carry CSP's light-table / onion-skin
+    tint settings (Issue #61). ``onion_skin_use_color`` gates whether
+    the tint applies; the two color triples are the "Behind" (previous
+    frame, typically red) and "Front" (next frame, typically blue)
+    colors CSP applies to layers with ``light_table_info`` metadata.
+    """
 
     pw_id: int
     main_id: int
@@ -265,6 +282,10 @@ class CanvasRecord:
     canvas_current_layer: int  # FK into Layer.MainId — UI selection
     brush_style_manager: int  # FK into BrushStyleManager.MainId
     canvas_3d_model_data_loader_index: int
+    onion_skin_use_color: int = 0  # 0 or 1
+    onion_skin_half_color: int = 0
+    onion_skin_behind_color: Tuple[int, int, int] = (0, 0, 0)  # RGB bytes 0..255
+    onion_skin_front_color: Tuple[int, int, int] = (0, 0, 0)
 
     @classmethod
     def from_row(cls, row) -> "CanvasRecord":
@@ -280,8 +301,32 @@ class CanvasRecord:
             "CanvasCurrentLayer",
             "BrushStyleManager",
             "Canvas3DModelDataLoaderIndex",
+            "OnionSkinUseColor",
+            "OnionSkinHalfColor",
+            "OnionSkinFrontColorRed",
+            "OnionSkinFrontColorGreen",
+            "OnionSkinFrontColorBlue",
+            "OnionSkinBehindColorRed",
+            "OnionSkinBehindColorGreen",
+            "OnionSkinBehindColorBlue",
         }
         check_unknown(row, known, CANVAS_IGNORED_COLUMNS, "CanvasRecord")
+        use_color = (
+            as_int(row, "OnionSkinUseColor") if "OnionSkinUseColor" in row else 0
+        )
+        half_color = (
+            as_int(row, "OnionSkinHalfColor") if "OnionSkinHalfColor" in row else 0
+        )
+        behind = (
+            _onion_skin_byte(row, "OnionSkinBehindColorRed"),
+            _onion_skin_byte(row, "OnionSkinBehindColorGreen"),
+            _onion_skin_byte(row, "OnionSkinBehindColorBlue"),
+        )
+        front = (
+            _onion_skin_byte(row, "OnionSkinFrontColorRed"),
+            _onion_skin_byte(row, "OnionSkinFrontColorGreen"),
+            _onion_skin_byte(row, "OnionSkinFrontColorBlue"),
+        )
         return cls(
             pw_id=as_int(row, "_PW_ID"),
             main_id=as_int(row, "MainId"),
@@ -296,6 +341,10 @@ class CanvasRecord:
             canvas_3d_model_data_loader_index=as_int(
                 row, "Canvas3DModelDataLoaderIndex"
             ),
+            onion_skin_use_color=use_color,
+            onion_skin_half_color=half_color,
+            onion_skin_behind_color=behind,
+            onion_skin_front_color=front,
         )
 
 
