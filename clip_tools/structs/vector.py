@@ -35,6 +35,11 @@ def parse_vector_binary(vb: bytes) -> List[VectorStroke]:
     - 88-byte stroke header: magic(16) + n_ctrl/header_id(8) + bbox(16) +
       primary_color(12) + secondary_color(12) + stroke_opacity_f64(8) +
       brush_id_u32(4) + base_brush_size_f64(8) + random_seed_u32(4).
+    - 92-byte stroke header (newer CSP): identical, except the magic reads
+      ``(92, 76, ctrl_size, 88)`` and one extra u32 sits between
+      stroke_opacity_f64 and brush_id_u32 (observed 0, not consumed).
+    - Magic = ``(header_size, header_size - 16, ctrl_size, 88)`` where
+      ``ctrl_size`` is 88 (STANDARD) / 104 (CURVE) / 120 (BEZIER).
     - Per control (88 bytes main, plus extras for CURVE/BEZIER):
         +0x00 f64  point.x
         +0x08 f64  point.y
@@ -70,11 +75,14 @@ def parse_vector_binary(vb: bytes) -> List[VectorStroke]:
     while pos < n - 8:
         data, pos = read_binary_spec(vb, header_spec, pos)
 
-        if data == (88, 72, 120, 88):
+        header_size = data[0]
+        if header_size not in (88, 92) or data[1] != header_size - 16 or data[3] != 88:
+            break
+        if data[2] == 120:
             vtype = VectorType.BEZIER
-        elif data == (88, 72, 104, 88):
+        elif data[2] == 104:
             vtype = VectorType.CURVE
-        elif data == (88, 72, 88, 88):
+        elif data[2] == 88:
             vtype = VectorType.STANDARD
         else:
             break
@@ -100,6 +108,11 @@ def parse_vector_binary(vb: bytes) -> List[VectorStroke]:
 
         data, pos = read_binary_spec(vb, double_spec, pos)
         stroke_opacity = data[0]
+
+        if header_size == 92:
+            # Newer CSP inserts one u32 before brush_id (observed 0; meaning
+            # unknown, not consumed by the renderer).
+            pos += 4
 
         data, pos = read_binary_spec(vb, uint_spec, pos)
         brush_id = data[0]
