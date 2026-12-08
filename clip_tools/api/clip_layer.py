@@ -35,6 +35,7 @@ class ClipLayer:
         canvas_size: Tuple[int, int],
         layer_map: Optional[Dict[int, int]] = None,
         instance_map: Optional[Dict[int, "ClipLayer"]] = None,
+        canvas_record=None,
     ):
         """
         Args:
@@ -49,11 +50,17 @@ class ClipLayer:
                 walks look up here so every reference to the same layer is
                 the same Python object (identity semantics match psd-tools).
                 Passing ``None`` at the root starts a fresh map.
+            canvas_record: Optional :class:`CanvasRecord` — the single row of
+                the Canvas table carrying onion-skin tint settings. Attached
+                to every layer so the compositor can look up
+                ``canvas_record.onion_skin_behind_color`` when rendering a
+                layer with ``light_table_info`` (Issue #61).
         """
         self._record = record
         self._idx = idx
         self._raster = raster
         self._canvas_size = canvas_size
+        self._canvas_record = canvas_record
 
         self._text_attrs = None
         self._resizable_image_attrs = None
@@ -100,6 +107,7 @@ class ClipLayer:
                     self._canvas_size,
                     self._layer_map,
                     self._instance_map,
+                    canvas_record=self._canvas_record,
                 )
             )
 

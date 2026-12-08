@@ -160,7 +160,10 @@ def process_chunk_binary(
                     data_binary_str, block_test_spec, chunk_pos
                 )
 
-                if data == (88, 72):
+                # Vector blob magic: (header_size, header_size - 16). Older
+                # CSP writes an 88-byte stroke header, newer CSP a 92-byte
+                # one (see parse_vector_binary).
+                if data in ((88, 72), (92, 76)):
                     chunk_pos -= 8
                     # Vector blob: store raw bytes; rasterization happens later
                     # once brush patterns (other clip_data entries) are loaded.
