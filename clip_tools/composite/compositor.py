@@ -16,6 +16,7 @@ from PIL import Image
 from clip_tools.composite import utils as cu
 from clip_tools.composite.blend import BLEND_FUNC, normal
 from clip_tools.constants import LayerComposite, LayerFolderBit
+from clip_tools.structs.blob_parsers import parse_light_table_info
 
 try:
     from clip_tools.composite._composite_fast import (
@@ -235,6 +236,18 @@ class Compositor:
         color = rgba[..., :3].astype(np.float32, copy=False)
         alpha = rgba[..., 3:4].astype(np.float32, copy=False)
         shape = alpha.copy()  # Leaves: shape == alpha before opacity.
+        if raster is not None:
+            color = apply_layer_color(layer, color)
+        # Apply CSP light-table / onion-skin tint when both conditions hold:
+        # the layer is marked as a light-table reference (has
+        # `light_table_info` metadata) and the canvas has tinting enabled
+        # (`OnionSkinUseColor=1`). Issue #61 — CSP's PSD export bakes this
+        # tint into the raster, so clip-tools must apply it to match.
+        tint = _onion_skin_tint(layer)
+        if tint is not None:
+            color = np.broadcast_to(
+                np.asarray(tint, dtype=np.float32), color.shape
+            ).copy()
         return color, shape, alpha
 
     def _get_group(
@@ -276,7 +289,7 @@ class Compositor:
         child_bm = _blend_mode(group) if _is_group(group) else LayerComposite.NORMAL
         child_isolated = child_bm != LayerComposite.PASS_THROUGH
 
-        return composite(
+        color, shape, alpha = composite(
             group,
             color=None if child_isolated else backdrop_color,
             alpha=None if child_isolated else backdrop_alpha,
@@ -285,6 +298,17 @@ class Compositor:
             force=self._force,
             as_layer=False,
         )
+        # CSP light-table / onion-skin tint for the WHOLE group output when
+        # the group itself is marked (``light_table_info``). CSP flattens
+        # these folders to a baked tinted raster at PSD export time; we
+        # reproduce the same by overriding the composited RGB channels
+        # with the tint color, preserving the group's own shape/alpha.
+        tint = _onion_skin_tint(group)
+        if tint is not None:
+            color = np.broadcast_to(
+                np.asarray(tint, dtype=np.float32), color.shape
+            ).copy()
+        return color, shape, alpha
 
     def _get_mask(self, layer) -> Tuple[np.ndarray, np.ndarray]:
         """(shape_mask, opacity_mask). clip-tools has no raster mask yet, so ones."""
@@ -515,6 +539,127 @@ def _place_raster_on_canvas(
 def _crop_to_viewport(arr: np.ndarray, viewport: Viewport) -> np.ndarray:
     left, top, right, bottom = viewport
     return arr[top:bottom, left:right]
+
+
+_CEL_NAME_PREFIX = _re_cel_name_prefix = __import__("re").compile(r"^\d")
+
+
+def _is_nested_cel_reference(layer) -> bool:
+    """A CSP cel ("1", "9", "11a", etc.) nested INSIDE another cel is the
+    CSP data shape for a light-table reference — an animation cel that
+    displays the content of another cel for tracing. These are the layers
+    CSP tints with the onion-skin color.
+
+    Top-level cels (child of a letter group like ``A`` / ``B``) carry
+    `light_table_info` too, but as *metadata about their own references*,
+    not as content to be tinted. Those render normally.
+
+    Heuristic: both this layer and its parent have cel-style names
+    (match ``_CEL_NAME_PREFIX`` = starts with a digit).
+    """
+    name = getattr(layer, "name", None)
+    if not name or not _CEL_NAME_PREFIX.match(name):
+        return False
+    parent = getattr(layer, "parent", None)
+    if parent is None:
+        return False
+    pname = getattr(parent, "name", None)
+    if not pname or not _CEL_NAME_PREFIX.match(pname):
+        return False
+    return True
+
+
+def _onion_skin_tint(layer) -> Optional[Tuple[float, float, float]]:
+    """Return the CSP onion-skin/light-table tint color for ``layer`` as
+    float32 RGB (0..1), or ``None`` if no tint applies.
+
+    Preconditions:
+    - layer carries ``light_table_info`` metadata (CSP's marker for the
+      light-table / onion-skin feature) that links to a reference layer
+      (non-empty ``link_layer_id``)
+    - the canvas has ``OnionSkinUseColor=1`` (feature left on by the user)
+    - layer is a *nested cel reference* (see ``_is_nested_cel_reference``):
+      a cel whose parent is also a cel. Top-level cels carry
+      ``light_table_info`` too, but as config about their own references
+      rather than content to be tinted — CSP does not tint those.
+
+    The color is the canvas-level ``OnionSkinBehindColor*`` triple;
+    Front/Behind differentiation would require timeline state clip-tools
+    doesn't carry yet, so Behind — the color CSP shows for previous-frame
+    references and the only one the Issue #61 regression exercises — is
+    used as the default (Issue #61 Phase A).
+    """
+    lti_bytes = getattr(getattr(layer, "metadata", None), "light_table_info", None)
+    if not lti_bytes:
+        return None
+    # CSP also writes a light_table_info record on ordinary cels that are
+    # not registered to any light table: it then has no ``linklayerid``.
+    # Those cels are not tinted, so a non-empty blob is not enough.
+    info = parse_light_table_info(lti_bytes)
+    if info is None or not info.link_layer_id:
+        return None
+    canvas = getattr(layer, "_canvas_record", None)
+    if canvas is None:
+        return None
+    if int(getattr(canvas, "onion_skin_use_color", 0) or 0) != 1:
+        return None
+    if not _is_nested_cel_reference(layer):
+        return None
+    rgb = getattr(canvas, "onion_skin_behind_color", None)
+    if not rgb or len(rgb) != 3:
+        return None
+    return (rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0)
+
+
+def layer_color_rgb(
+    layer,
+) -> Optional[Tuple[Tuple[float, float, float], Tuple[float, float, float]]]:
+    """CSP "layer color" (レイヤーカラー) of a painted layer, or ``None``.
+
+    ``draw_color_enable == 1`` on a layer that is NOT the paper layer
+    (``special_render_type != 20``) means the layer-color toggle is on. CSP
+    then displays (and bakes into PSD export) the layer's pixels remapped
+    between ``draw_color_main_*`` (dark side) and ``draw_color_sub_*`` (light
+    side); alpha is kept. Returns ``(main_rgb, sub_rgb)`` in 0..1. A missing
+    sub color defaults to white.
+
+    Callers must only use this on layers that carry pixels: CSP also writes
+    ``draw_color_enable`` on pixel-less layers to remember a paint color
+    (see ``_solid_fill_rgba``), which has no visible effect.
+    """
+    meta = getattr(layer, "metadata", None)
+    if meta is None:
+        return None
+    if float(getattr(meta, "draw_color_enable", None) or 0.0) != 1.0:
+        return None
+    if float(getattr(meta, "special_render_type", None) or 0.0) == 20.0:
+        return None
+    scale = 1.0 / (2**32 - 1)
+
+    def rgb(prefix: str, default: float) -> Tuple[float, float, float]:
+        vals = [getattr(meta, prefix + c, None) for c in ("red", "green", "blue")]
+        if any(v is None for v in vals):
+            return (default, default, default)
+        return (scale * float(vals[0]), scale * float(vals[1]), scale * float(vals[2]))
+
+    return rgb("draw_color_main_", 0.0), rgb("draw_color_sub_", 1.0)
+
+
+def apply_layer_color(layer, color: np.ndarray) -> np.ndarray:
+    """Remap a leaf's RGB (0..1) to its CSP layer color, if one is set.
+
+    Each pixel's luminance (RGB mean) picks a point between the layer
+    color's main (luminance 0) and sub (luminance 1) colors, so black ink
+    becomes the main color and white stays the sub color.
+    """
+    lc = layer_color_rgb(layer)
+    if lc is None:
+        return color
+    main, sub = lc
+    lum = color.mean(axis=-1, keepdims=True)
+    main_a = np.asarray(main, dtype=np.float32)
+    sub_a = np.asarray(sub, dtype=np.float32)
+    return (main_a * (1.0 - lum) + sub_a * lum).astype(np.float32)
 
 
 def _solid_fill_rgba(layer) -> Optional[np.ndarray]:

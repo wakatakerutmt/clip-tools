@@ -374,3 +374,188 @@ def parse_comp_layer_info(blob: Optional[bytes]) -> Optional[CompLayerInfo]:
             tail = bytes(body)
         entries.append(CompLayerInfoEntry(layer_uuid=uuid, raw_payload=tail))
     return CompLayerInfo(magic=magic, entry_count=count, entries=entries)
+
+
+# ---------------------------------------------------------------------------
+# LayerRecord.light_table_info — CSP onion-skin / light-table reference tag
+# ---------------------------------------------------------------------------
+#
+# Marker metadata on a layer indicating it participates in CSP's light-table
+# (トレース台) / onion-skin display. When the canvas has
+# `OnionSkinUseColor=1`, CSP renders these layers with a color tint from
+# the canvas-level `OnionSkinBehindColor*` or `OnionSkinFrontColor*`. CSP
+# bakes this tint into PSD export rasters, so clip-tools must apply it to
+# match (see Issue #61).
+#
+# Wire format — repeated typed key-value fields:
+#
+#   0x01                       field separator
+#   key_len (u8)
+#   key (ascii)
+#   type_tag (u8):
+#     0x06  string  — u8 outer length (0=empty); else u8 inner_len + bytes
+#     0x11  bool    — u8 val_len (always 1), 1 byte
+#     0x13  short   — u8 val_len (always 2), u16 BE
+#     0x15  double  — u8 val_len (always 8), f64 BE
+#   value
+#
+# The blob begins with a small nested marker block (`typename`=="") the
+# parser tolerates by skipping unparseable bytes. Observed field set
+# (across 692 layers in 6 fixtures):
+#
+#   linklayerid    string   referenced layer's UUID (self-reference common)
+#   referlayerid   string   secondary UUID reference
+#   linkfilepath   string   external file path (empty in observed data)
+#   halfcolor      bool     half-transparency display flag
+#   usedrawcolor   bool     use the layer's own draw_color (otherwise canvas onion color)
+#   visible        bool
+#   clearonregist  bool
+#   isselfmirror   bool
+#   opacity        short
+#   scalex/scaley  double
+#   centerx/centery double
+#   rotatecenterx/rotatecentery double
+#   rotation       double
+
+
+@dataclass
+class LightTableInfo:
+    """Decoded `LayerRecord.light_table_info` payload.
+
+    Only the fields clip-tools consults are exposed as named attributes;
+    everything else is kept in ``extra`` for callers that want to peek.
+    """
+
+    link_layer_id: Optional[str] = None
+    refer_layer_id: Optional[str] = None
+    link_file_path: Optional[str] = None
+    half_color: Optional[bool] = None
+    use_draw_color: Optional[bool] = None
+    visible: Optional[bool] = None
+    clear_on_regist: Optional[bool] = None
+    is_self_mirror: Optional[bool] = None
+    opacity: Optional[int] = None
+    scale_x: Optional[float] = None
+    scale_y: Optional[float] = None
+    center_x: Optional[float] = None
+    center_y: Optional[float] = None
+    rotate_center_x: Optional[float] = None
+    rotate_center_y: Optional[float] = None
+    rotation: Optional[float] = None
+    extra: dict = None
+
+    def __post_init__(self):
+        if self.extra is None:
+            self.extra = {}
+
+
+_LTI_TYPE_BOOL = 0x11
+_LTI_TYPE_SHORT = 0x13
+_LTI_TYPE_DOUBLE = 0x15
+_LTI_TYPE_STRING = 0x06
+_LTI_FIELD_SEP = 0x01
+
+_LTI_FIELD_MAP = {
+    "linklayerid": "link_layer_id",
+    "referlayerid": "refer_layer_id",
+    "linkfilepath": "link_file_path",
+    "halfcolor": "half_color",
+    "usedrawcolor": "use_draw_color",
+    "visible": "visible",
+    "clearonregist": "clear_on_regist",
+    "isselfmirror": "is_self_mirror",
+    "opacity": "opacity",
+    "scalex": "scale_x",
+    "scaley": "scale_y",
+    "centerx": "center_x",
+    "centery": "center_y",
+    "rotatecenterx": "rotate_center_x",
+    "rotatecentery": "rotate_center_y",
+    "rotation": "rotation",
+}
+
+
+def _lti_parse_field(blob: bytes, off: int):
+    """Parse one `\\x01` + key + type + value field at ``off``.
+
+    Returns (key, value, next_off) or None on failure. Unknown type tags
+    or truncated reads yield None so the caller can skip past the byte
+    and retry — the blob has a small nested header the simple scan can't
+    decode but which isn't needed for rendering.
+    """
+    if off >= len(blob) or blob[off] != _LTI_FIELD_SEP:
+        return None
+    off += 1
+    if off >= len(blob):
+        return None
+    key_len = blob[off]
+    off += 1
+    if off + key_len > len(blob):
+        return None
+    try:
+        key = blob[off : off + key_len].decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    off += key_len
+    if off >= len(blob):
+        return None
+    type_tag = blob[off]
+    off += 1
+    if off >= len(blob):
+        return None
+    val_len = blob[off]
+    off += 1
+    if off + val_len > len(blob):
+        return None
+    if type_tag == _LTI_TYPE_BOOL and val_len >= 1:
+        return (key, bool(blob[off]), off + val_len)
+    if type_tag == _LTI_TYPE_SHORT and val_len == 2:
+        return (key, struct.unpack(">H", blob[off : off + 2])[0], off + val_len)
+    if type_tag == _LTI_TYPE_DOUBLE and val_len == 8:
+        return (key, struct.unpack(">d", blob[off : off + 8])[0], off + val_len)
+    if type_tag == _LTI_TYPE_STRING:
+        # val_len is the OUTER length-prefix byte: 0 ⇒ empty string,
+        # otherwise the next byte is the inner UTF-8 byte count.
+        if val_len == 0:
+            return (key, "", off)
+        if off >= len(blob):
+            return None
+        inner_len = blob[off]
+        off += 1
+        if off + inner_len > len(blob):
+            return None
+        s = blob[off : off + inner_len].decode("utf-8", errors="replace")
+        return (key, s, off + inner_len)
+    return None
+
+
+def parse_light_table_info(blob: Optional[bytes]) -> Optional[LightTableInfo]:
+    """Decode `LayerRecord.light_table_info` into a :class:`LightTableInfo`.
+
+    ``None`` / empty input returns ``None``. Unknown sections at the head
+    of the blob are tolerated — the parser scans for the next field-sep
+    byte and resumes.
+    """
+    if blob is None or len(blob) == 0:
+        return None
+    info = LightTableInfo()
+    off = 0
+    while off < len(blob):
+        if blob[off] != _LTI_FIELD_SEP:
+            off += 1
+            continue
+        res = _lti_parse_field(blob, off)
+        if res is None:
+            off += 1
+            continue
+        key, value, new_off = res
+        if not key or new_off <= off:
+            off += 1
+            continue
+        attr = _LTI_FIELD_MAP.get(key)
+        if attr is not None:
+            setattr(info, attr, value)
+        else:
+            info.extra[key] = value
+        off = new_off
+    return info
