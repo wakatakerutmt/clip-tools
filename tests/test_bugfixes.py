@@ -1883,7 +1883,7 @@ def test_parse_light_table_info_empty_blob():
 
 
 def test_parse_light_table_info_full_blob():
-    """Full 356-byte blob from mon_01_252_GSA layer 11 decodes every known
+    """Full 356-byte blob from a real light-table reference cel decodes every known
     field: UUID link, transform defaults, and bool flags."""
     from clip_tools.structs.blob_parsers import parse_light_table_info
 
@@ -1926,7 +1926,7 @@ def test_parse_light_table_info_full_blob():
 
 def test_canvas_record_onion_skin_normalizes_uint32_to_byte():
     """Canvas.OnionSkin*Color* columns are uint32 (0..0xFFFFFFFF); the
-    record normalizes them to 0..255 bytes. Checks the observed mon_01_252
+    record normalizes them to 0..255 bytes. Checks an observed real-file
     behind-color encoding: R=0xFFFFFFFF → 255, G=0 → 0, B=0 → 0 = pure red."""
     import pandas as pd
 
@@ -1973,7 +1973,11 @@ def test_onion_skin_tint_fires_only_for_nested_cel_reference():
         onion_skin_use_color=1,
         onion_skin_behind_color=(255, 0, 0),
     )
-    lti_blob = b"\x01\x01\x01\x08typename\x06\x00"  # minimal non-empty blob
+    # Minimal blob registered to a reference layer (non-empty linklayerid).
+    lti_blob = (
+        b"\x01\x01\x01\x08typename\x06\x00"
+        b"\x01\x0blinklayerid\x06\x01$9cf8ee5e8a-9f4a-fab7-311f-6ce38cec6f"
+    )
 
     # Nested cel (parent is also a cel): tint fires.
     parent_cel = types.SimpleNamespace(name="9")
@@ -2004,6 +2008,20 @@ def test_onion_skin_tint_fires_only_for_nested_cel_reference():
         _canvas_record=canvas,
     )
     assert _onion_skin_tint(no_lti) is None
+
+    # light_table_info present but not linked to any reference layer (CSP
+    # writes this on ordinary cels): no tint even if nested.
+    for unlinked_blob in (
+        b"\x01\x01\x01\x08typename\x06\x00",
+        b"\x01\x01\x01\x08typename\x06\x00\x01\x0blinklayerid\x06\x00",
+    ):
+        unlinked = types.SimpleNamespace(
+            name="11",
+            parent=parent_cel,
+            metadata=types.SimpleNamespace(light_table_info=unlinked_blob),
+            _canvas_record=canvas,
+        )
+        assert _onion_skin_tint(unlinked) is None
 
     # Canvas with OnionSkinUseColor=0: no tint.
     canvas_off = types.SimpleNamespace(

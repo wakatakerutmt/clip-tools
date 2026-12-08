@@ -16,6 +16,7 @@ from PIL import Image
 from clip_tools.composite import utils as cu
 from clip_tools.composite.blend import BLEND_FUNC, normal
 from clip_tools.constants import LayerComposite, LayerFolderBit
+from clip_tools.structs.blob_parsers import parse_light_table_info
 
 try:
     from clip_tools.composite._composite_fast import (
@@ -572,7 +573,8 @@ def _onion_skin_tint(layer) -> Optional[Tuple[float, float, float]]:
 
     Preconditions:
     - layer carries ``light_table_info`` metadata (CSP's marker for the
-      light-table / onion-skin feature)
+      light-table / onion-skin feature) that links to a reference layer
+      (non-empty ``link_layer_id``)
     - the canvas has ``OnionSkinUseColor=1`` (feature left on by the user)
     - layer is a *nested cel reference* (see ``_is_nested_cel_reference``):
       a cel whose parent is also a cel. Top-level cels carry
@@ -587,6 +589,12 @@ def _onion_skin_tint(layer) -> Optional[Tuple[float, float, float]]:
     """
     lti_bytes = getattr(getattr(layer, "metadata", None), "light_table_info", None)
     if not lti_bytes:
+        return None
+    # CSP also writes a light_table_info record on ordinary cels that are
+    # not registered to any light table: it then has no ``linklayerid``.
+    # Those cels are not tinted, so a non-empty blob is not enough.
+    info = parse_light_table_info(lti_bytes)
+    if info is None or not info.link_layer_id:
         return None
     canvas = getattr(layer, "_canvas_record", None)
     if canvas is None:
