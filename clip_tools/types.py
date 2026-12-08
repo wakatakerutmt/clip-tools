@@ -285,11 +285,6 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         "LinkLayerStatus",
         "CropFrame",
         "LightTableReferCell",
-        # Secondary brush color (サブ描画色) — UI state for the brush tool, not
-        # used in composite output. The primary slot DrawColorMain* is modeled.
-        "DrawColorSubRed",
-        "DrawColorSubGreen",
-        "DrawColorSubBlue",
         # Layer-level output attribute flag (出力属性) + comic-story metadata
         # type. Both are workflow/export-targeting metadata, not render inputs.
         "OutputAttribute",
@@ -338,6 +333,9 @@ _LAYER_RECORD_FIELD_TO_COLUMN = {
     "draw_color_main_red": "DrawColorMainRed",
     "draw_color_main_green": "DrawColorMainGreen",
     "draw_color_main_blue": "DrawColorMainBlue",
+    "draw_color_sub_red": "DrawColorSubRed",
+    "draw_color_sub_green": "DrawColorSubGreen",
+    "draw_color_sub_blue": "DrawColorSubBlue",
     "layer_color_type_index": "LayerColorTypeIndex",
     "layer_color_type_black_checked": "LayerColorTypeBlackChecked",
     "layer_color_type_white_checked": "LayerColorTypeWhiteChecked",
@@ -438,11 +436,17 @@ class LayerRecord:
     layer_palette_green: int
     layer_palette_blue: int
 
-    # --- Fill color (correction layers) ---
+    # --- Fill color (paper layer) / layer color (raster layers) ---
     draw_color_enable: Optional[float] = None
     draw_color_main_red: Optional[float] = None  # u32 channel value (0..2^32-1)
     draw_color_main_green: Optional[float] = None
     draw_color_main_blue: Optional[float] = None
+    # Light-side slot of the layer color (レイヤーカラーのサブカラー). Used
+    # with draw_color_main_* when a raster layer has the layer-color toggle
+    # on (see compositor.layer_color_rgb).
+    draw_color_sub_red: Optional[float] = None
+    draw_color_sub_green: Optional[float] = None
+    draw_color_sub_blue: Optional[float] = None
 
     # --- Color-type / monochrome (manga ink/tone) ---
     layer_color_type_index: Optional[float] = None
@@ -625,6 +629,9 @@ class LayerRecord:
             draw_color_main_red=opt_float("DrawColorMainRed"),
             draw_color_main_green=opt_float("DrawColorMainGreen"),
             draw_color_main_blue=opt_float("DrawColorMainBlue"),
+            draw_color_sub_red=opt_float("DrawColorSubRed"),
+            draw_color_sub_green=opt_float("DrawColorSubGreen"),
+            draw_color_sub_blue=opt_float("DrawColorSubBlue"),
             layer_color_type_index=opt_float("LayerColorTypeIndex"),
             layer_color_type_black_checked=opt_float("LayerColorTypeBlackChecked"),
             layer_color_type_white_checked=opt_float("LayerColorTypeWhiteChecked"),
