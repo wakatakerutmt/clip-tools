@@ -577,6 +577,55 @@ def _has_implicit_pressure_flow(brush: BrushStyle) -> bool:
     )
 
 
+def has_pressure_opacity_curve(brush: BrushStyle) -> bool:
+    """Whether ``brush``'s ``OpacityEffector`` maps pen pressure through an
+    explicit curve (a decoded pressure modulator struct).
+
+    For such brushes CSP drives each stamp's opacity with that curve
+    *instead of* the implicit linear pressure-flow modulation (see
+    ``_has_implicit_pressure_flow``). Measured on CSP renders of strokes
+    whose pressure was overwritten with a constant (0.6 … 1.0): with the
+    implicit ``alpha *= pressure`` the rendered ink was 2.4× CSP at
+    pressure 0.6 and converged to 1× only at pressure 1.0; using the
+    opacity curve in its place kept it within 0.78–1.09× across the sweep.
+    """
+    eff = brush.opacity_effector
+    return eff is not None and eff.pressure is not None
+
+
+def pressure_alpha_factor(
+    brush: BrushStyle,
+    cp: CurvePoint,
+    effector_curves: Dict[int, List[Tuple[float, float]]],
+    implicit_pressure_flow: bool,
+) -> float:
+    """Per-stamp opacity factor that comes from pen pressure.
+
+    An explicit pressure-driven opacity curve wins; otherwise the implicit
+    linear pressure-flow modulation applies when the brush carries it;
+    otherwise pressure does not touch opacity.
+    """
+    if has_pressure_opacity_curve(brush):
+        return apply_effector(brush.opacity_effector, 1.0, cp, effector_curves)
+    if implicit_pressure_flow:
+        return cp.pressure
+    return 1.0
+
+
+def sample_size_factor(sample: VectorSample) -> float:
+    """The per-sample size factor multiplied into the stamp size *on top
+    of* the size-effector output.
+
+    With the per-control lock_size bit set, ``sample.size`` already holds
+    CSP's evaluated size (the size-effector pressure curve baked in at
+    the sample's pressure — it tracks that curve within ~0.01) and
+    replaces the effector output, so it must not be applied a second
+    time. Without the bit, ``sample.size`` is a plain per-control size
+    multiplier (observed ≈1.0–1.1).
+    """
+    return 1.0 if sample.lock_size else sample.size
+
+
 def composite_alpha_onto(
     buffer: np.ndarray,
     stroke_alpha: np.ndarray,
@@ -1317,8 +1366,9 @@ def render_spray_stroke(
         # no extra cluster-centre draws happen there.
         if s.lock_size:
             size_mult = s.size
-        cluster_radius = cluster_radius_base * size_mult * s.size
-        per_stamp_base = per_stamp_base_size_canvas * ss * size_mult * s.size
+        sample_size = sample_size_factor(s)
+        cluster_radius = cluster_radius_base * size_mult * sample_size
+        per_stamp_base = per_stamp_base_size_canvas * ss * size_mult * sample_size
         base_alpha = brush.flow_base * stroke_op
         num_local = max(1, int(round(num_stamps * density_factor)))
 
@@ -1632,9 +1682,9 @@ def render_vector_line_stamp(
         #     actual = effective_size × size_mult × s.size × shaped_scale
         # ``size_mult`` comes from the size-effector chain (typically peaks
         # near 2.0 for pressure-driven brushes) and gets replaced by ``s.size``
-        # itself when a sample has the per-control lock_size bit — that
-        # replacement adds a second ``s.size`` factor. Guard both with a
-        # 4.0 cap on size_mult and ``max_s_size²`` so the bbox stays correct
+        # itself when a sample has the per-control lock_size bit (then the
+        # ``s.size`` factor drops to 1, see ``sample_size_factor``). Guard
+        # with a 4.0 cap on size_mult and ``max_s_size²`` so the bbox stays correct
         # even for aggressive size curves without re-scanning the samples.
         # ``+4`` absorbs AA bleed and the elliptical rotation diagonal.
         # ``brush.texture_scale`` is NOT part of the actual stamp size (see
@@ -1770,7 +1820,7 @@ def render_vector_line_stamp(
             if s.lock_flow:
                 flow_mult = s.flow
             size = _compute_stamp_size(
-                brush, effective_size, size_mult, s.size, shaped_scale
+                brush, effective_size, size_mult, sample_size_factor(s), shaped_scale
             )
             alpha = _compute_stamp_alpha(brush, per_stamp_alpha, flow_mult, stroke_op)
             # CSP's `FlowEffector` with ``flags == 0x1`` (bit 0 set, no
@@ -1782,8 +1832,11 @@ def render_vector_line_stamp(
             # for the same stroke keeps most pixels in the AA band
             # (kakidashi-kun #81: Y4 sen had 17,681 fully-opaque pixels
             # in clip-tools vs 183 in the matching PSD raster).
-            if stroke_implicit_pressure_flow:
-                alpha *= cp.pressure
+            # A brush with an explicit pressure-driven OpacityEffector curve
+            # uses that curve instead (see ``has_pressure_opacity_curve``).
+            alpha *= pressure_alpha_factor(
+                brush, cp, effector_curves, stroke_implicit_pressure_flow
+            )
             if use_analytic_disc:
                 assert stroke_alpha is not None
                 # Circular for hard pens, elliptical (rotated by RotationBase)
