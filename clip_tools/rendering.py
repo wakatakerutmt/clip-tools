@@ -587,7 +587,7 @@ def has_pressure_opacity_curve(brush: BrushStyle) -> bool:
     whose pressure was overwritten with a constant (0.6 … 1.0): with the
     implicit ``alpha *= pressure`` the rendered ink was 2.4× CSP at
     pressure 0.6 and converged to 1× only at pressure 1.0; using the
-    opacity curve in its place kept it within 0.8–1.2× across the sweep.
+    opacity curve in its place kept it within 0.78–1.09× across the sweep.
     """
     eff = brush.opacity_effector
     return eff is not None and eff.pressure is not None
