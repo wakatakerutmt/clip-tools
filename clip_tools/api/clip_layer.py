@@ -367,6 +367,11 @@ class ClipLayer:
             # — this guard is just the non-text cousin.)
             layer_offset_x = 0
             layer_offset_y = 0
+            entry = self._raster.get(self.layer_id)
+            if entry is not None and entry.type == "vector":
+                # Rendered from its strokes, which ``rasterize_vectors``
+                # already moved by the layer offset: canvas-placed as is.
+                return (0, 0, 0, 0)
             if meta.draw_to_render_offscreen_type is None:
                 layer_offset_x += meta.layer_render_offscr_offset_x
                 layer_offset_y += meta.layer_render_offscr_offset_y

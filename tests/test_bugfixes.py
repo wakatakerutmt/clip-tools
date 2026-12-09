@@ -33,7 +33,6 @@ from clip_tools.api.clip_layer import ClipLayer
 from clip_tools.composite.compositor import _solid_fill_rgba
 from clip_tools.rendering import (
     SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD,
-    SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE,
     STAMP_ALPHA_CAP,
     STAMP_PAINT_THRESHOLD,
     _compute_stamp_alpha,
@@ -1232,6 +1231,20 @@ def test_bbox_non_text_refreshed_but_offsets_zero_is_noop():
     assert bbox == (0, 0, 0, 0), bbox
 
 
+def test_bbox_vector_layer_is_canvas_placed_even_with_dirty_offscreen():
+    """A vector layer is rendered from strokes that ``rasterize_vectors``
+    already moved by the layer offset, so bbox must not shift it again —
+    even when the render-offscreen offset does not cancel the layer offset."""
+    shim = _mk_non_text_shim(
+        layer_offset_xy=(0, -6),
+        render_offscr_xy=(0, 0),
+        draw_to_render_offscreen_type=None,
+        raster_shape=(2150, 2338, 4),
+    )
+    shim._raster[shim.layer_id].type = "vector"
+    assert ClipLayer.bbox.fget(shim) == (0, 0, 0, 0)
+
+
 def test_offscreen_text_raster_placed_at_identity_end_to_end():
     """E2E: bbox + _place_raster_on_canvas together must place an offscreen
     text raster's pixels at identity (raster-local coord == canvas coord).
@@ -1580,8 +1593,9 @@ def test_clipping_group_group_base_falls_back_to_drop():
 #   (2) OVER-saturation: soft discs with brush_size/interval overlap heavily,
 #       stroke_alpha saturates to ≈1.0, layer composite on paper_yellow
 #       collapses to pitch black instead of GT's faint translucent ink.
-# Fix: soft-pen profile swaps MULTIPLY for OVER (color preserved) and
-# scales stroke_alpha by 0.37 (CSP-derived; keeps ink faint on paper).
+# Fix: soft-pen profile swaps MULTIPLY for OVER (color preserved); (2) is
+# fixed at the source — these pens keep the MAX of their stamps within a
+# stroke (``is_soft_multiply_pen``), so the stroke alpha is not rescaled.
 # ---------------------------------------------------------------------------
 
 
@@ -1614,9 +1628,9 @@ def test_soft_pen_multiply_preserves_cyan_brush_color():
     stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)  # saturated
     cyan = (113, 198, 210)
     _soft_pen_multiply_or_fallback(brush, buf, stroke_alpha, cyan)
-    # OVER on transparent + scale=0.37 → out_rgb = src * 0.37
+    # OVER on transparent → the stroke's own alpha and colour
     r, g, b, a = (float(buf[0, 0, k]) for k in range(4))
-    assert a == pytest.approx(SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE)
+    assert a == pytest.approx(1.0)
     assert r == pytest.approx(cyan[0] / 255.0, abs=1e-3)
     assert g == pytest.approx(cyan[1] / 255.0, abs=1e-3)
     assert b == pytest.approx(cyan[2] / 255.0, abs=1e-3)
@@ -1624,26 +1638,15 @@ def test_soft_pen_multiply_preserves_cyan_brush_color():
     assert (r, g, b) != (0.0, 0.0, 0.0)
 
 
-def test_soft_pen_multiply_scales_saturated_alpha():
-    """Soft-OVER saturation bug: a saturated stroke_alpha (1.0) must
-    end up as the scale factor in the buffer, not 1.0 (which would
-    collapse the paper beneath to black on downstream composite)."""
-    brush = _soft_pen_multiply_brush()
-    buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)
-    stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)
-    _soft_pen_multiply_or_fallback(brush, buf, stroke_alpha, (0, 0, 0))
-    assert buf[0, 0, 3] == pytest.approx(SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE)
-
-
-def test_soft_pen_multiply_scales_low_alpha_proportionally():
-    """Scale (vs cap) applies uniformly to low- and high-coverage pixels
-    so the stroke keeps a smooth AA gradient, not a hard cap boundary."""
+def test_soft_pen_multiply_keeps_stroke_alpha_unscaled():
+    """The stroke's coverage is composited as is: these pens no longer
+    build up within a stroke, so there is no saturation to undo."""
     brush = _soft_pen_multiply_brush()
     buf = _mk_rgba(2, 1, 0.0, 0.0, 0.0, 0.0)
     stroke_alpha = np.array([[0.5], [0.2]], dtype=np.float32)
     _soft_pen_multiply_or_fallback(brush, buf, stroke_alpha, (0, 0, 0))
-    assert buf[0, 0, 3] == pytest.approx(0.5 * SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE)
-    assert buf[1, 0, 3] == pytest.approx(0.2 * SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE)
+    assert buf[0, 0, 3] == pytest.approx(0.5)
+    assert buf[1, 0, 3] == pytest.approx(0.2)
 
 
 def test_soft_pen_multiply_hard_profile_stays_on_multiply_path():
@@ -1661,42 +1664,13 @@ def test_soft_pen_multiply_hard_profile_stays_on_multiply_path():
     assert buf[0, 0, 3] == pytest.approx(0.5)
 
 
-def test_soft_pen_multiply_followed_by_layer_composite_matches_csp_faint_ink():
-    """End-to-end sanity: after the fix writes the stroke into the layer
-    buffer, the resulting NORMAL layer composite onto paper_yellow must
-    produce a faint translucent ink (matching GT), not pitch black.
-
-    Simulates:
-      1. layer buffer starts transparent
-      2. soft-pen stroke of pure black ink lays down with the fix
-      3. layer composites to paper_yellow via NORMAL blend
-    """
-    brush = _soft_pen_multiply_brush()
-    buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)
-    stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)
-    _soft_pen_multiply_or_fallback(brush, buf, stroke_alpha, (0, 0, 0))
-    # Layer composites onto paper_yellow via NORMAL (source-over):
-    #   out = buffer_rgb * buffer_a + paper_rgb * (1 - buffer_a)
-    paper = np.array([255, 255, 219], dtype=np.float32) / 255.0
-    buffer_rgb = buf[0, 0, :3]
-    buffer_a = buf[0, 0, 3]
-    layer_out = buffer_rgb * buffer_a + paper * (1.0 - buffer_a)
-    out_lum = 0.299 * layer_out[0] + 0.587 * layer_out[1] + 0.114 * layer_out[2]
-    # GT lineL on paper_yellow ≈ 0.72 (luminance 180 / 251)
-    assert 0.55 < out_lum < 0.80, (
-        f"faint ink on paper_yellow should land near GT luminance "
-        f"(~0.72); got {out_lum:.3f} — too dark means saturation still "
-        f"collapses to pitch black, too light means the scale undershoots"
-    )
-
-
 # ---------------------------------------------------------------------------
 # _soft_pen_multiply_or_fallback cascade damping — Issue #44 Phase B3
 # ---------------------------------------------------------------------------
 
 
-def test_soft_pen_multiply_no_cascade_uses_base_scale():
-    """Depth=0 (no MULTIPLY ancestors) keeps the Phase B baseline scale."""
+def test_soft_pen_multiply_no_cascade_is_undamped():
+    """Depth=0 (no MULTIPLY ancestors) composites the stroke alpha as is."""
     brush = types.SimpleNamespace(
         composite_mode=2,
         hardness=0.01,
@@ -1705,22 +1679,18 @@ def test_soft_pen_multiply_no_cascade_uses_base_scale():
     )
     buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)
     stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)
-    from clip_tools.rendering import (
-        SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE,
-        _soft_pen_multiply_or_fallback,
-    )
+    from clip_tools.rendering import _soft_pen_multiply_or_fallback
 
     _soft_pen_multiply_or_fallback(
         brush, buf, stroke_alpha, (0, 0, 0), multiply_cascade_depth=0
     )
-    assert buf[0, 0, 3] == pytest.approx(SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE)
+    assert buf[0, 0, 3] == pytest.approx(1.0)
 
 
 def test_soft_pen_multiply_cascade_depth_1_damps_scale():
     """Depth=1 (one MULTIPLY ancestor) damps the scale by one factor."""
     from clip_tools.rendering import (
         SOFT_PEN_MULTIPLY_CASCADE_DAMPING,
-        SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE,
         _soft_pen_multiply_or_fallback,
     )
 
@@ -1735,7 +1705,7 @@ def test_soft_pen_multiply_cascade_depth_1_damps_scale():
     _soft_pen_multiply_or_fallback(
         brush, buf, stroke_alpha, (0, 0, 0), multiply_cascade_depth=1
     )
-    expected = SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE * SOFT_PEN_MULTIPLY_CASCADE_DAMPING
+    expected = SOFT_PEN_MULTIPLY_CASCADE_DAMPING
     assert buf[0, 0, 3] == pytest.approx(expected)
 
 
@@ -1743,7 +1713,6 @@ def test_soft_pen_multiply_cascade_depth_2_damps_twice():
     """Depth=2 (two MULTIPLY ancestors, Y4 LOSS case) applies damping squared."""
     from clip_tools.rendering import (
         SOFT_PEN_MULTIPLY_CASCADE_DAMPING,
-        SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE,
         _soft_pen_multiply_or_fallback,
     )
 
@@ -1758,9 +1727,7 @@ def test_soft_pen_multiply_cascade_depth_2_damps_twice():
     _soft_pen_multiply_or_fallback(
         brush, buf, stroke_alpha, (0, 0, 0), multiply_cascade_depth=2
     )
-    expected = (
-        SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE * SOFT_PEN_MULTIPLY_CASCADE_DAMPING**2
-    )
+    expected = SOFT_PEN_MULTIPLY_CASCADE_DAMPING**2
     assert buf[0, 0, 3] == pytest.approx(expected)
 
 
@@ -1823,50 +1790,20 @@ def test_compute_multiply_cascade_depths_single_vector_in_cascade():
     assert depths["extvec001"] == 2
 
 
-def test_medium_cmode2_cascade_boosts_stroke_alpha():
-    """Medium hardness (0.1 <= h < 0.9) composite_mode=2 brush under MULTIPLY
-    cascade (depth > 0) pre-boosts stroke_alpha 2x before multiply_alpha_onto
-    is called. Target: LOSS/A/1 pencil sketches (brush 10948 hardness=0.2,
-    cmode=2) rendered ~2x too light in the stroke_alpha buffer when depth>0.
-    """
+@pytest.mark.parametrize("depth", [0, 1, 2])
+def test_medium_cmode2_stroke_alpha_is_not_boosted(depth):
+    """A medium-hardness (0.1 <= h < 0.9) composite_mode=2 brush composites
+    its stroke alpha as is at any MULTIPLY cascade depth. A former 2x
+    pre-boost under cascades compensated for under-accumulated pencil
+    strokes; with the accumulation fixed it drew them ~1.4x too dark."""
     brush = types.SimpleNamespace(composite_mode=2, hardness=0.2)
     buf = np.zeros((1, 1, 4), dtype=np.float32)
     stroke_alpha = np.array([[0.3]], dtype=np.float32)
     color = np.array([0, 0, 0], dtype=np.uint8)
     _soft_pen_multiply_or_fallback(
-        brush, buf, stroke_alpha, color, multiply_cascade_depth=2
+        brush, buf, stroke_alpha, color, multiply_cascade_depth=depth
     )
-    # 2x boost: 0.3 * 2 = 0.6; buffer alpha should reflect that amplified stroke
-    assert buf[0, 0, 3] == pytest.approx(0.6, rel=0.05)
-
-
-def test_medium_cmode2_no_cascade_leaves_stroke_alpha_unboosted():
-    """When depth == 0 (not under MULTIPLY cascade), medium cmode=2 brush
-    takes the plain multiply_alpha_onto path — stroke_alpha is NOT boosted,
-    preserving GSA/LOSA scopes that don't live under MULTIPLY groups.
-    """
-    brush = types.SimpleNamespace(composite_mode=2, hardness=0.2)
-    buf = np.zeros((1, 1, 4), dtype=np.float32)
-    stroke_alpha = np.array([[0.3]], dtype=np.float32)
-    color = np.array([0, 0, 0], dtype=np.uint8)
-    _soft_pen_multiply_or_fallback(
-        brush, buf, stroke_alpha, color, multiply_cascade_depth=0
-    )
-    # No boost: alpha stays at 0.3
     assert buf[0, 0, 3] == pytest.approx(0.3, rel=0.05)
-
-
-def test_medium_cmode2_cascade_boost_clips_to_1():
-    """2x boost is clipped to [0, 1]: stroke_alpha 0.7 → 1.4 → clip to 1.0,
-    so already-strong strokes don't overshoot."""
-    brush = types.SimpleNamespace(composite_mode=2, hardness=0.2)
-    buf = np.zeros((1, 1, 4), dtype=np.float32)
-    stroke_alpha = np.array([[0.7]], dtype=np.float32)
-    color = np.array([0, 0, 0], dtype=np.uint8)
-    _soft_pen_multiply_or_fallback(
-        brush, buf, stroke_alpha, color, multiply_cascade_depth=1
-    )
-    assert buf[0, 0, 3] == pytest.approx(1.0, rel=0.01)
 
 
 # ---------------------------------------------------------------------------

@@ -60,13 +60,19 @@ _WORKER_CTX: Dict[str, Any] = {}
 
 
 def _rasterize_vectors_worker_init(
-    canvas_shape, brush_styles, pattern_images, dfs, multiply_cascade_depths
+    canvas_shape,
+    brush_styles,
+    pattern_images,
+    dfs,
+    multiply_cascade_depths,
+    layer_offsets,
 ) -> None:
     _WORKER_CTX["canvas_shape"] = canvas_shape
     _WORKER_CTX["brush_styles"] = brush_styles
     _WORKER_CTX["pattern_images"] = pattern_images
     _WORKER_CTX["dfs"] = dfs
     _WORKER_CTX["multiply_cascade_depths"] = multiply_cascade_depths
+    _WORKER_CTX["layer_offsets"] = layer_offsets
 
 
 def _rasterize_one(args):
@@ -81,7 +87,7 @@ def _rasterize_one(args):
     multiply_cascade_depths = _WORKER_CTX.get("multiply_cascade_depths", {})
     depth = multiply_cascade_depths.get(key, 0)
 
-    strokes = parse_vector_binary(value)
+    strokes = parse_layer_strokes(value, _WORKER_CTX.get("layer_offsets", {}).get(key))
     rendered, skipped = render_vector_line_stamp(
         strokes,
         canvas_shape,
@@ -287,9 +293,10 @@ def disc_alpha_into(
     rotation_rad: float,
     opacity: float,
     accumulate: bool = False,
+    cap: float = 1.0,
 ) -> None:
     """Accumulate an analytic elliptical soft stamp into an alpha buffer using
-    MAX (not over-composite).
+    MAX (not over-composite), or with ``accumulate`` toward ``cap``.
 
     Separate x/y radii + rotation support chisel / brush-tip brushes where
     ``ThicknessBase`` is an aspect ratio (short-axis / long-axis) and
@@ -360,9 +367,9 @@ def disc_alpha_into(
             ).astype(np.float32)
     region = alpha_buf[dy0:dy1, dx0:dx1]
     if accumulate:
-        # Soft brushes: each stamp deposits `src_a` worth of ink into the
-        # region, building up toward 1.0 (Porter-Duff "over" against itself).
-        region[...] = region + src_a * (1.0 - region)
+        # Each stamp moves the region toward ``cap`` at rate ``src_a``
+        # (coverage × flow); ``cap == 1`` is Porter-Duff OVER.
+        region[...] = np.where(region < cap, region + src_a * (cap - region), region)
     else:
         # Hard brushes: overlapping stamps form a single silhouette via MAX
         # (avoids per-stamp AA boundaries in the interior).
@@ -612,6 +619,121 @@ def pressure_alpha_factor(
     return 1.0
 
 
+def lerp_sample(a: VectorSample, b: VectorSample, t: float) -> VectorSample:
+    """Sample at fraction ``t`` of the way from ``a`` to ``b``."""
+    u = 1.0 - t
+    return VectorSample(
+        x=a.x * u + b.x * t,
+        y=a.y * u + b.y * t,
+        pressure=a.pressure * u + b.pressure * t,
+        velocity=a.velocity * u + b.velocity * t,
+        smooth=a.smooth * u + b.smooth * t,
+        tilt_x=a.tilt_x * u + b.tilt_x * t,
+        angle_deg=a.angle_deg * u + b.angle_deg * t,
+        size=a.size * u + b.size * t,
+        flow=a.flow * u + b.flow * t,
+        stroke_opacity=a.stroke_opacity * u + b.stroke_opacity * t,
+        flags=b.flags if t >= 0.5 else a.flags,
+    )
+
+
+OPACITY_CEILING_GAIN = 1.5
+"""CSP's accumulating disc strokes level off at 1.5 × (stroke opacity ×
+opacity-curve value), clamped to 1. Measured by re-converting a file with
+the opacity curve flattened to 0.1 / 0.25 / 0.5 / 0.75 and the stroke
+opacity at 0.8 and 1.0: the rendered line peak was 1.49 × the product in
+every case (0.118 / 0.298 / 0.596 / 0.894 at 0.8; 0.745 for 0.5 at 1.0),
+with and without the paper texture."""
+
+TEXTURE_DENSITY_GAIN = 0.64
+"""Grain strength per unit ``TextureDensityBase`` for composite-mode-0
+paper texture on accumulating disc strokes. With density 0 / 0.5 / 0.75 /
+1.0 CSP lost 0 / 8.5 / 12.9 / 17.3 % of a half-opacity line's ink to the
+grain; a full ``1 - density * (1 - grain)`` multiply loses 0.26 × density
+with the same texture, so the grain acts at 0.64 × the stored density."""
+
+SOFT_DISC_MIN_STEP_PX = 0.4
+"""Maximum stamp interval (canvas px) for soft (hardness < 0.9) discs.
+
+One stamp per path sample (~1 px) leaves a soft cone's ridge scalloped
+and starves accumulating soft discs of build-up; stamping at least every
+0.4 px removes both."""
+
+HARD_DISC_DIAMETERS = (0.0, 0.63, 1.575, 2.52, 3.78, 5.04, 6.3, 7.56, 10.08, 12.6)
+HARD_DISC_RENDER_DIAMETERS: Dict[int, Tuple[float, ...]] = {
+    1: (0.0, 0.68, 1.06, 1.55, 2.69, 4.05, 5.38, 6.68, 9.25, 11.8),
+    2: (0.0, 0.68, 1.06, 1.55, 2.47, 3.53, 4.92, 6.26, 8.87, 11.44),
+    3: (0.0, 0.68, 1.06, 1.55, 2.47, 3.52, 4.64, 5.87, 8.53, 11.12),
+}
+"""Nominal → rendered diameter (canvas px) of hard anti-aliased discs, per
+``AntiAlias`` level. Stronger anti-aliasing draws 3.8–12.6 px lines with
+less ink in CSP (6.3 px: 4.83 / 4.43 / 4.18 px of ink per px of length
+for levels 1 / 2 / 3); below 2.5 px the levels agree."""
+
+
+def stroke_opacity_ceiling(
+    brush: BrushStyle,
+    stroke_op: float,
+    cp: CurvePoint,
+    effector_curves: Dict[int, List[Tuple[float, float]]],
+) -> float:
+    """Unclamped ceiling an accumulating disc stroke builds up to.
+
+    CSP treats the OpacityEffector output as a ceiling on how far the
+    stroke's flow can build up, not as a per-stamp flow: a stroke whose
+    opacity curve is flat at ``a`` renders at a fixed level however many
+    stamps overlap (see ``OPACITY_CEILING_GAIN``).
+    """
+    curve = (
+        apply_effector(brush.opacity_effector, 1.0, cp, effector_curves)
+        if has_pressure_opacity_curve(brush)
+        else 1.0
+    )
+    return OPACITY_CEILING_GAIN * stroke_op * curve
+
+
+SOFT_DISC_DIAMETER_MAP: Tuple[Tuple[float, float], ...] = (
+    (0.0, 0.0),
+    (1.52, 1.08),
+    (2.24, 1.72),
+    (2.96, 2.78),
+    (4.4, 4.58),
+    (8.0, 8.6),
+)
+"""Nominal → rendered diameter (px) of a soft multiply pen's cone stamp
+(``is_soft_multiply_pen``), fitted so clip-tools' per-stroke ink matches
+CSP's for the same strokes redrawn at fixed pressures 0.05–1.0. Small
+soft discs carry less ink in CSP than a cone of their nominal size;
+above 8 px the ratio is held."""
+
+
+def soft_disc_render_diameter(diameter_px: float) -> float:
+    """Diameter to rasterize a soft multiply pen's stamp at
+    (see ``SOFT_DISC_DIAMETER_MAP``)."""
+    table = SOFT_DISC_DIAMETER_MAP
+    last_d, last_eff = table[-1]
+    if diameter_px >= last_d:
+        return diameter_px * last_eff / last_d
+    return float(np.interp(diameter_px, [a for a, _ in table], [b for _, b in table]))
+
+
+def hard_disc_render_diameter(diameter_px: float, anti_alias: int = 1) -> float:
+    """Diameter (canvas px) to rasterize a hard anti-aliased disc at so the
+    line it draws carries the ink CSP's does for ``diameter_px``.
+
+    CSP draws thin hard lines lighter than their nominal width (a
+    2.5 px line carries ~1.75 px of ink) and sub-pixel ones heavier, and
+    the ink depends only on the diameter in pixels, not on the brush size
+    or the size-curve value that produced it (2× brush at 0.4 matched 1×
+    brush at 0.8 to 0.1%). Beyond the measured range the last offset is
+    kept. See ``HARD_DISC_RENDER_DIAMETERS``.
+    """
+    rendered = HARD_DISC_RENDER_DIAMETERS[min(max(anti_alias, 1), 3)]
+    if diameter_px >= HARD_DISC_DIAMETERS[-1]:
+        return diameter_px - (HARD_DISC_DIAMETERS[-1] - rendered[-1])
+    return float(np.interp(diameter_px, HARD_DISC_DIAMETERS, rendered))
+
+
 def sample_size_factor(sample: VectorSample) -> float:
     """The per-sample size factor multiplied into the stamp size *on top
     of* the size-effector output.
@@ -653,7 +775,6 @@ def composite_alpha_onto(
 
 
 SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD = 0.1
-SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE = 0.37
 # When a soft-pen MULTIPLY stroke's layer sits under one or more
 # MULTIPLY blend groups, downstream per-layer MULTIPLY composites
 # amplify the stroke's colored contribution (CSP's layer blend math
@@ -662,6 +783,20 @@ SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE = 0.37
 # amplification and keep colored strokes (e.g. Y4 LOSS/A2 cyan) at
 # roughly the GT-measured saturation level.
 SOFT_PEN_MULTIPLY_CASCADE_DAMPING = 0.7
+
+
+def is_soft_multiply_pen(brush: BrushStyle) -> bool:
+    """A MULTIPLY (``composite_mode == 2``) soft pen (hardness < 0.1).
+
+    Within one stroke CSP keeps the strongest stamp at each pixel (MAX of
+    coverage × flow) for these pens rather than building up with OVER: a
+    flow-1 stroke peaks at ~0.96, a flow-0.5 stroke at ~0.5, however many
+    stamps overlap. Their discs also follow ``soft_disc_render_diameter``.
+    """
+    return (
+        brush.composite_mode == 2
+        and brush.hardness < SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD
+    )
 
 
 def _soft_pen_multiply_or_fallback(
@@ -688,51 +823,22 @@ def _soft_pen_multiply_or_fallback(
        known example, ~80 strokes across brushes 10764/11460/11523) was
        output as pure black.
 
-    2. **Soft-OVER saturation on the stroke_alpha buffer**. For
-       ``hardness < 0.1`` with the Y4 brush profile (size 12, interval 1
-       → step 1 px → 12 stamps overlapping each pixel), the within-stroke
-       OVER accumulation in ``disc_alpha_into`` saturates the stroke's
-       alpha mask to ≈ 1.0 (``1 - (1-0.9)^12 ≈ 1``). On the subsequent
-       layer-to-paper composite this collapses to near-full paper
-       replacement, producing pitch-black lines on paper_yellow when the
-       GT shows faint translucent ink.
+    2. **Soft-OVER saturation on the stroke_alpha buffer** — fixed at
+       the source: these pens no longer build up within a stroke (see
+       ``is_soft_multiply_pen``), so ``stroke_alpha`` already carries
+       CSP's per-stroke coverage and is composited unscaled.
 
-    Fix: for the soft-pen profile, swap ``multiply_alpha_onto`` for
-    ``composite_alpha_onto`` (OVER / source-over) so ``out_rgb = src*a``
-    preserves the brush color on the transparent buffer, then scale
-    ``stroke_alpha`` by 0.37 so the resulting layer doesn't saturate the
-    downstream paper composite. The MULTIPLY blend semantics the brush
-    author intended ends up being delivered at the layer-to-parent
-    composite (which the layer's NORMAL blend already approximates:
-    ``out = buffer*a + paper*(1-a)`` with ``buffer`` = ink color darkens
-    the paper proportional to ``a``), not inside the stroke buffer where
-    it is destructive.
-
-    The 0.37 scale is empirically tuned against GT across Y4 GSA/LOSA
-    scopes (paper_yellow luminance 251, GT line pixel luminance ≈ 180,
-    required effective ``a_s ≈ 0.28``). Hard pens (``hardness`` ≥ 0.1)
-    keep the straight MULTIPLY path — their OVER accumulation rarely
-    saturates and the color-loss bug is less visible there; a broader
-    audit belongs in a follow-up.
-
-    Not the final answer. True fidelity would require per-stamp MULTIPLY
-    directly against the parent buffer (bypassing the stroke_alpha
-    intermediate buffer altogether), which changes the compositing
-    pipeline more than this scoped fix can safely cover in a single PR.
+    Fix for 1: swap ``multiply_alpha_onto`` for ``composite_alpha_onto``
+    (OVER / source-over) so ``out_rgb = src*a`` preserves the brush color
+    on the transparent buffer. The MULTIPLY blend the brush author
+    intended is delivered at the layer-to-parent composite. Hard pens
+    (``hardness`` ≥ 0.1) keep the straight MULTIPLY path.
     """
-    if brush.hardness < SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD:
-        scale = SOFT_PEN_MULTIPLY_STROKE_ALPHA_SCALE
+    if is_soft_multiply_pen(brush):
         if multiply_cascade_depth > 0:
-            scale *= SOFT_PEN_MULTIPLY_CASCADE_DAMPING**multiply_cascade_depth
-        stroke_alpha *= scale
+            stroke_alpha *= SOFT_PEN_MULTIPLY_CASCADE_DAMPING**multiply_cascade_depth
         composite_alpha_onto(buf_region, stroke_alpha, color)
     else:
-        # Medium hardness cmode=2 brush under MULTIPLY cascade: pre-boost
-        # stroke_alpha to compensate for CSP's layer-aware density. Target:
-        # LOSS/A/1 pencil sketches (brushes 10948/10945/10939 etc.) which
-        # read ~1.8x too light vs GT without this boost.
-        if multiply_cascade_depth > 0:
-            stroke_alpha = np.clip(stroke_alpha * 2.0, 0.0, 1.0).astype(np.float32)
         multiply_alpha_onto(buf_region, stroke_alpha, color)
 
 
@@ -1780,6 +1886,7 @@ def render_vector_line_stamp(
         fast_cys: List[float] = []
         fast_radii: List[float] = []
         fast_opacities: List[float] = []
+        fast_caps: List[float] = []
 
         # Implicit pressure-flow modulation: see _has_implicit_pressure_flow
         # for the rationale. Decided once per stroke (brush-level property,
@@ -1793,16 +1900,40 @@ def render_vector_line_stamp(
         # this, MAX accumulation would cap the silhouette at a single stamp's
         # alpha (the highest-pressure sample) and lose the density that the
         # artist's overlapping low-pressure strokes were building.
-        stroke_accumulate_over = stroke_implicit_pressure_flow or (brush.hardness < 0.9)
+        soft_multiply = is_soft_multiply_pen(brush)
+        stroke_accumulate_over = (
+            stroke_implicit_pressure_flow or brush.hardness < 0.9
+        ) and not soft_multiply
+        # Composite-mode-0 paper grain scales the opacity ceiling (applied
+        # to the finished stroke alpha below), so the ceiling stays
+        # unclamped until then.
+        grain_on_ceiling = (
+            use_analytic_disc
+            and stroke_accumulate_over
+            and brush.texture_composite == 0
+            and bool(brush.texture_pattern)
+            and brush.texture_pattern in pattern_images
+        )
+        hard_aa_disc = (
+            use_analytic_disc and brush.hardness >= 0.9 and brush.anti_alias != 0
+        )
+        dense_soft = use_analytic_disc and brush.hardness < 0.9
+
+        def soft_step(stamp_size: float) -> float:
+            return max(
+                stamp_size * brush.interval_base / 30.0,
+                SOFT_DISC_MIN_STEP_PX * ss,
+            )
 
         def draw_stamp(s: VectorSample, tangent_rad: float) -> float:
             """Returns the per-stamp size so the caller can adjust step_px."""
-            # Per-stamp curve point. Pressure clamped to a 0.1 floor so very-
-            # low-pressure samples still register a stamp. The disk only
+            # Per-stamp curve point. Pressure is used as stored: CSP draws
+            # nothing for a pressure-0 sample of a brush whose flow curve
+            # starts at 0 (a former 0.1 floor drew those). The disk only
             # stores tilt_x; the runtime "tilt" axis the effector chain
             # consumes is its magnitude.
             cp = CurvePoint(
-                pressure=max(0.1, s.pressure),
+                pressure=s.pressure,
                 velocity=s.velocity,
                 smooth=s.smooth,
                 tilt=min(1.0, abs(s.tilt_x)),
@@ -1822,31 +1953,41 @@ def render_vector_line_stamp(
             size = _compute_stamp_size(
                 brush, effective_size, size_mult, sample_size_factor(s), shaped_scale
             )
+            if size <= 0.0:
+                # A zero-size stamp (pressure 0 on a size curve from 0)
+                # draws nothing in CSP; the kernels would clamp it to a dot.
+                return size
             alpha = _compute_stamp_alpha(brush, per_stamp_alpha, flow_mult, stroke_op)
-            # CSP's `FlowEffector` with ``flags == 0x1`` (bit 0 set, no
-            # explicit pressure/velocity/smooth modulator struct) is an
-            # implicit linear pressure-flow modulation. Without applying
-            # this, a hard pen stroke whose stored pressure values stay
-            # below 1.0 (typical artist input: 0.2–0.5) renders with a
-            # fully-opaque alpha=1.0 silhouette, while CSP's own output
-            # for the same stroke keeps most pixels in the AA band
-            # (kakidashi-kun #81: Y4 sen had 17,681 fully-opaque pixels
-            # in clip-tools vs 183 in the matching PSD raster).
-            # A brush with an explicit pressure-driven OpacityEffector curve
-            # uses that curve instead (see ``has_pressure_opacity_curve``).
-            alpha *= pressure_alpha_factor(
-                brush, cp, effector_curves, stroke_implicit_pressure_flow
-            )
+            cap = 1.0
+            if use_analytic_disc and stroke_accumulate_over:
+                # Accumulating disc strokes: flow is only the build-up
+                # rate; the stroke opacity × the pressure opacity curve
+                # sets a ceiling (see ``stroke_opacity_ceiling``). Pen
+                # pressure does not scale the flow here: CSP renders the
+                # same peak at pressure 0.3 and 1.0 for these brushes.
+                alpha = _compute_stamp_alpha(brush, per_stamp_alpha, flow_mult, 1.0)
+                cap = stroke_opacity_ceiling(brush, stroke_op, cp, effector_curves)
+                if not grain_on_ceiling:
+                    cap = min(1.0, cap)
+            else:
+                # MAX-combined strokes: the implicit linear pressure flow
+                # (``FlowEffector`` flags 0x1) or the pressure opacity
+                # curve scales each stamp (see ``pressure_alpha_factor``).
+                alpha *= pressure_alpha_factor(
+                    brush, cp, effector_curves, stroke_implicit_pressure_flow
+                )
             if use_analytic_disc:
                 assert stroke_alpha is not None
                 # Circular for hard pens, elliptical (rotated by RotationBase)
                 # for chisel/brush-tip brushes. ``size`` is the long axis.
+                if hard_aa_disc:
+                    size = hard_disc_render_diameter(size / ss, brush.anti_alias) * ss
+                elif soft_multiply:
+                    size = soft_disc_render_diameter(size / ss) * ss
                 rx = size / 2.0
                 ry = (stamp_short / stamp_long) * rx
-                # Soft brushes (low hardness) need additive within-stroke
-                # accumulation so their falloff tails build up opacity along
-                # the stroke. Hard pens use MAX to avoid per-stamp AA boundaries
-                # inside the silhouette.
+                # Accumulating strokes build up toward ``cap``; the rest
+                # (hard pens, soft multiply pens) keep the per-pixel MAX.
                 #
                 # Coordinates are relative to the stroke_alpha buffer, which
                 # is sized to the stroke bbox rather than the full canvas.
@@ -1857,6 +1998,7 @@ def render_vector_line_stamp(
                     fast_cys.append(s.y * ss - stroke_alpha_origin[1])
                     fast_radii.append(rx)
                     fast_opacities.append(alpha)
+                    fast_caps.append(cap)
                 else:
                     disc_alpha_into(
                         stroke_alpha,
@@ -1868,6 +2010,7 @@ def render_vector_line_stamp(
                         base_rot,
                         alpha,
                         accumulate=stroke_accumulate_over,
+                        cap=cap,
                     )
                 return size
             rot = base_rot
@@ -1906,12 +2049,32 @@ def render_vector_line_stamp(
         # Stamping spacing is a function of the *current* stamp's
         # diameter, which varies along the curve when the SizeEffector is
         # pressure-driven. Recompute step_px after every stamp.
-        step_px = max(1.0, last_size * brush.interval_base / 30.0)
+        step_px = (
+            soft_step(last_size)
+            if dense_soft
+            else max(1.0, last_size * brush.interval_base / 30.0)
+        )
         for i in range(1, len(samples)):
             s = samples[i]
             dx_ = (s.x - last_sample.x) * ss
             dy_ = (s.y - last_sample.y) * ss
             d = float(np.hypot(dx_, dy_))
+            if dense_soft and d > 0:
+                # Soft discs need CSP's stamp density, not one stamp per
+                # path sample: place stamps every ``step_px`` along the
+                # segment (see ``SOFT_DISC_MIN_STEP_PX``).
+                tangent = float(np.arctan2(dy_, dx_))
+                along = 0.0
+                while accum + (d - along) >= step_px:
+                    along += step_px - accum
+                    last_size = draw_stamp(
+                        lerp_sample(last_sample, s, along / d), tangent
+                    )
+                    step_px = soft_step(last_size)
+                    accum = 0.0
+                accum += d - along
+                last_sample = s
+                continue
             accum += d
             if accum >= step_px:
                 tangent = float(np.arctan2(dy_, dx_)) if d > 0 else init_tan
@@ -1932,6 +2095,9 @@ def render_vector_line_stamp(
                 np.asarray(fast_opacities, dtype=np.float64),
                 float(brush.hardness),
                 bool(stroke_accumulate_over),
+                np.asarray(fast_caps, dtype=np.float64)
+                if any(c != 1.0 for c in fast_caps)
+                else None,
             )
 
         # For disc-stamped strokes we accumulated a silhouette via MAX; now
@@ -1972,7 +2138,19 @@ def render_vector_line_stamp(
                     brightness=bright,
                     contrast=contrast,
                 )
-                stroke_alpha *= grain
+                if grain_on_ceiling:
+                    # Composite mode 0: the grain scales the stroke's
+                    # opacity ceiling by ``1 - density * (1 - grain)``
+                    # (see ``TEXTURE_DENSITY_GAIN``) and the result is
+                    # clamped afterwards, so a stroke whose ceiling exceeds
+                    # 1 shows the grain only in its darkest dips (CSP: ~3%
+                    # ink loss at a 1.2 ceiling, ~13% at 0.6), not as a
+                    # full multiply.
+                    density = TEXTURE_DENSITY_GAIN * float(brush.texture_density_base)
+                    stroke_alpha *= 1.0 - density * (1.0 - grain)
+                    np.minimum(stroke_alpha, 1.0, out=stroke_alpha)
+                else:
+                    stroke_alpha *= grain
             buf_region = buf[sy0 : sy0 + sh, sx0 : sx0 + sw]
             # ``brush.composite_mode`` selects the per-stroke blend
             # formula. CSP exposes a dozen+ modes; so far only Normal (0)
@@ -2042,6 +2220,58 @@ def render_vector_line_stamp(
                 ub_x0 // ss : ub_x0 // ss + region_w,
             ] = np.minimum(255, (reduced * 256).astype(np.int32)).astype(np.uint8)
     return rendered, skipped
+
+
+def vector_layer_offsets(dfs: Dict[str, pd.DataFrame]) -> Dict[str, Tuple[int, int]]:
+    """Return ``{vector_data_key: (LayerOffsetX, LayerOffsetY)}`` for vectors
+    whose owning layer has been moved.
+
+    Stroke coordinates are stored in layer space; moving a vector layer
+    only updates the layer's offset, which CSP adds when it draws the
+    strokes (``LayerRenderOffscrOffsetX/Y`` describes the cached raster
+    and does not move them). ``ClipLayer.bbox`` places the resulting
+    canvas-sized vector render unshifted. Zero offsets are omitted.
+    """
+    layer_df = dfs.get("Layer")
+    vector_df = dfs.get("VectorObjectList")
+    if layer_df is None or vector_df is None or len(vector_df) == 0:
+        return {}
+    if "LayerOffsetX" not in layer_df or "LayerOffsetY" not in layer_df:
+        return {}
+    offsets: Dict[int, Tuple[int, int]] = {}
+    for mid, ox, oy in zip(
+        layer_df["MainId"], layer_df["LayerOffsetX"], layer_df["LayerOffsetY"]
+    ):
+        if pd.isna(mid) or pd.isna(ox) or pd.isna(oy) or (ox, oy) == (0, 0):
+            continue
+        offsets[int(mid)] = (int(ox), int(oy))
+    out: Dict[str, Tuple[int, int]] = {}
+    for key, lid in zip(vector_df["VectorData"], vector_df["LayerId"]):
+        if key is None or pd.isna(lid):
+            continue
+        off = offsets.get(int(lid))
+        if off is None:
+            continue
+        try:
+            out[key.decode("ascii") if isinstance(key, bytes) else str(key)] = off
+        except UnicodeDecodeError:
+            continue
+    return out
+
+
+def parse_layer_strokes(
+    blob: bytes, offset: Optional[Tuple[int, int]] = None
+) -> List[VectorStroke]:
+    """Parse a vector blob and move its strokes to canvas space by the
+    owning layer's ``offset`` (see ``vector_layer_offsets``)."""
+    strokes = parse_vector_binary(blob)
+    if offset:
+        dx, dy = offset
+        for stroke in strokes:
+            for p in stroke.points:
+                p.x += dx
+                p.y += dy
+    return strokes
 
 
 def _compute_multiply_cascade_depths(
@@ -2151,6 +2381,7 @@ def rasterize_vectors(
     brush_styles = dfs.get("BrushStyle")
     pattern_images = extract_brush_pattern_images(clip_data, dfs)
     multiply_cascade_depths = _compute_multiply_cascade_depths(dfs)
+    layer_offsets = vector_layer_offsets(dfs)
 
     # Collect vector tasks up front so we know whether to parallelize.
     tasks = [
@@ -2183,7 +2414,7 @@ def rasterize_vectors(
     if not use_parallel:
         for key, value in tasks:
             depth = multiply_cascade_depths.get(key, 0)
-            strokes = parse_vector_binary(value)
+            strokes = parse_layer_strokes(value, layer_offsets.get(key))
             rendered, skipped = render_vector_line_stamp(
                 strokes,
                 canvas_shape,
@@ -2229,6 +2460,7 @@ def rasterize_vectors(
             pattern_images,
             dfs,
             multiply_cascade_depths,
+            layer_offsets,
         ),
     ) as pool:
         for key, rendered in pool.map(_rasterize_one, tasks):

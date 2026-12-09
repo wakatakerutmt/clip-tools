@@ -37,6 +37,7 @@ def stamp_discs_circular(
     cnp.ndarray[cnp.float64_t, ndim=1] opacities,
     double hardness,
     bint accumulate,
+    cnp.ndarray[cnp.float64_t, ndim=1] caps=None,
 ):
     """Apply a batch of circular stamps.
 
@@ -45,15 +46,20 @@ def stamp_discs_circular(
     - ``hardness < 1.0``: inner ``hardness * r`` is full opacity, falls off
       linearly to 0 at ``r``. Matches the soft path.
     - ``accumulate=False``: MAX accumulation (hard pens).
-    - ``accumulate=True``: Porter-Duff within-stroke accumulation (soft brushes).
+    - ``accumulate=True``: within-stroke build-up toward a per-stamp
+      ceiling, ``a += src * (cap - a)`` while ``a < cap``, where ``src``
+      is coverage × the stamp's ``opacities`` value (its flow) and
+      ``cap`` is ``caps[i]`` (1.0 when ``caps`` is None, which is plain
+      Porter-Duff OVER).
     """
     cdef Py_ssize_t n = cxs.shape[0]
     cdef Py_ssize_t buf_h = stroke_alpha.shape[0]
     cdef Py_ssize_t buf_w = stroke_alpha.shape[1]
     cdef Py_ssize_t i, py, px, x0, y0, x1, y1
     cdef double cx, cy, r, alpha, outer, dx, dy, dist, src_a, inner_r, falloff_span
-    cdef f32_t src_f, old
+    cdef f32_t src_f, old, cap
     cdef bint hard = hardness >= 1.0
+    cdef bint have_caps = caps is not None
 
     for i in range(n):
         cx = cxs[i]
@@ -62,6 +68,7 @@ def stamp_discs_circular(
         if r < 0.5:
             r = 0.5
         alpha = opacities[i]
+        cap = <f32_t>(caps[i] if have_caps else 1.0)
         outer = r + 2.0
         x0 = <Py_ssize_t>floor(cx - outer)
         y0 = <Py_ssize_t>floor(cy - outer)
@@ -92,7 +99,8 @@ def stamp_discs_circular(
                     src_f = <f32_t>(src_a * alpha)
                     if accumulate:
                         old = stroke_alpha[py, px]
-                        stroke_alpha[py, px] = old + src_f * (<f32_t>1.0 - old)
+                        if old < cap:
+                            stroke_alpha[py, px] = old + src_f * (cap - old)
                     else:
                         old = stroke_alpha[py, px]
                         if src_f > old:
@@ -121,7 +129,8 @@ def stamp_discs_circular(
                     src_f = <f32_t>(src_a * alpha)
                     if accumulate:
                         old = stroke_alpha[py, px]
-                        stroke_alpha[py, px] = old + src_f * (<f32_t>1.0 - old)
+                        if old < cap:
+                            stroke_alpha[py, px] = old + src_f * (cap - old)
                     else:
                         old = stroke_alpha[py, px]
                         if src_f > old:
