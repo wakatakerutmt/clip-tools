@@ -1,7 +1,7 @@
 # cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True, initializedcheck=False
 """Cython batched inner kernels for the vector rasterizer.
 
-Three kernels, each replacing a hot numpy loop in
+Five kernels, each replacing a hot numpy loop in
 ``clip_tools.rendering.render_vector_line_stamp`` with a single
 native pass over its data:
 
@@ -11,17 +11,18 @@ native pass over its data:
   buffer (round 5). Called once per stroke on the stroke's bbox slice.
 * ``reduce_and_cast`` — final ss-reduce + uint8 quantization pass on
   the union-bbox region of the supersampled buffer (round 5).
+* ``stamp_discs_elliptical`` — elliptical / turned disc stamps.
+* ``stamp_patterns`` — shaped-brush (pattern image) stamps of one
+  stroke, built up toward each stamp's ceiling.
 
-Elliptical and rotated stamps still go through the per-stamp numpy
-path in ``rendering.py``; both branches remain reachable from Python,
-so stroke-by-stroke dispatch picks the fast path when it applies and
-falls back otherwise.
+Every kernel has a numpy reference in ``rendering.py``, which runs
+when the compiled module is missing or stale.
 
 Semantics match the numpy references within float32 LSB (< 1 unit at
 uint8 output on the files the project tracks).
 """
 
-from libc.math cimport sqrt, floor, ceil
+from libc.math cimport sqrt, floor, ceil, cos, sin, exp, fabs
 import numpy as np
 cimport numpy as cnp
 
@@ -37,6 +38,7 @@ def stamp_discs_circular(
     cnp.ndarray[cnp.float64_t, ndim=1] opacities,
     double hardness,
     bint accumulate,
+    cnp.ndarray[cnp.float64_t, ndim=1] caps=None,
 ):
     """Apply a batch of circular stamps.
 
@@ -45,15 +47,20 @@ def stamp_discs_circular(
     - ``hardness < 1.0``: inner ``hardness * r`` is full opacity, falls off
       linearly to 0 at ``r``. Matches the soft path.
     - ``accumulate=False``: MAX accumulation (hard pens).
-    - ``accumulate=True``: Porter-Duff within-stroke accumulation (soft brushes).
+    - ``accumulate=True``: within-stroke build-up toward a per-stamp
+      ceiling, ``a += src * (cap - a)`` while ``a < cap``, where ``src``
+      is coverage × the stamp's ``opacities`` value (its flow) and
+      ``cap`` is ``caps[i]`` (1.0 when ``caps`` is None, which is plain
+      Porter-Duff OVER).
     """
     cdef Py_ssize_t n = cxs.shape[0]
     cdef Py_ssize_t buf_h = stroke_alpha.shape[0]
     cdef Py_ssize_t buf_w = stroke_alpha.shape[1]
     cdef Py_ssize_t i, py, px, x0, y0, x1, y1
     cdef double cx, cy, r, alpha, outer, dx, dy, dist, src_a, inner_r, falloff_span
-    cdef f32_t src_f, old
+    cdef f32_t src_f, old, cap
     cdef bint hard = hardness >= 1.0
+    cdef bint have_caps = caps is not None
 
     for i in range(n):
         cx = cxs[i]
@@ -62,6 +69,7 @@ def stamp_discs_circular(
         if r < 0.5:
             r = 0.5
         alpha = opacities[i]
+        cap = <f32_t>(caps[i] if have_caps else 1.0)
         outer = r + 2.0
         x0 = <Py_ssize_t>floor(cx - outer)
         y0 = <Py_ssize_t>floor(cy - outer)
@@ -92,7 +100,8 @@ def stamp_discs_circular(
                     src_f = <f32_t>(src_a * alpha)
                     if accumulate:
                         old = stroke_alpha[py, px]
-                        stroke_alpha[py, px] = old + src_f * (<f32_t>1.0 - old)
+                        if old < cap:
+                            stroke_alpha[py, px] = old + src_f * (cap - old)
                     else:
                         old = stroke_alpha[py, px]
                         if src_f > old:
@@ -121,12 +130,223 @@ def stamp_discs_circular(
                     src_f = <f32_t>(src_a * alpha)
                     if accumulate:
                         old = stroke_alpha[py, px]
-                        stroke_alpha[py, px] = old + src_f * (<f32_t>1.0 - old)
+                        if old < cap:
+                            stroke_alpha[py, px] = old + src_f * (cap - old)
                     else:
                         old = stroke_alpha[py, px]
                         if src_f > old:
                             stroke_alpha[py, px] = src_f
 
+
+
+
+def stamp_discs_elliptical(
+    cnp.ndarray[f32_t, ndim=2] stroke_alpha,
+    cnp.ndarray[cnp.float64_t, ndim=2] params,
+    double hardness,
+    bint accumulate,
+):
+    """Apply a batch of elliptical stamps in order (the numpy
+    ``disc_alpha_into``). Row ``i`` of ``params`` is ``(cx, cy, radius_x,
+    radius_y, rotation, opacity, cap)``."""
+    cdef Py_ssize_t n = params.shape[0]
+    cdef Py_ssize_t buf_h = stroke_alpha.shape[0]
+    cdef Py_ssize_t buf_w = stroke_alpha.shape[1]
+    cdef Py_ssize_t i, py, px, x0, y0, x1, y1
+    cdef double cx, cy, rx, ry, alpha, outer, dx, dy, lx, ly, dist, src_a
+    cdef double cos_r, sin_r, aa_half, inner, inner_r, span
+    cdef f32_t src_f, old, cap
+    cdef bint hard = hardness >= 1.0
+    cdef bint circle
+
+    inner = hardness if hardness > 0.0 else 0.0
+    for i in range(n):
+        cx = params[i, 0]
+        cy = params[i, 1]
+        rx = params[i, 2] if params[i, 2] > 0.5 else 0.5
+        ry = params[i, 3] if params[i, 3] > 0.5 else 0.5
+        cos_r = cos(params[i, 4])
+        sin_r = sin(params[i, 4])
+        alpha = params[i, 5]
+        cap = <f32_t>params[i, 6]
+        circle = rx == ry
+        outer = (rx if rx > ry else ry) + 2.0
+        x0 = <Py_ssize_t>floor(cx - outer)
+        y0 = <Py_ssize_t>floor(cy - outer)
+        x1 = <Py_ssize_t>ceil(cx + outer)
+        y1 = <Py_ssize_t>ceil(cy + outer)
+        if x0 < 0:
+            x0 = 0
+        if y0 < 0:
+            y0 = 0
+        if x1 > buf_w:
+            x1 = buf_w
+        if y1 > buf_h:
+            y1 = buf_h
+        if x1 <= x0 or y1 <= y0:
+            continue
+        aa_half = 0.5 / (rx if rx < ry else ry)
+        inner_r = inner * rx
+        span = rx - inner_r if circle else 1.0 - inner
+        if span < 1e-3:
+            span = 1e-3
+
+        for py in range(y0, y1):
+            dy = <double>py + 0.5 - cy
+            for px in range(x0, x1):
+                dx = <double>px + 0.5 - cx
+                if circle:
+                    dist = sqrt(dx * dx + dy * dy)
+                    if hard:
+                        src_a = rx + 0.5 - dist
+                    elif dist <= inner_r:
+                        src_a = 1.0
+                    else:
+                        src_a = (rx - dist) / span
+                else:
+                    lx = dx * cos_r + dy * sin_r
+                    ly = -dx * sin_r + dy * cos_r
+                    dist = sqrt((lx / rx) * (lx / rx) + (ly / ry) * (ly / ry))
+                    if hard:
+                        src_a = (1.0 + aa_half - dist) / (2.0 * aa_half)
+                    elif dist <= inner:
+                        src_a = 1.0
+                    else:
+                        src_a = (1.0 - dist) / span
+                if src_a <= 0.0:
+                    continue
+                if src_a > 1.0:
+                    src_a = 1.0
+                src_f = <f32_t>(src_a * alpha)
+                old = stroke_alpha[py, px]
+                if accumulate:
+                    if old < cap:
+                        stroke_alpha[py, px] = old + src_f * (cap - old)
+                elif src_f > old:
+                    stroke_alpha[py, px] = src_f
+
+cdef inline int sample_pattern_texel(
+    const u8_t[:, ::1] pat,
+    double xx,
+    double yy,
+    double cos_r,
+    double sin_r,
+    double scale_x,
+    double scale_y,
+    bint flip_h,
+    bint flip_v,
+) noexcept nogil:
+    """Nearest texel under a buffer pixel, 0 outside the image (the
+    numpy ``sample_pattern_stamp``)."""
+    cdef Py_ssize_t th = pat.shape[0]
+    cdef Py_ssize_t tw = pat.shape[1]
+    cdef double u_x = (xx * cos_r + yy * sin_r) * scale_x + <double>tw / 2.0
+    cdef double u_y = (-xx * sin_r + yy * cos_r) * scale_y + <double>th / 2.0
+    cdef Py_ssize_t sx, sy
+    if u_x < 0.0 or u_x >= tw or u_y < 0.0 or u_y >= th:
+        return 0
+    sx = <Py_ssize_t>u_x
+    sy = <Py_ssize_t>u_y
+    if flip_h:
+        sx = tw - 1 - sx
+    if flip_v:
+        sy = th - 1 - sy
+    return pat[sy, sx]
+
+
+def stamp_patterns(
+    cnp.ndarray[f32_t, ndim=2] stroke_alpha,
+    list patterns,
+    cnp.ndarray[cnp.int64_t, ndim=1] pattern_idx,
+    cnp.ndarray[cnp.float64_t, ndim=2] params,
+    cnp.ndarray[cnp.uint8_t, ndim=2] flips,
+):
+    """Apply a batch of shaped-brush stamps in order (the numpy
+    ``pattern_alpha_into``). Row ``i`` of ``params`` is ``(cx, cy,
+    size_x, size_y, rate, cap, rotation, k_line, gap, tangent)``; a
+    ``k_line`` of 0 means no line normalization. ``flips[i]`` is
+    ``(flip_h, flip_v)``."""
+    cdef Py_ssize_t n = params.shape[0]
+    cdef Py_ssize_t buf_h = stroke_alpha.shape[0]
+    cdef Py_ssize_t buf_w = stroke_alpha.shape[1]
+    cdef Py_ssize_t i, py, px, x0, y0, x1, y1
+    cdef double cx, cy, size_x, size_y, rate, cos_r, sin_r, half_x, half_y
+    cdef double k_line, gap, cos_t, sin_t, through, xx, yy, off
+    cdef double scale_x, scale_y
+    cdef f32_t cap, cover, rate_f, old
+    cdef bint flip_h, flip_v
+    cdef const u8_t[:, ::1] pat
+    cdef int v
+
+    for i in range(n):
+        cx = params[i, 0]
+        cy = params[i, 1]
+        size_x = params[i, 2]
+        size_y = params[i, 3]
+        if size_x < 1.0 or size_y < 1.0:
+            continue
+        rate = params[i, 4]
+        cap = <f32_t>params[i, 5]
+        cos_r = cos(params[i, 6])
+        sin_r = sin(params[i, 6])
+        k_line = params[i, 7]
+        gap = params[i, 8]
+        flip_h = flips[i, 0] != 0
+        flip_v = flips[i, 1] != 0
+        pat = patterns[pattern_idx[i]]
+        scale_x = pat.shape[1] / size_x
+        scale_y = pat.shape[0] / size_y
+        half_x = (fabs(size_x * cos_r) + fabs(size_y * sin_r)) / 2.0
+        half_y = (fabs(size_x * sin_r) + fabs(size_y * cos_r)) / 2.0
+        x0 = <Py_ssize_t>floor(cx - half_x) - 1
+        y0 = <Py_ssize_t>floor(cy - half_y) - 1
+        x1 = <Py_ssize_t>ceil(cx + half_x) + 1
+        y1 = <Py_ssize_t>ceil(cy + half_y) + 1
+        if x0 < 0:
+            x0 = 0
+        if y0 < 0:
+            y0 = 0
+        if x1 > buf_w:
+            x1 = buf_w
+        if y1 > buf_h:
+            y1 = buf_h
+        if x1 <= x0 or y1 <= y0:
+            continue
+
+        if k_line > 0.0:
+            cos_t = cos(params[i, 9])
+            sin_t = sin(params[i, 9])
+            through = 0.0
+            for py in range(y0, y1):
+                yy = <double>py + 0.5 - cy
+                for px in range(x0, x1):
+                    xx = <double>px + 0.5 - cx
+                    off = 1.0 - fabs(yy * cos_t - xx * sin_t)
+                    if off <= 0.0:
+                        continue
+                    v = sample_pattern_texel(
+                        pat, xx, yy, cos_r, sin_r, scale_x, scale_y, flip_h, flip_v
+                    )
+                    if v:
+                        through += <double>(<f32_t>v / <f32_t>255.0) * off
+            if through <= 0.0:
+                continue
+            rate = 1.0 - exp(-rate * k_line * gap / through)
+
+        rate_f = <f32_t>rate
+        for py in range(y0, y1):
+            yy = <double>py + 0.5 - cy
+            for px in range(x0, x1):
+                xx = <double>px + 0.5 - cx
+                v = sample_pattern_texel(
+                    pat, xx, yy, cos_r, sin_r, scale_x, scale_y, flip_h, flip_v
+                )
+                if v == 0:
+                    continue
+                old = stroke_alpha[py, px]
+                if old < cap:
+                    cover = <f32_t>v / <f32_t>255.0
+                    stroke_alpha[py, px] = old + (cover * rate_f) * (cap - old)
 
 def composite_alpha_onto(
     cnp.ndarray[f32_t, ndim=3] buffer,

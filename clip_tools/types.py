@@ -163,6 +163,7 @@ class BrushStyle:
     flow_effector: Optional[BrushEffector] = None
     thickness_effector: Optional[BrushEffector] = None
     interval_effector: Optional[BrushEffector] = None
+    texture_density_effector: Optional[BrushEffector] = None
     # Spray-specific size and density effectors.
     spray_size_effector: Optional[BrushEffector] = None
     spray_density_effector: Optional[BrushEffector] = None
@@ -170,6 +171,12 @@ class BrushStyle:
     # Dispatcher bit field. Bit 5 set → bend brush; bit 5 clear → spray
     # brush (which subsumes single-stamp basic brushes via num_stamps=1).
     style_flag: int = 0
+
+    # How the paper texture combines with the stroke (``TextureComposite``).
+    # 0 = density-weighted multiply; 2 = subtract (see
+    # ``TEXTURE_SUBTRACT_GAIN``); other modes are kept as a plain grain
+    # multiply until they are measured.
+    texture_composite: int = 0
 
     # Per-stamp rotation inside spray. Bit 7 of ``rotation_effector_in_spray``
     # gates the per-stamp jitter RNG draw; ``rotation_random_in_spray`` is
@@ -248,9 +255,11 @@ class BrushStyle:
             flow_effector=as_effector("FlowEffector"),
             thickness_effector=as_effector("ThicknessEffector"),
             interval_effector=as_effector("IntervalEffector"),
+            texture_density_effector=as_effector("TextureDensityEffector"),
             spray_size_effector=as_effector("SpraySizeEffector"),
             spray_density_effector=as_effector("SprayDensityEffector"),
             style_flag=as_int("StyleFlag"),
+            texture_composite=as_int("TextureComposite"),
             sub_color_effector=as_effector("SubColorEffector"),
             hue_change_effector=as_effector("HueChangeEffector"),
             saturation_change_effector=as_effector("SaturationChangeEffector"),

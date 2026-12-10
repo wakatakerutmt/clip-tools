@@ -105,7 +105,10 @@ def test_locked_size_scales_stamp_once():
     half_locked = ink(line_stroke(0.5, LOCK_SIZE))
     half_unlocked = ink(line_stroke(0.5, 0))  # size multiplier × 1.0 effector
     assert half_locked == pytest.approx(half_unlocked, rel=0.02)
-    assert 0.4 < half_locked / full < 0.6
+    # ~0.5 nominally; CSP draws thin hard lines with proportionally less
+    # ink (``hard_disc_render_diameter``), which lands it near 0.4. A
+    # double-applied size would give 0.25.
+    assert 0.33 < half_locked / full < 0.6
 
 
 def test_render_uses_opacity_curve_instead_of_implicit_pressure(monkeypatch):

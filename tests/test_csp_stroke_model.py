@@ -1,0 +1,440 @@
+"""Line-stamp stroke model measured against CSP's own renders.
+
+Each behaviour below was pinned down by editing one parameter of a real
+.clip (curve points, stroke opacity, texture density, brush size, pen
+pressure), letting CSP convert it, and comparing the rendered ink with
+clip-tools'. The tests encode the resulting rules on synthetic strokes.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+
+import numpy as np
+import pytest
+
+import clip_tools.rendering as R
+from clip_tools.brush_dynamics import eval_curve_graph
+from clip_tools.constants import VectorType
+from clip_tools.structs.blob_parsers import BrushEffector, EffectorPressure
+from clip_tools.types import VectorPoint, VectorStroke
+
+IMPLICIT_FLOW = BrushEffector(flags=0x1)
+OPACITY_CURVE = BrushEffector(
+    flags=0x11, pressure=EffectorPressure(min=0.0, curve_id=7)
+)
+
+
+# ---------------------------------------------------------------------------
+# Effector curve evaluation
+# ---------------------------------------------------------------------------
+
+
+def quad_bezier_y(p0, p1, p2, x):
+    t = np.linspace(0.0, 1.0, 200001)
+    xs = (1 - t) ** 2 * p0[0] + 2 * t * (1 - t) * p1[0] + t**2 * p2[0]
+    ys = (1 - t) ** 2 * p0[1] + 2 * t * (1 - t) * p1[1] + t**2 * p2[1]
+    return float(np.interp(x, xs, ys))
+
+
+@pytest.mark.parametrize("x", [0.1, 0.3, 0.5, 0.7, 0.9])
+def test_three_point_curve_is_a_quadratic_bezier(x):
+    pts = [(0.0, 0.0), (0.8273, 0.2727), (1.0, 1.0)]
+    assert eval_curve_graph(pts, x) == pytest.approx(quad_bezier_y(*pts, x), abs=1e-6)
+
+
+def test_curve_does_not_pass_through_interior_points():
+    # A B-spline only touches the midpoints of interior control edges.
+    assert eval_curve_graph([(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)], 0.5) == pytest.approx(
+        0.5
+    )
+    four = [(0.0, 0.0), (0.4727, 0.1182), (0.8273, 0.5455), (1.0, 1.0)]
+    mid = ((0.4727 + 0.8273) / 2, (0.1182 + 0.5455) / 2)
+    assert eval_curve_graph(four, mid[0]) == pytest.approx(mid[1], abs=1e-9)
+
+
+def test_multi_point_curve_is_continuous_and_monotone():
+    """The old interior-Bezier evaluator jumped 0.50 → 0.12 → 0.55 around
+    x = 0.75 on this curve (its handles overshot in x)."""
+    pts = [(0.0, 0.0), (0.4727, 0.1182), (0.8273, 0.5455), (1.0, 1.0)]
+    ys = np.array([eval_curve_graph(pts, x) for x in np.linspace(0, 1, 2001)])
+    assert np.all(np.diff(ys) >= -1e-12)
+    assert np.max(np.abs(np.diff(ys))) < 0.01
+
+
+def test_curve_endpoints_and_degenerate_inputs():
+    pts = [(0.2, 0.3), (0.6, 0.9), (0.9, 0.4)]
+    assert eval_curve_graph(pts, 0.0) == 0.3
+    assert eval_curve_graph(pts, 1.0) == 0.4
+    assert eval_curve_graph([(0.0, 0.2), (1.0, 0.6)], 0.5) == pytest.approx(0.4)
+    assert eval_curve_graph([(0.0, 0.5)], 0.5) == 0.0
+    assert eval_curve_graph([], 0.5) == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Rendering helpers
+# ---------------------------------------------------------------------------
+
+
+def line(x0=10.0, x1=150.0, y=30.0, *, size=1.0, pressure=1.0, op=1.0, bsize=8.0):
+    pts = [
+        VectorPoint(x=float(x), y=y, pressure=pressure, size=size)
+        for x in np.linspace(x0, x1, 8)
+    ]
+    return VectorStroke(
+        vtype=VectorType.STANDARD,
+        color=(0, 0, 0),
+        stroke_opacity=op,
+        brush_size=bsize,
+        brush_id=1,
+        points=pts,
+    )
+
+
+def render(monkeypatch, brush, stroke, *, patterns=None, curves=None):
+    import struct
+
+    import pandas as pd
+
+    monkeypatch.setattr(R, "default_brush", lambda bid: brush)
+    dfs = {}
+    if curves:
+        dfs["BrushEffectorGraphData"] = pd.DataFrame(
+            [
+                {
+                    "_PW_ID": i,
+                    "MainId": cid,
+                    "CanvasId": 1,
+                    "NextIndex": 0,
+                    "ControlNumber": len(pts),
+                    "ControlDataSize": 16,
+                    "ControlPoints": b"".join(struct.pack(">dd", x, y) for x, y in pts),
+                }
+                for i, (cid, pts) in enumerate(curves.items(), 1)
+            ]
+        )
+    rendered, skipped = R.render_vector_line_stamp(
+        [stroke], (60, 170), None, patterns or {}, dfs
+    )
+    assert not skipped
+    return rendered[..., 3].astype(np.float64) / 255.0
+
+
+def brush(**kw):
+    return dataclasses.replace(R.default_brush(1), **kw)
+
+
+# ---------------------------------------------------------------------------
+# Opacity ceiling / flow
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("level", [0.1, 0.25, 0.5])
+def test_accumulating_stroke_levels_off_at_the_opacity_ceiling(monkeypatch, level):
+    """A flat opacity curve at ``level`` with stroke opacity 0.8 renders at
+    1.5 × 0.8 × level however many stamps overlap; per-stamp OVER used to
+    build it up toward 1 (0.1 → 0.33, 0.5 → 0.88)."""
+    b = brush(flow_effector=IMPLICIT_FLOW, opacity_effector=OPACITY_CURVE)
+    a = render(
+        monkeypatch,
+        b,
+        line(op=0.8),
+        curves={7: [(0.0, level), (0.5, level), (1.0, level)]},
+    )
+    assert a.max() == pytest.approx(1.5 * 0.8 * level, abs=2 / 255)
+
+
+@pytest.mark.parametrize("pressure", [0.3, 0.6, 1.0])
+def test_pressure_does_not_scale_flow_of_accumulating_disc(monkeypatch, pressure):
+    """CSP draws the same peak at pressure 0.3 and 1.0 for an implicit
+    flow brush; the peak is the 1.5 × stroke-opacity ceiling."""
+    a = render(
+        monkeypatch, brush(flow_effector=IMPLICIT_FLOW), line(op=0.4, pressure=pressure)
+    )
+    assert a.max() == pytest.approx(0.6, abs=2 / 255)
+
+
+# ---------------------------------------------------------------------------
+# Paper texture
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "composite, density, expected",
+    [
+        (0, 0.0, 0.5),  # no grain at density 0
+        (0, 1.0, 0.5 * (1 - 0.64 * 0.5)),  # grain at 0.64 × density
+    ],
+)
+def test_texture_density_scales_the_grain_on_the_ceiling(
+    monkeypatch, composite, density, expected
+):
+    grain = np.full((16, 16), 128, dtype=np.uint8)  # 0.5 everywhere
+    b = brush(
+        flow_effector=IMPLICIT_FLOW,
+        texture_pattern=5,
+        texture_density_base=density,
+        texture_composite=composite,
+    )
+    a = render(monkeypatch, b, line(op=1 / 3), patterns={5: grain})
+    assert a.max() == pytest.approx(expected, abs=3 / 255)
+
+
+def textured(flow, density=0.26, **kw):
+    return brush(
+        hardness=0.2,
+        flow_base=flow,
+        texture_pattern=5,
+        texture_density_base=density,
+        texture_composite=2,
+        **kw,
+    )
+
+
+GRAIN_HALF = {5: np.full((16, 16), 128, dtype=np.uint8)}
+
+
+def test_subtract_texture_erases_faint_strokes_first(monkeypatch):
+    """Texture composite 2 takes density × gain × (1 - grain) off the flow:
+    in CSP a flow-0.1 stroke vanishes at density 0.26 while a flow-1.0
+    stroke keeps most of its ink."""
+    brushes = [textured(0.1), textured(1.0), textured(1.0, density=0.0)]
+    faint, strong, bare = (
+        render(monkeypatch, b, line(bsize=24.0), patterns=GRAIN_HALF) for b in brushes
+    )
+    assert faint.max() < 0.01
+    assert 0.8 < strong.max() < bare.max() - 0.03
+
+
+def test_subtract_texture_erodes_soft_edges_more_than_the_center(monkeypatch):
+    """CSP subtracts the grain from every stamp's alpha, so a 3 px pencil
+    line keeps 0.78 of its center but only 0.53 of its soft edge at density
+    0.26; cutting the flow scaled the whole profile alike."""
+    brushes = [textured(0.7), textured(0.7, density=0.0)]
+    tex, bare = (
+        render(monkeypatch, b, line(bsize=3.0), patterns=GRAIN_HALF) for b in brushes
+    )
+    col = bare.shape[1] // 2
+    center = int(np.argmax(bare[:, col]))
+    edge = (
+        center + 1 + int(np.argmax(bare[center + 1 :, col] < 0.5 * bare[center, col]))
+    )
+    keep_center = tex[center, col] / bare[center, col]
+    keep_edge = tex[edge, col] / bare[edge, col]
+    assert keep_edge < keep_center - 0.15
+
+
+def test_texture_density_effector_scales_the_density(monkeypatch):
+    from clip_tools.structs.blob_parsers import EffectorVelocity
+
+    eff = BrushEffector(
+        flags=0x21, velocity=EffectorVelocity(min=1.0, curve_id=9, max=2.6)
+    )
+    fast = line(bsize=24.0)
+    for p in fast.points:
+        p.velocity = 1.0
+    # Build both brushes first: ``render`` swaps ``default_brush``.
+    with_effector = textured(0.7, density=0.1, texture_density_effector=eff)
+    plain = textured(0.7, density=0.26)
+    via_effector = render(monkeypatch, with_effector, fast, patterns=GRAIN_HALF)
+    direct = render(monkeypatch, plain, fast, patterns=GRAIN_HALF)
+    assert np.allclose(via_effector, direct, atol=2 / 255)
+
+
+# ---------------------------------------------------------------------------
+# Stamp geometry / density
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flow", [0.2, 0.7])
+def test_soft_disc_line_builds_up_exponentially_with_flow(monkeypatch, flow):
+    """CSP's wide soft-disc line peaks at 1 - exp(-flow × D) (0.43 / 0.88
+    for flow 0.2 / 0.7 at hardness 0.2, size 24); dense full-flow stamps
+    used to saturate every line at the ceiling."""
+    a = render(monkeypatch, brush(hardness=0.2, flow_base=flow), line(bsize=24.0))
+    d = R.SOFT_DISC_LINE_DENSITY * (1 - np.exp(-24.0 / R.SOFT_DISC_DENSITY_SIZE_PX))
+    assert a.max() == pytest.approx(1 - np.exp(-flow * d), abs=0.03)
+
+
+def test_thin_soft_disc_line_builds_up_less(monkeypatch):
+    """CSP's ink per px of brush size falls from 0.64 at 12 px to 0.31
+    at 2 px for the same soft pencil."""
+    b = brush(hardness=0.2, flow_base=0.7)
+    thin = render(monkeypatch, b, line(bsize=2.0)).sum() / 2.0
+    wide = render(monkeypatch, b, line(bsize=12.0)).sum() / 12.0
+    assert thin < 0.75 * wide
+
+
+def test_soft_disc_stamps_every_min_step_between_path_samples(monkeypatch):
+    counts = []
+    real = R._stamp_discs_fast
+
+    def spy(stroke_alpha, cxs, *args, **kw):
+        counts.append(len(cxs))
+        return real(stroke_alpha, cxs, *args, **kw)
+
+    monkeypatch.setattr(R, "_stamp_discs_fast", spy)
+    render(monkeypatch, brush(hardness=0.01), line(x0=10, x1=150, bsize=4.0))
+    length_px = 140.0
+    assert counts and counts[0] >= 0.95 * length_px / R.SOFT_DISC_MIN_STEP_PX
+
+
+def test_hard_disc_render_diameter_table():
+    f = R.hard_disc_render_diameter
+    assert f(2.52) == pytest.approx(1.55)
+    assert f(6.3) == pytest.approx(5.38)
+    assert f(20.0) == pytest.approx(20.0 - (12.6 - 11.8))
+    ds = np.linspace(0, 30, 301)
+    assert np.all(np.diff([f(d) for d in ds]) > 0)
+
+
+def test_hard_line_carries_csp_ink_per_length(monkeypatch):
+    """A 6.3 px hard line (anti-alias level 1) carries ~5.4 px of ink per
+    px of length in CSP, not its nominal 6.3."""
+    a = render(monkeypatch, brush(anti_alias=1), line(x0=10, x1=150, bsize=6.3))
+    column = a[:, 60:120].sum(axis=0)
+    assert np.median(column) == pytest.approx(5.38, abs=0.15)
+
+
+@pytest.mark.parametrize(
+    "anti_alias, expected", [(1, 5.38), (2, 4.92), (3, 4.64), (0, 5.38), (5, 4.64)]
+)
+def test_stronger_anti_alias_draws_thinner_hard_lines(anti_alias, expected):
+    assert R.hard_disc_render_diameter(6.3, anti_alias) == pytest.approx(expected)
+
+
+def test_hard_disc_tables_agree_below_2_5_px():
+    for d in (0.3, 0.63, 1.2, 2.52):
+        assert len({R.hard_disc_render_diameter(d, aa) for aa in (1, 2, 3)}) == 1
+
+
+# ---------------------------------------------------------------------------
+# Soft multiply pens
+# ---------------------------------------------------------------------------
+
+
+def soft_multiply(**kw):
+    return brush(hardness=0.01, composite_mode=2, **kw)
+
+
+def test_is_soft_multiply_pen():
+    assert R.is_soft_multiply_pen(soft_multiply())
+    assert not R.is_soft_multiply_pen(brush(hardness=0.01))
+    assert not R.is_soft_multiply_pen(brush(hardness=0.2, composite_mode=2))
+
+
+@pytest.mark.parametrize("flow", [0.3, 0.6])
+def test_soft_multiply_pen_peak_scales_with_flow(monkeypatch, flow):
+    """Stamps keep their maximum instead of building up: CSP's flow-0.5
+    pen peaks at half its flow-1 peak, not at 1 - 0.5^n for n
+    overlapping stamps."""
+    full = render(monkeypatch, soft_multiply(flow_base=1.0), line(bsize=10.0)).max()
+    a = render(monkeypatch, soft_multiply(flow_base=flow), line(bsize=10.0))
+    assert full > 0.85
+    assert a.max() == pytest.approx(flow * full, abs=2 / 255)
+
+
+def test_soft_disc_render_diameter_table():
+    f = R.soft_disc_render_diameter
+    assert f(2.24) == pytest.approx(1.72)
+    assert f(16.0) == pytest.approx(16.0 * 8.6 / 8.0)
+    ds = np.linspace(0, 20, 201)
+    assert np.all(np.diff([f(d) for d in ds]) > 0)
+
+
+def test_zero_pressure_sample_draws_nothing_when_flow_curve_starts_at_zero(monkeypatch):
+    """A former 0.1 pressure floor drew pressure-0 strokes; CSP leaves
+    them empty when the flow curve maps 0 to 0."""
+    flow_curve = BrushEffector(
+        flags=0x11, pressure=EffectorPressure(min=0.0, curve_id=9)
+    )
+    b = soft_multiply(flow_effector=flow_curve)
+    curves = {9: [(0.0, 0.0), (1.0, 1.0)]}
+    assert render(monkeypatch, b, line(pressure=0.0), curves=curves).max() == 0.0
+    assert render(monkeypatch, b, line(pressure=0.5), curves=curves).max() > 0.3
+
+
+# ---------------------------------------------------------------------------
+# Layer offsets
+# ---------------------------------------------------------------------------
+
+
+def offset_tables(offset):
+    import pandas as pd
+
+    plain = {
+        "LayerFolder": 0,
+        "LayerFirstChildIndex": 0,
+        "LayerNextIndex": 0,
+        "LayerComposite": 0,
+    }
+    layer = pd.DataFrame(
+        [
+            {
+                "MainId": 7,
+                "LayerOffsetX": offset[0],
+                "LayerOffsetY": offset[1],
+                **plain,
+            },
+            {"MainId": 8, "LayerOffsetX": 0, "LayerOffsetY": 0, **plain},
+        ]
+    )
+    vectors = pd.DataFrame(
+        [
+            {"VectorData": b"moved", "LayerId": 7},
+            {"VectorData": b"still", "LayerId": 8},
+        ]
+    )
+    return {"Layer": layer, "VectorObjectList": vectors}
+
+
+def test_vector_layer_offsets_maps_moved_layers_only():
+    assert R.vector_layer_offsets(offset_tables((-3, 5))) == {"moved": (-3, 5)}
+    assert R.vector_layer_offsets({}) == {}
+
+
+def test_vector_layer_offsets_skips_incomplete_rows():
+    """NULL offsets or ids (NaN after loading) and missing VectorData are
+    skipped instead of failing every vector layer of the file."""
+    tables = offset_tables((float("nan"), 5))
+    assert R.vector_layer_offsets(tables) == {}
+    tables = offset_tables((-3, 5))
+    vectors = tables["VectorObjectList"]
+    vectors.loc[len(vectors)] = {"VectorData": None, "LayerId": 7}
+    vectors.loc[len(vectors)] = {"VectorData": b"orphan", "LayerId": float("nan")}
+    assert R.vector_layer_offsets(tables) == {"moved": (-3, 5)}
+
+
+def test_parse_layer_strokes_moves_points_by_offset(monkeypatch):
+    monkeypatch.setattr(R, "parse_vector_binary", lambda blob: [line(x0=10, x1=20)])
+    moved = R.parse_layer_strokes(b"", (4, -2))[0].points
+    assert (moved[0].x, moved[0].y) == (14.0, 28.0)
+    assert R.parse_layer_strokes(b"", None)[0].points[0].x == 10.0
+
+
+def test_rasterize_vectors_draws_moved_layer_at_its_offset(monkeypatch):
+    """A stroke stored off-canvas in layer space must still be drawn when
+    the layer offset moves it onto the canvas."""
+    pen = brush()
+    monkeypatch.setattr(R, "default_brush", lambda bid: pen)
+    monkeypatch.setattr(
+        R, "parse_vector_binary", lambda blob: [line(x0=10, x1=150, y=130.0, bsize=6.0)]
+    )
+    monkeypatch.setenv("CLIP_TOOLS_NO_PARALLEL_VECTORS", "1")
+    clip_data = {"moved": b"", "still": b""}
+    R.rasterize_vectors(clip_data, offset_tables((0, -100)), (60, 170))
+    rows = np.nonzero(clip_data["moved"][..., 3].sum(axis=1))[0]
+    assert rows.size and abs(rows.mean() - 30.0) < 1.0
+    assert clip_data["still"][..., 3].max() == 0  # y = 130 is off this canvas
+
+
+def test_zero_size_stamp_draws_nothing(monkeypatch):
+    """Pressure 0 on a size curve from 0 gives a zero-size stamp, which the
+    kernels would otherwise clamp to a visible dot."""
+    size_curve = BrushEffector(
+        flags=0x11, pressure=EffectorPressure(min=0.0, curve_id=9)
+    )
+    b = brush(size_effector=size_curve)
+    curves = {9: [(0.0, 0.0), (1.0, 1.0)]}
+    assert render(monkeypatch, b, line(pressure=0.0), curves=curves).max() == 0.0
+    assert render(monkeypatch, b, line(pressure=0.5), curves=curves).max() > 0.5
