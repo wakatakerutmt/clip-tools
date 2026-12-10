@@ -938,6 +938,54 @@ def sample_pattern_stamp(
     return (dy0, dy1, dx0, dx1), np.where(valid, pattern[sy, sx], 0)
 
 
+SHAPED_STAMP_INTERVAL = 0.7
+"""Build-up of shaped (pattern-image) stamps along the path, for brushes
+with ``AutoIntervalType`` 2: the stroke puts down what one stamp every
+``0.7 × size`` (× ``IntervalBase``, 1.0 in every file seen) would. CSP's
+ink for such a stroke grows in proportion to its size (sizes 2 / 6 / 12 put
+down 1 : 2.9 : 6.1 the ink, at the same peak), so the build-up over a pixel
+does not depend on the size; stamping once per path sample (~1 px) built up
+three times as much at size 6 and drew it 2.2× too dark.
+
+The stamps are laid every supersampled pixel, each at its share of the
+rate (``1 - (1 - rate)^(step / spacing)``): CSP's line is evenly grainy,
+where stamps spaced out show their edges as beads. Spread over more
+positions the grain saturates less, so the share is of a wider spacing
+(0.7, ink 0.97-1.03× at sizes 3 / 6 / 12) than the one that matches when
+the stamps are actually spaced out (0.37). One stamp per canvas pixel
+needs a size-dependent share (0.82× at size 3, 0.99× at 6 and 12).
+
+Type-1 brushes keep one stamp per path sample: a size-12.6 paper brush
+built up this way kept only 0.75× of its ground-truth ink, against 0.99×
+per sample. (Rewriting the type-2 brush's column to 1 or 3 did not change
+CSP's output, so the column may stand in for another setting.) Thin tips
+(ThicknessBase < 1) keep their own spacing."""
+
+AUTO_INTERVAL_SIZE = 2
+"""``BrushStyle.AutoIntervalType`` of the shaped brushes built up per
+``SHAPED_STAMP_INTERVAL``."""
+
+PATTERN_STAMP_OFFSET_PX = 0.5
+"""CSP places a shaped (pattern-image) stamp half a canvas pixel right of
+and below the sample point. Re-converted straight lines drawn on pixel
+boundaries came out centered on the next pixel row / column (a vertical
+line at x = 600 put 0.55 in column 600 and 0.2 in column 599), where
+centering the stamp on the sample split them evenly. Measured for stamps
+laid along the path; scattered (spray) stamps are left as they were."""
+
+
+def thin_tip_mask(pattern: np.ndarray) -> np.ndarray:
+    """The pattern image as a thin (ThicknessBase < 1) tip sees it: every
+    column replaced by the row means. CSP squashes the image across its
+    width by averaging, so the sliver is as dense as the whole image row;
+    sampling single columns made a line drawn along the sliver pick up only
+    the image's dense middle and come out ~0.6× as dark as a line across it."""
+    mean = pattern.astype(np.float32).mean(axis=1, keepdims=True)
+    # A faint row stays faint rather than rounding away to nothing.
+    rows = np.where(mean > 0, np.maximum(np.rint(mean), 1), 0)
+    return np.ascontiguousarray(np.broadcast_to(rows.astype(np.uint8), pattern.shape))
+
+
 def pattern_footprint(
     pattern: np.ndarray, size: float, thickness: float, min_width: float
 ) -> Tuple[float, float]:
@@ -1914,6 +1962,7 @@ def render_vector_line_stamp(
             * max(1.0, tip_aspect * effector_upper_bound(brush.thickness_effector))
             / 2.0
             + 4.0
+            + PATTERN_STAMP_OFFSET_PX * ss
         )
         sx0 = max(0, int(np.floor(min(xs) - max_stamp_radius)))
         sy0 = max(0, int(np.floor(min(ys) - max_stamp_radius)))
@@ -2000,12 +2049,25 @@ def render_vector_line_stamp(
         # Thin shaped tips (ThicknessBase < 1) need stamps closer than
         # their squashed width, not one per path sample.
         dense_shaped = shaped and brush.thickness_base < 1.0
+        if dense_shaped:
+            tex_masks = [thin_tip_mask(m) for m in tex_masks]
 
-        def soft_step(stamp_size: float) -> float:
+        size_build_up = (
+            shaped
+            and not dense_shaped
+            and brush.auto_interval_type == AUTO_INTERVAL_SIZE
+        )
+        # Soft discs, thin shaped tips and type-2 shaped tips are laid
+        # at their own spacing along the path, between path samples too.
+        interpolate = dense_soft or dense_shaped or size_build_up
+
+        def stamp_step(stamp_size: float) -> float:
             if dense_shaped:
                 return max(
                     1.0, stamp_size * brush.interval_base / 30.0 * brush.thickness_base
                 )
+            if size_build_up:
+                return max(1.0, stamp_size * brush.interval_base / 30.0)
             return max(
                 stamp_size * brush.interval_base / 30.0,
                 SOFT_DISC_MIN_STEP_PX * ss,
@@ -2074,7 +2136,7 @@ def render_vector_line_stamp(
                     line_density = soft_disc_line_density(size, ss, aspect)
                     stroke_stats["k"] = max(stroke_stats["k"], alpha * line_density)
                     alpha = soft_disc_stamp_rate(
-                        alpha, brush.hardness, soft_step(size), size, line_density
+                        alpha, brush.hardness, stamp_step(size), size, line_density
                     )
             else:
                 # MAX-combined strokes: the implicit linear pressure flow
@@ -2173,13 +2235,16 @@ def render_vector_line_stamp(
             )
             line = None
             if dense_shaped:
-                line = (soft_disc_line_density(size, ss), soft_step(size), tangent_rad)
+                line = (soft_disc_line_density(size, ss), stamp_step(size), tangent_rad)
             thickness = brush.thickness_base * apply_effector(
                 thick, 1.0, cp, effector_curves
             )
             rate = min(1.0, per_stamp_alpha * flow_mult)
-            cx = s.x * ss - stroke_alpha_origin[0]
-            cy = s.y * ss - stroke_alpha_origin[1]
+            if size_build_up:
+                spacing = max(1.0, size * brush.interval_base * SHAPED_STAMP_INTERVAL)
+                rate = 1.0 - (1.0 - rate) ** (stamp_step(size) / spacing)
+            cx = (s.x + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[0]
+            cy = (s.y + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[1]
             if _stamp_patterns_fast is not None:
                 size_x, size_y = pattern_footprint(
                     tex_masks[pattern_idx % n_tex], size, thickness, 1.5 * ss
@@ -2220,8 +2285,8 @@ def render_vector_line_stamp(
         # diameter, which varies along the curve when the SizeEffector is
         # pressure-driven. Recompute step_px after every stamp.
         step_px = (
-            soft_step(last_size)
-            if dense_soft or dense_shaped
+            stamp_step(last_size)
+            if interpolate
             else max(1.0, last_size * brush.interval_base / 30.0)
         )
         for i in range(1, len(samples)):
@@ -2229,10 +2294,11 @@ def render_vector_line_stamp(
             dx_ = (s.x - last_sample.x) * ss
             dy_ = (s.y - last_sample.y) * ss
             d = float(np.hypot(dx_, dy_))
-            if (dense_soft or dense_shaped) and d > 0:
-                # Soft discs need CSP's stamp density, not one stamp per
-                # path sample: place stamps every ``step_px`` along the
-                # segment (see ``SOFT_DISC_MIN_STEP_PX``).
+            if interpolate and d > 0:
+                # Soft discs, thin shaped tips and type-2 shaped tips
+                # need CSP's stamp density, not one stamp per path sample:
+                # place stamps every ``step_px`` along the segment (see
+                # ``SOFT_DISC_MIN_STEP_PX`` and ``SHAPED_STAMP_INTERVAL``).
                 tangent = float(np.arctan2(dy_, dx_))
                 along = 0.0
                 while accum + (d - along) >= step_px:
@@ -2240,7 +2306,7 @@ def render_vector_line_stamp(
                     last_size = draw_stamp(
                         lerp_sample(last_sample, s, along / d), tangent
                     )
-                    step_px = soft_step(last_size)
+                    step_px = stamp_step(last_size)
                     accum = 0.0
                 accum += d - along
                 last_sample = s
