@@ -28,6 +28,7 @@ from clip_tools.brush_dynamics import (
 )
 from clip_tools.constants import VectorType
 from clip_tools.sqlite_records import BrushEffectorGraphDataRecord
+from clip_tools.structs.blob_parsers import BrushEffector
 from clip_tools.structs import process_layer_blocks
 from clip_tools.structs.brush_attributes import parse_brush_pattern_image_index
 from clip_tools.structs.vector import parse_vector_binary, rasterize_polylines
@@ -35,22 +36,6 @@ from clip_tools.types import BrushStyle, VectorPoint, VectorSample, VectorStroke
 
 
 logger = logging.getLogger(__name__)
-
-# ---- Shaped-brush density model (see Issue #49) --------------------------
-# ``stamp_pattern`` uses an α-capped silhouette model instead of plain OVER:
-# at every pixel whose incoming stamp alpha exceeds ``STAMP_PAINT_THRESHOLD``
-# the destination is replaced with the brush color and the destination alpha
-# is raised to at least ``STAMP_ALPHA_CAP``. This matches CSP native output
-# for shaped brushes (e.g. dessin pencil, brush id 10949) that produce flat
-# amber nuri on a MULTIPLY paper backdrop; a straight porter-duff OVER
-# under-paints because per-stamp alpha never saturates when many soft stamps
-# are stacked.
-#
-# Threshold ``0.1`` is tuned to the dessin-pencil family: ``0.02`` was too
-# permissive (amber spread ~11× the GT area, see v8), ``0.1`` reproduces the
-# GT silhouette. Cap ``1.0`` collapses the stack to a single flat layer.
-STAMP_PAINT_THRESHOLD = 0.1
-STAMP_ALPHA_CAP = 1.0
 
 # Shared per-worker context for ProcessPoolExecutor. Populated once by
 # ``_rasterize_vectors_worker_init``, consumed by ``_rasterize_one``. Keeping
@@ -128,15 +113,22 @@ def _rasterize_one(args):
 # * ``_reduce_and_cast_fast`` fuses the final supersample reduce +
 #   uint8 quantization into a single pass over the painted region.
 #
-# Elliptical / textured stamps always take the per-stamp fallback.
+# * ``_stamp_ellipses_fast`` batches elliptical / turned disc stamps.
+# * ``_stamp_patterns_fast`` batches shaped-brush (pattern image) stamps.
 try:
     from clip_tools._rendering_fast import (
         composite_alpha_onto as _composite_alpha_onto_fast,
         reduce_and_cast as _reduce_and_cast_fast,
         stamp_discs_circular as _stamp_discs_fast,
+        stamp_discs_elliptical as _stamp_ellipses_fast,
+        stamp_patterns as _stamp_patterns_fast,
     )
 except ImportError:
+    # Also taken by a stale build that predates ``stamp_patterns`` (and
+    # the matching ``stamp_discs_circular`` signature): numpy throughout.
     _stamp_discs_fast = None
+    _stamp_ellipses_fast = None
+    _stamp_patterns_fast = None
     _composite_alpha_onto_fast = None
     _reduce_and_cast_fast = None
 
@@ -379,44 +371,25 @@ def disc_alpha_into(
 def _compute_stamp_dimensions(
     brush: BrushStyle, brush_size: float, ss: int
 ) -> Tuple[float, float]:
-    """Compute the per-stamp (long_axis, short_axis) in supersampled pixels.
+    """Compute the per-stamp (x_axis, y_axis) tip diameters in supersampled px.
 
-    ``ThicknessBase`` has three distinct meanings in CSP depending on brush
-    kind, which this function dispatches on:
+    - **Disc brushes** (``pattern_style == 0``): an ellipse whose local x
+      axis is ``brush_size`` and whose local y axis is ``brush_size ×
+      ThicknessBase`` (the thickness effector scales it further per stamp,
+      see ``render_vector_line_stamp``). Re-converting straight lines in CSP
+      with ThicknessBase 0.4 measured 0.38× the round tip's extent across y
+      and 1.0× across x; a thickness of 2.5 measured 2.47× and 1.06×.
 
-    - **Chisel / brush-tip** (``anti_alias == 0``): elliptical stamp. Long axis
-      stays at ``brush_size * ss``; short axis is compressed by
-      ``thickness_base`` (acting as the ellipse's aspect ratio).
-
-    - **Shaped / pattern-based** (``pattern_style > 0``): round stamp sized to
-      ``brush_size * ss``. The pattern image (see ``tex_mask``) already
-      encodes the brush's visual shape at its intended scale, so
-      ``ThicknessBase`` is *not* a size parameter here — applying
-      ``thickness^(1/3)`` as a scale factor shrinks each stamp catastrophically
-      when the authoring tool stored a small ``thickness_base`` for a hatching
-      or sketching brush (kakidashi-kun #84: brush 10949 with
-      ``brush_size=3`` and ``thickness_base=0.01`` had stamp_long collapsing
-      to 1.3px → ~7% of PSD's content coverage on LOSS/A2).
-
-    - **Standard pen** (``anti_alias > 0`` and ``pattern_style == 0``):
-      round stamp sized to ``brush_size * thickness_base^(1/3) * ss``. The
-      cube-root fit is the empirical mapping between CSP's authoring-side
-      thickness control and the rendered stamp diameter for disc-based
-      brushes.
-
-    Returns a ``(long_axis, short_axis)`` tuple; both equal ``stamp_long``
-    for non-elliptical brushes.
+    - **Shaped / pattern-based** (``pattern_style > 0``): ``brush_size * ss``
+      on both axes here. ``ThicknessBase`` squashes only the image's width,
+      per stamp (see ``pattern_alpha_into``): CSP draws a 0.01-thickness
+      hatching brush as an upright sliver, as wide as the brush across a
+      horizontal line and about 1.5 px across a vertical one.
     """
-    elliptical = brush.anti_alias == 0
-    if elliptical:
-        stamp_long = brush_size * ss
-        stamp_short = stamp_long * brush.thickness_base
-        return stamp_long, stamp_short
+    stamp_x = brush_size * ss
     if brush.pattern_style > 0:
-        stamp_long = brush_size * ss
-        return stamp_long, stamp_long
-    stamp_long = brush_size * float(brush.thickness_base ** (1 / 3)) * ss
-    return stamp_long, stamp_long
+        return stamp_x, stamp_x
+    return stamp_x, stamp_x * brush.thickness_base
 
 
 def _compute_stamp_size(
@@ -461,52 +434,19 @@ def _compute_stamp_size(
 
 
 def _compute_stamp_alpha(
-    brush: BrushStyle,
     per_stamp_alpha: float,
     flow_mult: float,
     stroke_op: float,
 ) -> float:
-    """Final per-stamp opacity applied inside the rasterizer's draw loop.
+    """Final per-stamp opacity of a disc stamp.
 
-    Factors:
-    - ``per_stamp_alpha``: stroke-level base opacity after ``flow_base``,
-      ``stroke_op``-independent hardness normalization, etc.
-    - ``flow_mult``: per-sample flow-effector output or the ``lock_flow``
-      override value.
-    - ``stroke_op``: the stroke's overall opacity.
-
-    When a *shaped/pattern-based* brush (``pattern_style > 0``) carries a
-    paper-grain texture (``texture_pattern > 0``), CSP additionally
-    attenuates every stamp by ``brush.texture_density_base``. This is the
-    authoring-side "density" control for the grain — e.g. brush 10949
-    stores ``texture_density_base = 0.70`` for a hatching brush that lays
-    yellow paint at ~70% of its brush-level flow, and without this
-    attenuation the resulting fill reads as over-saturated mustard
-    yellow instead of CSP's pale lemon (kakidashi-kun #84 continuation,
-    LOSS/A/2 nuri +43% over-saturation vs PSD).
-
-    For a *standard pen* (``pattern_style == 0``) ``texture_density_base``
-    does NOT act as a flat per-stamp attenuation, even when
-    ``texture_pattern > 0``. CSP applies the paper grain to standard
-    pens through its per-pixel texture modulation pipeline (not
-    implemented here yet), and treating ``texture_density_base`` as a
-    stamp-wide multiplier collapses the stroke: brush 10948 (Y4 LOSS
-    sen) ships ``texture_density_base = 0.26``, and multiplying every
-    stamp by 0.26 reduced the sen silhouette to a faint ghost line that
-    is visibly thinner / paler than PSD. The user caught this regression
-    on the LOSS/A/2 line in the v4 visual review, so standard pens stay
-    at full per-stamp alpha until proper paper-grain modulation lands.
-
-    For brushes with ``texture_pattern == 0`` (no paper grain),
-    ``texture_density_base`` is a no-op — the field holds a default
-    1.0 in that case anyway and we skip the multiplication so brush
-    tables that happened to store a non-default value without a
-    texture_pattern can't accidentally dim the stroke.
+    ``per_stamp_alpha`` is the brush's ``flow_base``, ``flow_mult`` the
+    per-sample flow-effector output (or the ``lock_flow`` override), and
+    ``stroke_op`` the stroke's overall opacity. The paper texture
+    (``texture_density_base``) is applied to the finished stroke alpha, not
+    per stamp.
     """
-    alpha = per_stamp_alpha * flow_mult * stroke_op
-    if brush.texture_pattern > 0 and brush.pattern_style > 0:
-        alpha *= float(brush.texture_density_base)
-    return alpha
+    return per_stamp_alpha * flow_mult * stroke_op
 
 
 def _sample_paper_grain_patch(
@@ -519,6 +459,7 @@ def _sample_paper_grain_patch(
     ss: int,
     brightness: float = 0.0,
     contrast: float = 1.0,
+    block_average: bool = False,
 ) -> np.ndarray:
     """Sample a paper-grain texture at canvas coordinates for a stroke bbox.
 
@@ -539,13 +480,22 @@ def _sample_paper_grain_patch(
     TextureBrightness / TextureContrast sliders). Both default to
     identity when the brush has no explicit values.
     """
-    th, tw = texture.shape
     scale = max(0.001, texture_scale)
+    tile = texture
+    k = int(round(1.0 / scale))
+    if block_average and scale < 1.0 and abs(k * scale - 1.0) < 1e-6:
+        # A shrunk tile averages each k × k block of texels (CSP's subtract
+        # texture at scale 0.25 follows the block means, not single texels).
+        th, tw = texture.shape
+        if th % k == 0 and tw % k == 0:
+            tile = texture.reshape(th // k, k, tw // k, k).mean(axis=(1, 3))
+            scale = 1.0
+    th, tw = tile.shape
     ys = np.arange(bbox_y0_ss, bbox_y0_ss + bbox_h)
     xs = np.arange(bbox_x0_ss, bbox_x0_ss + bbox_w)
     v_idx = (ys / (ss * scale)).astype(np.int32) % th
     u_idx = (xs / (ss * scale)).astype(np.int32) % tw
-    grain = texture[v_idx[:, None], u_idx[None, :]].astype(np.float32) / 255.0
+    grain = tile[v_idx[:, None], u_idx[None, :]].astype(np.float32) / 255.0
     if brightness != 0.0 or contrast != 1.0:
         grain = np.clip((grain - 0.5) * contrast + 0.5 + brightness, 0.0, 1.0)
     return grain
@@ -619,6 +569,11 @@ def pressure_alpha_factor(
     return 1.0
 
 
+def lerp_angle_deg(a: float, b: float, t: float) -> float:
+    """Interpolate an angle along the shorter arc (359° → 1° passes 0°)."""
+    return a + t * ((b - a + 180.0) % 360.0 - 180.0)
+
+
 def lerp_sample(a: VectorSample, b: VectorSample, t: float) -> VectorSample:
     """Sample at fraction ``t`` of the way from ``a`` to ``b``."""
     u = 1.0 - t
@@ -629,7 +584,7 @@ def lerp_sample(a: VectorSample, b: VectorSample, t: float) -> VectorSample:
         velocity=a.velocity * u + b.velocity * t,
         smooth=a.smooth * u + b.smooth * t,
         tilt_x=a.tilt_x * u + b.tilt_x * t,
-        angle_deg=a.angle_deg * u + b.angle_deg * t,
+        angle_deg=lerp_angle_deg(a.angle_deg, b.angle_deg, t),
         size=a.size * u + b.size * t,
         flow=a.flow * u + b.flow * t,
         stroke_opacity=a.stroke_opacity * u + b.stroke_opacity * t,
@@ -645,12 +600,54 @@ opacity at 0.8 and 1.0: the rendered line peak was 1.49 × the product in
 every case (0.118 / 0.298 / 0.596 / 0.894 at 0.8; 0.745 for 0.5 at 1.0),
 with and without the paper texture."""
 
+SHAPED_OPACITY_CEILING_GAIN = 1.0
+"""Shaped (pattern-image) strokes level off at the stroke opacity × the
+opacity-curve value itself. Re-converting a file with a shaped brush's
+stroke opacity at 0.3 / 0.6 / 1.0 gave line peaks of 0.24 / 0.46 / 0.78,
+proportional to the opacity (the 0.78 is its paper texture), however many
+stamps overlapped; color and composite mode left the alpha unchanged."""
+
+ROTATION_PEN_AZIMUTH = 0x10
+"""``BrushStyle.RotationEffector`` bit that turns each stamp by the pen
+azimuth stored on the sample (``angle_deg``), on top of ``RotationBase``.
+Re-converting straight lines drawn with an elliptical tip put its long axis
+at azimuth + 90° (azimuth 0 / 60 → 90° / 150°); clearing the bit put it at
+90° whatever the stored azimuth, and RotationBase 60 matched azimuth 60."""
+
+ROTATION_RANDOM = 0x80
+"""``BrushStyle.RotationEffector`` bit that adds a random turn of up to
+``RotationRandom`` × 360° per stamp. Without it a shaped stamp keeps
+``RotationBase`` whatever the line direction: CSP's profile across a
+lopsided tip shifts with the line direction, and re-converting with
+RotationBase 0° / 90° / 328° moved the fitted tip angle with it."""
+
 TEXTURE_DENSITY_GAIN = 0.64
 """Grain strength per unit ``TextureDensityBase`` for composite-mode-0
 paper texture on accumulating disc strokes. With density 0 / 0.5 / 0.75 /
 1.0 CSP lost 0 / 8.5 / 12.9 / 17.3 % of a half-opacity line's ink to the
 grain; a full ``1 - density * (1 - grain)`` multiply loses 0.26 × density
 with the same texture, so the grain acts at 0.64 × the stored density."""
+
+SOFT_DISC_LINE_DENSITY = 3.4
+"""How fast an accumulating soft-disc stroke builds up: across a straight
+line CSP's alpha is ``cap × (1 - exp(-flow × D × I))`` where ``I`` is the
+tip's falloff integrated along the line in radius units (2 at the center
+of a hard tip, ``1 + hardness`` for the linear soft falloff) and
+``D = LINE_DENSITY × (1 - exp(-size / SIZE_PX))``. Re-converted lines fit
+flows 0.2 / 0.7 with one exponential; matching their ink needed D ≈ 1.1 /
+1.6 / 2.45 / 3.3 at 2 / 3 / 6 / 12 px."""
+
+SOFT_DISC_DENSITY_SIZE_PX = 4.7
+"""Stamp diameter (canvas px) over which ``SOFT_DISC_LINE_DENSITY`` ramps
+up: thin soft lines build up much less than wide ones."""
+
+TEXTURE_SUBTRACT_GAIN = 1.8
+"""Texture composite 2 (subtract) removes ``density × GAIN × (1 - grain)``
+from every stamp's alpha (see ``subtract_texture``), so faint strokes and
+soft edges vanish first: in CSP a flow-0.1 stroke disappears at density
+0.26 while a flow-1.0 stroke barely changes. 1.8 matches the peak, width
+and ink CSP kept on 3 px and 12 px pencil lines at density 0.26 and 1.0
+(ink within 0.82-1.04×)."""
 
 SOFT_DISC_MIN_STEP_PX = 0.4
 """Maximum stamp interval (canvas px) for soft (hardness < 0.9) discs.
@@ -676,6 +673,7 @@ def stroke_opacity_ceiling(
     stroke_op: float,
     cp: CurvePoint,
     effector_curves: Dict[int, List[Tuple[float, float]]],
+    gain: float = OPACITY_CEILING_GAIN,
 ) -> float:
     """Unclamped ceiling an accumulating disc stroke builds up to.
 
@@ -689,7 +687,7 @@ def stroke_opacity_ceiling(
         if has_pressure_opacity_curve(brush)
         else 1.0
     )
-    return OPACITY_CEILING_GAIN * stroke_op * curve
+    return gain * stroke_op * curve
 
 
 SOFT_DISC_DIAMETER_MAP: Tuple[Tuple[float, float], ...] = (
@@ -857,11 +855,19 @@ def multiply_alpha_onto(
     darkened — which is how sen ink layers in CSP preserve the paper
     color behind them.
 
-    Per-channel formula (standard CSP MULTIPLY, alpha-weighted):
-        out_rgb = dst_rgb * ((1 - a_s) + a_s * src_rgb)
-                = dst_rgb * (1 - a_s * (1 - src_rgb))
-    Alpha composition stays source-over because the stroke's silhouette
-    is unchanged — only its colorimetric effect switches.
+    ``buffer`` holds straight (un-premultiplied) RGBA. The blend follows
+    the W3C separable-blend rule: where the layer below is transparent the
+    stroke paints its own color, and only the covered part of the layer
+    is darkened::
+
+        Cs' = (1 - a_b) * Cs + a_b * Cb * Cs
+        a_o = a_s + a_b * (1 - a_s)
+        Co  = (a_s * Cs' + a_b * (1 - a_s) * Cb) / a_o
+
+    CSP's layer alpha is the same as for a Normal stroke (only the color
+    differs where strokes overlap). The previous ``Cb * (1 - a_s(1 - Cs))``
+    form multiplied into the transparent layer's zero RGB and turned every
+    multiply stroke black.
 
     No native fast path yet; the OVER fast path (:data:`
     _composite_alpha_onto_fast`) hard-codes the OVER formula and does
@@ -870,12 +876,222 @@ def multiply_alpha_onto(
     strokes in real files.
     """
     a_s = stroke_alpha
-    dst_a = buffer[..., 3]
-    out_a = a_s + dst_a * (1.0 - a_s)
+    a_b = buffer[..., 3].copy()
+    out_a = a_s + a_b * (1.0 - a_s)
+    safe = np.where(out_a > 0.0, out_a, 1.0)
     for ch in range(3):
         src = color[ch] / 255.0
-        buffer[..., ch] = buffer[..., ch] * (1.0 - a_s * (1.0 - src))
+        dst = buffer[..., ch]
+        blended = (1.0 - a_b) * src + a_b * dst * src
+        buffer[..., ch] = np.where(
+            out_a > 0.0, (a_s * blended + a_b * (1.0 - a_s) * dst) / safe, dst
+        )
     buffer[..., 3] = out_a
+
+
+def sample_pattern_stamp(
+    buf_shape: Tuple[int, ...],
+    pattern: np.ndarray,
+    cx: float,
+    cy: float,
+    size_x: float,
+    size_y: float,
+    rotation_rad: float,
+    flip_h: bool,
+    flip_v: bool,
+) -> Optional[Tuple[Tuple[int, int, int, int], np.ndarray]]:
+    """Nearest-sample a rotated, scaled pattern image onto a buffer grid.
+
+    ``(size_x, size_y)`` is the footprint the image's ``(width, height)``
+    maps to before rotation. Returns the clipped destination window
+    ``(dy0, dy1, dx0, dx1)`` and the sampled u8 values (0 outside the
+    image), or ``None`` when the stamp misses the buffer or is sub-pixel.
+    """
+    if size_x < 1.0 or size_y < 1.0:
+        return None
+    cos_r, sin_r = float(np.cos(rotation_rad)), float(np.sin(rotation_rad))
+    th, tw = pattern.shape
+    # Axis-aligned bounds of the turned footprint (a thin sliver needs a
+    # thin window, not a square around its long side).
+    half_x = (abs(size_x * cos_r) + abs(size_y * sin_r)) / 2.0
+    half_y = (abs(size_x * sin_r) + abs(size_y * cos_r)) / 2.0
+    dx0 = max(0, int(np.floor(cx - half_x)) - 1)
+    dy0 = max(0, int(np.floor(cy - half_y)) - 1)
+    dx1 = min(buf_shape[1], int(np.ceil(cx + half_x)) + 1)
+    dy1 = min(buf_shape[0], int(np.ceil(cy + half_y)) + 1)
+    if dx1 <= dx0 or dy1 <= dy0:
+        return None
+
+    yy = (np.arange(dy0, dy1) + 0.5 - cy)[:, None]
+    xx = (np.arange(dx0, dx1) + 0.5 - cx)[None, :]
+    local_x = xx * cos_r + yy * sin_r
+    local_y = -xx * sin_r + yy * cos_r
+    u_x = local_x * (tw / size_x) + tw / 2
+    u_y = local_y * (th / size_y) + th / 2
+    valid = (u_x >= 0) & (u_x < tw) & (u_y >= 0) & (u_y < th)
+    sx = np.clip(u_x.astype(np.int32), 0, tw - 1)
+    sy = np.clip(u_y.astype(np.int32), 0, th - 1)
+    if flip_h:
+        sx = (tw - 1) - sx
+    if flip_v:
+        sy = (th - 1) - sy
+    return (dy0, dy1, dx0, dx1), np.where(valid, pattern[sy, sx], 0)
+
+
+def pattern_footprint(
+    pattern: np.ndarray, size: float, thickness: float, min_width: float
+) -> Tuple[float, float]:
+    """``(width, height)`` a shaped stamp covers before rotation: the long
+    side of the image at ``size``, the width squashed by ``thickness`` but
+    never below ``min_width``."""
+    th, tw = pattern.shape
+    long_side = float(max(th, tw))
+    return max(min_width, size * tw / long_side * thickness), size * th / long_side
+
+
+def pattern_alpha_into(
+    alpha_buf: np.ndarray,
+    pattern: np.ndarray,
+    cx: float,
+    cy: float,
+    size: float,
+    rate: float,
+    cap: float,
+    rotation_rad: float,
+    flip_h: bool,
+    flip_v: bool,
+    thickness: float = 1.0,
+    line: Optional[Tuple[float, float, float]] = None,
+    min_width: float = 1.0,
+) -> None:
+    """Build a shaped-brush stamp up toward ``cap`` in a stroke alpha plane.
+
+    The image keeps its aspect ratio with its long side at ``size``, its
+    width squashed by ``thickness`` (never below ``min_width`` px), and
+    each covered pixel moves ``coverage × rate`` of the way to ``cap``
+    (``a += coverage·rate·(cap − a)``, see ``SHAPED_OPACITY_CEILING_GAIN``).
+
+    ``line = (k_line, gap, tangent)`` turns ``rate`` into the build-up of a
+    line laid every ``gap`` px along ``tangent``: the stamp's coverage
+    through its center along the line sets how much each stamp adds, so
+    the line's center reaches ``K = rate × k_line`` (see
+    ``SOFT_DISC_LINE_DENSITY``) however thin or turned the stamp is.
+    """
+    size_x, size_y = pattern_footprint(pattern, size, thickness, min_width)
+    sampled = sample_pattern_stamp(
+        alpha_buf.shape,
+        pattern,
+        cx,
+        cy,
+        size_x,
+        size_y,
+        rotation_rad,
+        flip_h,
+        flip_v,
+    )
+    if sampled is None:
+        return
+    (dy0, dy1, dx0, dx1), pat_u8 = sampled
+    cover = pat_u8.astype(np.float32) / 255.0
+    if line is not None:
+        k_line, gap, tangent = line
+        yy = (np.arange(dy0, dy1) + 0.5 - cy)[:, None]
+        xx = (np.arange(dx0, dx1) + 0.5 - cx)[None, :]
+        off = np.abs(yy * np.cos(tangent) - xx * np.sin(tangent))
+        through = float((cover * np.maximum(0.0, 1.0 - off)).sum())
+        if through <= 0.0:
+            return
+        rate = float(1.0 - np.exp(-rate * k_line * gap / through))
+    dst = alpha_buf[dy0:dy1, dx0:dx1]
+    dst += np.where(dst < cap, (cover * rate) * (cap - dst), 0.0)
+
+
+def soft_disc_line_density(size: float, ss: int, aspect: float = 1.0) -> float:
+    """``D`` of ``SOFT_DISC_LINE_DENSITY`` for a tip of diameter ``size``
+    (supersampled px) whose long axis is ``aspect`` times longer: a line of
+    flow ``f`` reaches ``K = f × D`` at its center."""
+    ramp = 1.0 - np.exp(-size * max(1.0, aspect) / ss / SOFT_DISC_DENSITY_SIZE_PX)
+    return float(SOFT_DISC_LINE_DENSITY * ramp)
+
+
+def soft_disc_stamp_rate(
+    flow: float, hardness: float, step: float, size: float, line_density: float
+) -> float:
+    """Per-stamp build-up rate of an accumulating soft disc of diameter
+    ``size`` laid every ``step`` (both supersampled px) along a line, so the
+    stroke reaches CSP's exponential profile (see ``SOFT_DISC_LINE_DENSITY``)
+    whatever the stamp spacing."""
+    density = line_density / (1.0 + hardness)
+    return float(1.0 - np.exp(-flow * density * 2.0 * step / max(size, 1e-6)))
+
+
+def subtract_texture(
+    stroke_alpha: np.ndarray,
+    grain: np.ndarray,
+    density: float,
+    flow: float,
+    cap: float,
+    k_ref: Optional[float] = None,
+) -> None:
+    """Texture composite 2 on a finished stroke, in place. CSP takes
+    ``density × TEXTURE_SUBTRACT_GAIN × (1 - grain)`` off every stamp's
+    alpha (flow × falloff), so the faint edge stamps vanish first. In the
+    build-up domain ``K = -ln(1 - alpha / cap)`` a single pass of stamps at
+    full ``flow`` reaches ``k_ref`` (default: the stroke's strongest pixel),
+    which makes the cut a fixed ``K``:
+    ``k_ref × density × GAIN × (1 - grain) / flow``."""
+    if density <= 0.0 or flow <= 0.0 or cap <= 0.0:
+        return
+    built = -np.log1p(-np.clip(stroke_alpha / cap, 0.0, 1.0 - 1e-6))
+    if k_ref is None:
+        k_ref = float(built.max())
+    cut = k_ref * density * TEXTURE_SUBTRACT_GAIN * (1.0 - grain) / flow
+    stroke_alpha[...] = cap * -np.expm1(-np.maximum(built - cut, 0.0))
+
+
+def stamp_rotation(
+    brush: BrushStyle, base_rot: float, angle_deg: float, rng: np.random.Generator
+) -> float:
+    """A stamp's turn in radians: ``RotationBase`` plus the pen azimuth
+    (``ROTATION_PEN_AZIMUTH``) plus a random turn (``ROTATION_RANDOM``)."""
+    rot = base_rot
+    if brush.rotation_effector & ROTATION_PEN_AZIMUTH:
+        rot += np.deg2rad(angle_deg)
+    if brush.rotation_effector & ROTATION_RANDOM:
+        rot += brush.rotation_random * rng.uniform(0, 2 * np.pi)
+    return rot
+
+
+def effector_upper_bound(eff: Optional[BrushEffector]) -> float:
+    """Largest factor ``apply_effector`` can return for a base of 1: every
+    modulator but velocity stays within [min, 1]; velocity spans [min, max]."""
+    if eff is None or eff.velocity is None:
+        return 1.0
+    return max(1.0, eff.velocity.min, eff.velocity.max)
+
+
+def pattern_flips(reverse2: int, counter: int, next_unit) -> Tuple[bool, bool]:
+    """``BrushPatternStyle.Reverse2`` → per-stamp ``(flip_h, flip_v)``.
+
+    Bits 0/1/2 flip the X axis always / at random / every other stamp;
+    bits 4/5/6 do the same for Y. ``next_unit`` draws a uniform [0, 1)
+    and is called only for the random branches, X before Y.
+    """
+    flag_x = False
+    flag_y = False
+    if reverse2 & 0x01:
+        flag_x = True
+    elif reverse2 & 0x02:
+        flag_x = next_unit() >= 0.5
+    elif reverse2 & 0x04:
+        flag_x = bool(counter & 1)
+    if reverse2 & 0x10:
+        flag_y = True
+    elif reverse2 & 0x20:
+        flag_y = next_unit() >= 0.5
+    elif reverse2 & 0x40:
+        flag_y = bool(counter & 1)
+    return flag_x ^ flag_y, flag_y
 
 
 def q15_stamp_pattern_into_alpha(
@@ -899,41 +1115,14 @@ def q15_stamp_pattern_into_alpha(
     `target = flow_q15` (per-stamp opacity in Q15); `strength` is the
     per-pixel pattern density mapped to Q15.
     """
-    if size_x < 1.0 or size_y < 1.0:
+    sampled = sample_pattern_stamp(
+        alpha_buf.shape, pattern, cx, cy, size_x, size_y, rotation_rad, flip_h, flip_v
+    )
+    if sampled is None:
         return
-    bbox = int(np.ceil(max(size_x, size_y) * 1.42)) + 2
-    cos_r, sin_r = float(np.cos(rotation_rad)), float(np.sin(rotation_rad))
-    th, tw = pattern.shape
-
-    x0 = int(np.floor(cx - bbox / 2.0))
-    y0 = int(np.floor(cy - bbox / 2.0))
-    x1, y1 = x0 + bbox, y0 + bbox
-    dx0 = max(0, x0)
-    dy0 = max(0, y0)
-    dx1 = min(alpha_buf.shape[1], x1)
-    dy1 = min(alpha_buf.shape[0], y1)
-    if dx1 <= dx0 or dy1 <= dy0:
-        return
-
-    wy = np.arange(dy0, dy1) + 0.5
-    wx = np.arange(dx0, dx1) + 0.5
-    yy, xx = np.meshgrid(wy - cy, wx - cx, indexing="ij")
-    local_x = xx * cos_r + yy * sin_r
-    local_y = -xx * sin_r + yy * cos_r
-    u_x = local_x * (tw / size_x) + tw / 2
-    u_y = local_y * (th / size_y) + th / 2
-    valid = (u_x >= 0) & (u_x < tw) & (u_y >= 0) & (u_y < th)
-    sx = np.clip(u_x.astype(np.int32), 0, tw - 1)
-    sy = np.clip(u_y.astype(np.int32), 0, th - 1)
-    if flip_h:
-        sx = (tw - 1) - sx
-    if flip_v:
-        sy = (th - 1) - sy
-
+    (dy0, dy1, dx0, dx1), pat_u8 = sampled
     # Pattern density u8 → 15-bit coverage: `value * 0x8000 / 0xff`.
-    pat_u8 = pattern[sy, sx]
     strength = (pat_u8.astype(np.int32) * 0x8000) // 255
-    strength = np.where(valid, strength, 0)
 
     pix = alpha_buf[dy0:dy1, dx0:dx1].astype(np.int32)
     if continuous_plot:
@@ -968,98 +1157,6 @@ def composite_q15_alpha_onto(
             (color[ch] / 255.0) * src_a + buffer[..., ch] * dst_a * (1.0 - src_a)
         ) / safe_a
     buffer[..., 3] = out_a
-
-
-def stamp_pattern(
-    buffer: np.ndarray,
-    tex_mask: np.ndarray,
-    cx: float,
-    cy: float,
-    size_x: float,
-    size_y: float,
-    opacity: float,
-    color: Tuple[int, int, int],
-    rotation_rad: float = 0.0,
-    grain: Optional[np.ndarray] = None,
-    grain_origin: Tuple[int, int] = (0, 0),
-) -> None:
-    """Paint an α-capped silhouette of a rotated-and-scaled grayscale mask into an RGBA float buffer.
-
-    ``size_x`` and ``size_y`` are the stamp's destination footprint in pixels
-    *before* rotation. The texture is scaled non-uniformly so that its
-    ``(tex_w, tex_h)`` maps to ``(size_x, size_y)``, then rotated. Pass equal
-    values for uniform disc stamps; pass ``(size, size * tex_h / tex_w)`` to
-    preserve a shaped texture's native aspect ratio.
-
-    Subpixel-accurate: the destination grid is sampled at fractional offsets
-    so small stamps align to the sub-pixel stroke path, not rounded positions.
-
-    When ``grain`` is supplied, the stamp's per-pixel coverage is additionally
-    multiplied by the paper-grain tile sampled at the stamp's destination
-    coordinates — this is the shaped-brush path's analogue of the disc path's
-    ``stroke_alpha *= grain`` step. ``grain`` is a float32 array in [0, 1]
-    laid out in **buffer** coordinates with its ``[0, 0]`` cell at
-    ``grain_origin = (x0_in_buffer, y0_in_buffer)``, i.e. the stroke bbox's
-    top-left. Keeping grain-origin aligned to the stroke bbox means every
-    stamp inside a single stroke shares the same grain tile without
-    re-sampling, and two strokes whose bboxes overlap still see the same
-    grain where they share pixels because each one re-sampled the tile at
-    the same absolute canvas coords.
-
-    Compositing uses the shaped-brush density model (see module-level
-    ``STAMP_PAINT_THRESHOLD`` / ``STAMP_ALPHA_CAP`` and Issue #49): pixels
-    whose per-stamp alpha exceeds the threshold are replaced with the brush
-    color and their destination alpha is raised to the cap, so stacked soft
-    stamps collapse to a flat silhouette the way CSP's dessin pencil does
-    instead of staying translucent under a straight porter-duff OVER.
-    """
-    if size_x < 1.0 or size_y < 1.0:
-        return
-    bbox = int(np.ceil(max(size_x, size_y) * 1.42)) + 2  # AA bleed + rotation diagonal
-    cos_r, sin_r = float(np.cos(rotation_rad)), float(np.sin(rotation_rad))
-    th, tw = tex_mask.shape
-
-    x0 = int(np.floor(cx - bbox / 2.0))
-    y0 = int(np.floor(cy - bbox / 2.0))
-    x1, y1 = x0 + bbox, y0 + bbox
-    dx0 = max(0, x0)
-    dy0 = max(0, y0)
-    dx1 = min(buffer.shape[1], x1)
-    dy1 = min(buffer.shape[0], y1)
-    bw, bh = dx1 - dx0, dy1 - dy0
-    if bw <= 0 or bh <= 0:
-        return
-
-    wy = np.arange(dy0, dy1) + 0.5
-    wx = np.arange(dx0, dx1) + 0.5
-    yy, xx = np.meshgrid(wy - cy, wx - cx, indexing="ij")
-    local_x = xx * cos_r + yy * sin_r
-    local_y = -xx * sin_r + yy * cos_r
-    u_x = local_x * (tw / size_x) + tw / 2
-    u_y = local_y * (th / size_y) + th / 2
-    valid = (u_x >= 0) & (u_x < tw) & (u_y >= 0) & (u_y < th)
-    sx = np.clip(u_x.astype(np.int32), 0, tw - 1)
-    sy = np.clip(u_y.astype(np.int32), 0, th - 1)
-    src_a = (tex_mask[sy, sx].astype(np.float32) / 255.0) * opacity
-    src_a = src_a * valid
-    if grain is not None:
-        gox, goy = grain_origin
-        gx0, gy0 = dx0 - gox, dy0 - goy
-        gh, gw = grain.shape
-        if gx0 >= 0 and gy0 >= 0 and gx0 + bw <= gw and gy0 + bh <= gh:
-            src_a = src_a * grain[gy0 : gy0 + bh, gx0 : gx0 + bw]
-
-    mask = src_a > STAMP_PAINT_THRESHOLD
-    if not mask.any():
-        return
-    dst = buffer[dy0:dy1, dx0:dx1]
-    # Per-channel np.where benchmarks 4× faster than fancy-indexed
-    # scatter writes (dst[mask, :3] = color_f) on the dense small-bbox
-    # workload shaped brushes drive. Scatter writes add a gather/scatter
-    # overhead the vectorized np.where path avoids.
-    for ch in range(3):
-        dst[..., ch] = np.where(mask, color[ch] / 255.0, dst[..., ch])
-    dst[..., 3] = np.where(mask, STAMP_ALPHA_CAP, dst[..., 3])
 
 
 # -----------------------------------------------------------------------------
@@ -1203,7 +1300,7 @@ def sample_curve_points(
             vel = p0.velocity + t * (p1.velocity - p0.velocity)
             smo = p0.smooth + t * (p1.smooth - p0.smooth)
             tx = p0.tilt_x + t * (p1.tilt_x - p0.tilt_x)
-            ang = p0.angle_deg + t * (p1.angle_deg - p0.angle_deg)
+            ang = lerp_angle_deg(p0.angle_deg, p1.angle_deg, t)
             sz = p0.size + t * (p1.size - p0.size)
             fl = p0.flow + t * (p1.flow - p0.flow)
             sop = p0.stroke_opacity + t * (p1.stroke_opacity - p0.stroke_opacity)
@@ -1520,22 +1617,7 @@ def render_spray_stroke(
                 pattern_idx = pattern_index_for_counter(
                     pattern_counter, n_tex, order_type
                 )
-            flag_x = False
-            flag_y = False
-            if reverse2 & 0x01:
-                flag_x = True
-            elif reverse2 & 0x02:
-                flag_x = rng.next_unit() >= 0.5
-            elif reverse2 & 0x04:
-                flag_x = bool(pattern_counter & 1)
-            if reverse2 & 0x10:
-                flag_y = True
-            elif reverse2 & 0x20:
-                flag_y = rng.next_unit() >= 0.5
-            elif reverse2 & 0x40:
-                flag_y = bool(pattern_counter & 1)
-            flip_h = flag_x ^ flag_y
-            flip_v = flag_y
+            flip_h, flip_v = pattern_flips(reverse2, pattern_counter, rng.next_unit)
             # Step 4: opacity jitter — 1 RNG draw iff opacity_effector.random.
             stamp_alpha = base_alpha
             if (
@@ -1717,12 +1799,16 @@ def render_vector_line_stamp(
         if brush.composite_mode == 27:
             continue
 
-        tex_mask: Optional[np.ndarray] = None
+        tex_masks: List[np.ndarray] = []
+        order_type = reverse2 = 0
         if brush.pattern_style > 0:
-            for iid in get_pattern_style_images(dfs, brush.pattern_style):
-                if iid in pattern_images:
-                    tex_mask = pattern_images[iid]
-                    break
+            tex_masks = [
+                pattern_images[iid]
+                for iid in get_pattern_style_images(dfs, brush.pattern_style)
+                if iid in pattern_images
+            ]
+            order_type, reverse2 = get_pattern_style_order(dfs, brush.pattern_style)
+        tex_mask: Optional[np.ndarray] = tex_masks[0] if tex_masks else None
         # For disc brushes (no pattern), defer the mask generation to draw
         # time so it's built at the exact stamp size without scaling artifacts.
         use_analytic_disc = tex_mask is None
@@ -1735,18 +1821,30 @@ def render_vector_line_stamp(
 
         stamp_long, stamp_short = _compute_stamp_dimensions(brush, brush_size, ss)
         effective_size = stamp_long  # used for step_px and texture scaling
-        elliptical = brush.anti_alias == 0  # still needed in draw_stamp below
+        # The tip is an ellipse when ThicknessBase or the thickness effector
+        # can move its y axis off the x axis; round tips keep the batch kernel.
+        tip_aspect = stamp_short / stamp_long
+        thick = brush.thickness_effector
+        round_tip = tip_aspect == 1.0 and (
+            thick is None
+            or all(
+                m is None
+                for m in (
+                    thick.pressure,
+                    thick.velocity,
+                    thick.smooth,
+                    thick.random,
+                    thick.tilt,
+                )
+            )
+        )
         # Per-stamp alpha is ``FlowBase``. ``TextureDensityBase`` belongs to
         # the secondary paper-grain overlay, not the primary stamp.
         per_stamp_alpha = brush.flow_base
 
-        # Shaped brushes (pattern_style > 0): texture is stamped as a square,
-        # but scaled so the texture's painted stripe (not its transparent
-        # padding) matches brush_size. Otherwise the visible line is much
-        # thinner than requested. Random rotation is off — nib textures
-        # shouldn't spin.
+        # Shaped brushes (pattern_style > 0): the image is scaled so its
+        # painted stripe (not its transparent padding) matches brush_size.
         shaped = brush.pattern_style > 0
-        use_random_rot = not shaped
         if shaped:
             tex_h, tex_w = tex_mask.shape
             # For tall textures the painted stripe runs vertically — its width
@@ -1773,6 +1871,10 @@ def render_vector_line_stamp(
         seed = st.random_seed or brush_id
         rng = np.random.default_rng(seed=seed)
         base_rot = np.deg2rad(brush.rotation_base)
+        # Shaped-brush image cycling (``BrushPatternStyle.OrderType``); the
+        # counter holds while ``StyleFlag`` bit 15 is set, as in the spray path.
+        pattern_counter = [0]
+        counter_advances = not (brush.style_flag & (1 << 15))
 
         # Compute the stroke's bounding box in supersampled coordinates. The
         # bbox serves two purposes:
@@ -1809,6 +1911,7 @@ def render_vector_line_stamp(
             * max(1.0, max_s_size) ** 2
             * max(1.0, float(brush.texture_scale))
             * shaped_scale
+            * max(1.0, tip_aspect * effector_upper_bound(brush.thickness_effector))
             / 2.0
             + 4.0
         )
@@ -1836,42 +1939,10 @@ def render_vector_line_stamp(
             if sy1 > blob_bbox[3]:
                 blob_bbox[3] = sy1
 
-        # Per-stroke alpha accumulator (disc brushes only; textured brushes
-        # composite each stamp directly into ``buf``).
-        if use_analytic_disc:
-            stroke_alpha = np.zeros((sy1 - sy0, sx1 - sx0), dtype=np.float32)
-            stroke_alpha_origin = (sx0, sy0)
-        else:
-            stroke_alpha = None
-            stroke_alpha_origin = (0, 0)
-
-        # Shaped-brush paper-grain patch: sampled once over the stroke bbox
-        # and passed to every ``stamp_pattern`` call so the per-pixel paper
-        # grain attenuates each stamp's coverage as CSP does. Without this,
-        # shaped brushes 10949-class (LOSS/A2 nuri, Y4 yellow) lay full
-        # paint at ``texture_density_base * flow_base`` density and read
-        # as +14.7% over-saturated mustard yellow vs PSD (kakidashi-kun
-        # #84 Phase 2). Disc brushes already apply grain via
-        # ``stroke_alpha *= grain`` after the step loop — this is the
-        # orthogonal shaped-path hook (clip-tools fork #44 Phase 2).
-        shaped_grain: Optional[np.ndarray] = None
-        shaped_grain_origin: Tuple[int, int] = (0, 0)
-        if shaped and brush.texture_pattern and brush.texture_pattern in pattern_images:
-            tex_sec = pattern_images[brush.texture_pattern]
-            bright = getattr(brush, "texture_brightness", 0.0)
-            contrast = getattr(brush, "texture_contrast", 1.0)
-            shaped_grain = _sample_paper_grain_patch(
-                tex_sec,
-                sy1 - sy0,
-                sx1 - sx0,
-                sx0,
-                sy0,
-                brush.texture_scale,
-                ss,
-                brightness=bright,
-                contrast=contrast,
-            )
-            shaped_grain_origin = (sx0, sy0)
+        # Per-stroke alpha accumulator: stamps build up here and the finished
+        # stroke is textured and composited onto ``buf`` in one pass.
+        stroke_alpha = np.zeros((sy1 - sy0, sx1 - sx0), dtype=np.float32)
+        stroke_alpha_origin = (sx0, sy0)
 
         # Cython fast path: for circular analytic-disc strokes, collect
         # the per-stamp (cx, cy, radius, opacity) during the step loop
@@ -1880,26 +1951,29 @@ def render_vector_line_stamp(
         # a single native-level inner loop. The elliptical path (chisel
         # brushes) keeps the per-stamp numpy fallback.
         use_fast_disc = (
-            use_analytic_disc and _stamp_discs_fast is not None and not elliptical
+            use_analytic_disc and _stamp_discs_fast is not None and round_tip
         )
         fast_cxs: List[float] = []
         fast_cys: List[float] = []
         fast_radii: List[float] = []
         fast_opacities: List[float] = []
         fast_caps: List[float] = []
+        # Elliptical disc stamps for ``_stamp_ellipses_fast``, in order.
+        fast_ellipses: List[Tuple[float, ...]] = []
+        # Shaped stamps for ``_stamp_patterns_fast``, in stamping order.
+        fast_patterns: List[int] = []
+        fast_pattern_params: List[Tuple[float, ...]] = []
+        fast_pattern_flips: List[Tuple[bool, bool]] = []
 
         # Implicit pressure-flow modulation: see _has_implicit_pressure_flow
         # for the rationale. Decided once per stroke (brush-level property,
         # not per-sample) so the OVER accumulation choice below can use it
         # without re-evaluating the condition in every stamp.
         stroke_implicit_pressure_flow = _has_implicit_pressure_flow(brush)
-        # For strokes with implicit pressure modulation, each stamp's alpha
-        # is now sub-unity (scaled by pressure typically < 0.5). Overlapping
-        # stamps should accumulate via Porter-Duff OVER to build up alpha
-        # gradually along the stroke, matching CSP's native output. Without
-        # this, MAX accumulation would cap the silhouette at a single stamp's
-        # alpha (the highest-pressure sample) and lose the density that the
-        # artist's overlapping low-pressure strokes were building.
+        # Implicit-pressure-flow and soft strokes build up toward a ceiling
+        # (``stroke_opacity_ceiling``) instead of keeping the per-pixel MAX;
+        # pressure does not scale their flow (CSP renders the same peak at
+        # pressure 0.3 and 1.0 for these brushes).
         soft_multiply = is_soft_multiply_pen(brush)
         stroke_accumulate_over = (
             stroke_implicit_pressure_flow or brush.hardness < 0.9
@@ -1918,8 +1992,20 @@ def render_vector_line_stamp(
             use_analytic_disc and brush.hardness >= 0.9 and brush.anti_alias != 0
         )
         dense_soft = use_analytic_disc and brush.hardness < 0.9
+        soft_build_up = dense_soft and stroke_accumulate_over
+        # Largest cap / flow and the mean texture density the stamps used,
+        # for the texture pass on the finished stroke.
+        stroke_stats = {"cap": 0.0, "flow": 0.0, "density": 0.0, "n": 0, "k": 0.0}
+
+        # Thin shaped tips (ThicknessBase < 1) need stamps closer than
+        # their squashed width, not one per path sample.
+        dense_shaped = shaped and brush.thickness_base < 1.0
 
         def soft_step(stamp_size: float) -> float:
+            if dense_shaped:
+                return max(
+                    1.0, stamp_size * brush.interval_base / 30.0 * brush.thickness_base
+                )
             return max(
                 stamp_size * brush.interval_base / 30.0,
                 SOFT_DISC_MIN_STEP_PX * ss,
@@ -1957,7 +2043,7 @@ def render_vector_line_stamp(
                 # A zero-size stamp (pressure 0 on a size curve from 0)
                 # draws nothing in CSP; the kernels would clamp it to a dot.
                 return size
-            alpha = _compute_stamp_alpha(brush, per_stamp_alpha, flow_mult, stroke_op)
+            alpha = _compute_stamp_alpha(per_stamp_alpha, flow_mult, stroke_op)
             cap = 1.0
             if use_analytic_disc and stroke_accumulate_over:
                 # Accumulating disc strokes: flow is only the build-up
@@ -1965,10 +2051,31 @@ def render_vector_line_stamp(
                 # sets a ceiling (see ``stroke_opacity_ceiling``). Pen
                 # pressure does not scale the flow here: CSP renders the
                 # same peak at pressure 0.3 and 1.0 for these brushes.
-                alpha = _compute_stamp_alpha(brush, per_stamp_alpha, flow_mult, 1.0)
+                alpha = _compute_stamp_alpha(per_stamp_alpha, flow_mult, 1.0)
                 cap = stroke_opacity_ceiling(brush, stroke_op, cp, effector_curves)
                 if not grain_on_ceiling:
                     cap = min(1.0, cap)
+                stroke_stats["cap"] = max(stroke_stats["cap"], cap)
+                stroke_stats["flow"] = max(stroke_stats["flow"], alpha)
+                stroke_stats["density"] += apply_effector(
+                    brush.texture_density_effector,
+                    brush.texture_density_base,
+                    cp,
+                    effector_curves,
+                )
+                stroke_stats["n"] += 1
+                if soft_build_up:
+                    aspect = (
+                        1.0
+                        if round_tip
+                        else tip_aspect
+                        * apply_effector(thick, 1.0, cp, effector_curves)
+                    )
+                    line_density = soft_disc_line_density(size, ss, aspect)
+                    stroke_stats["k"] = max(stroke_stats["k"], alpha * line_density)
+                    alpha = soft_disc_stamp_rate(
+                        alpha, brush.hardness, soft_step(size), size, line_density
+                    )
             else:
                 # MAX-combined strokes: the implicit linear pressure flow
                 # (``FlowEffector`` flags 0x1) or the pressure opacity
@@ -1977,21 +2084,42 @@ def render_vector_line_stamp(
                     brush, cp, effector_curves, stroke_implicit_pressure_flow
                 )
             if use_analytic_disc:
-                assert stroke_alpha is not None
-                # Circular for hard pens, elliptical (rotated by RotationBase)
-                # for chisel/brush-tip brushes. ``size`` is the long axis.
+                # The tip is round unless ThicknessBase or the thickness
+                # effector moves its y axis off ``size`` (see
+                # ``_compute_stamp_dimensions``); an elliptical tip turns
+                # by ``stamp_rotation``.
                 if hard_aa_disc:
                     size = hard_disc_render_diameter(size / ss, brush.anti_alias) * ss
                 elif soft_multiply:
                     size = soft_disc_render_diameter(size / ss) * ss
                 rx = size / 2.0
-                ry = (stamp_short / stamp_long) * rx
+                ry = rx
+                rot = 0.0
+                if not round_tip:
+                    ry = (
+                        rx
+                        * tip_aspect
+                        * apply_effector(thick, 1.0, cp, effector_curves)
+                    )
+                    rot = stamp_rotation(brush, base_rot, s.angle_deg, rng)
                 # Accumulating strokes build up toward ``cap``; the rest
                 # (hard pens, soft multiply pens) keep the per-pixel MAX.
                 #
                 # Coordinates are relative to the stroke_alpha buffer, which
                 # is sized to the stroke bbox rather than the full canvas.
-                if use_fast_disc:
+                if not round_tip and _stamp_ellipses_fast is not None:
+                    fast_ellipses.append(
+                        (
+                            s.x * ss - stroke_alpha_origin[0],
+                            s.y * ss - stroke_alpha_origin[1],
+                            rx,
+                            ry,
+                            rot,
+                            alpha,
+                            cap,
+                        )
+                    )
+                elif use_fast_disc:
                     # Just collect — the batched kernel runs once after
                     # the step loop. ``rx == ry`` holds (not elliptical).
                     fast_cxs.append(s.x * ss - stroke_alpha_origin[0])
@@ -2007,33 +2135,75 @@ def render_vector_line_stamp(
                         rx,
                         ry,
                         brush.hardness,
-                        base_rot,
+                        rot,
                         alpha,
                         accumulate=stroke_accumulate_over,
                         cap=cap,
                     )
                 return size
-            rot = base_rot
-            if use_random_rot:
-                rot += brush.rotation_random * rng.uniform(0, 2 * np.pi)
-            elif shaped:
-                # Align the texture's bright axis along the stroke tangent.
-                # The G-pen texture stores its painted stripe running vertically
-                # (along tex-y); rotating by tangent+π/2 turns that stripe into
-                # the along-stroke direction for continuous lines.
-                rot += tangent_rad + np.pi / 2
-            stamp_pattern(
-                buf,
-                tex_mask,
-                s.x * ss,
-                s.y * ss,
+            # Shaped brushes: the stamp keeps RotationBase (CSP does not turn
+            # it with the line), plus a random turn when RotationEffector
+            # has ROTATION_RANDOM. Each stamp builds the stroke alpha up
+            # toward stroke opacity × the pressure opacity curve.
+            rot = stamp_rotation(brush, base_rot, s.angle_deg, rng)
+            counter = pattern_counter[0]
+            n_tex = len(tex_masks)
+            if order_type == 3:
+                pattern_idx = int(rng.random() * n_tex)
+            else:
+                pattern_idx = pattern_index_for_counter(counter, n_tex, order_type)
+            if counter_advances:
+                pattern_counter[0] = counter + 1
+            if pattern_idx < 0:
+                # Play-once order (OrderType 4) has run out of images.
+                return size
+            flip_h, flip_v = pattern_flips(reverse2, counter, rng.random)
+            stroke_stats["density"] += apply_effector(
+                brush.texture_density_effector,
+                brush.texture_density_base,
+                cp,
+                effector_curves,
+            )
+            stroke_stats["n"] += 1
+            cap = min(
+                1.0,
+                stroke_opacity_ceiling(
+                    brush, stroke_op, cp, effector_curves, SHAPED_OPACITY_CEILING_GAIN
+                ),
+            )
+            line = None
+            if dense_shaped:
+                line = (soft_disc_line_density(size, ss), soft_step(size), tangent_rad)
+            thickness = brush.thickness_base * apply_effector(
+                thick, 1.0, cp, effector_curves
+            )
+            rate = min(1.0, per_stamp_alpha * flow_mult)
+            cx = s.x * ss - stroke_alpha_origin[0]
+            cy = s.y * ss - stroke_alpha_origin[1]
+            if _stamp_patterns_fast is not None:
+                size_x, size_y = pattern_footprint(
+                    tex_masks[pattern_idx % n_tex], size, thickness, 1.5 * ss
+                )
+                fast_patterns.append(pattern_idx % n_tex)
+                fast_pattern_params.append(
+                    (cx, cy, size_x, size_y, rate, cap, rot) + (line or (0.0, 0.0, 0.0))
+                )
+                fast_pattern_flips.append((flip_h, flip_v))
+                return size
+            pattern_alpha_into(
+                stroke_alpha,
+                tex_masks[pattern_idx % n_tex],
+                cx,
+                cy,
                 size,
-                size,
-                alpha,
-                color,
+                rate,
+                cap,
                 rot,
-                grain=shaped_grain,
-                grain_origin=shaped_grain_origin,
+                flip_h,
+                flip_v,
+                thickness,
+                line,
+                1.5 * ss,
             )
             return size
 
@@ -2051,7 +2221,7 @@ def render_vector_line_stamp(
         # pressure-driven. Recompute step_px after every stamp.
         step_px = (
             soft_step(last_size)
-            if dense_soft
+            if dense_soft or dense_shaped
             else max(1.0, last_size * brush.interval_base / 30.0)
         )
         for i in range(1, len(samples)):
@@ -2059,7 +2229,7 @@ def render_vector_line_stamp(
             dx_ = (s.x - last_sample.x) * ss
             dy_ = (s.y - last_sample.y) * ss
             d = float(np.hypot(dx_, dy_))
-            if dense_soft and d > 0:
+            if (dense_soft or dense_shaped) and d > 0:
                 # Soft discs need CSP's stamp density, not one stamp per
                 # path sample: place stamps every ``step_px`` along the
                 # segment (see ``SOFT_DISC_MIN_STEP_PX``).
@@ -2100,72 +2270,99 @@ def render_vector_line_stamp(
                 else None,
             )
 
-        # For disc-stamped strokes we accumulated a silhouette via MAX; now
-        # alpha-composite it onto the main buffer as a single solid-color pass.
-        # Only the bbox slice of ``buf`` participates — stroke_alpha is
-        # already sized to that bbox.
-        if use_analytic_disc and stroke_alpha is not None:
-            sx0, sy0 = stroke_alpha_origin
-            sh, sw = stroke_alpha.shape
-            # Apply the brush's paper-grain texture per-pixel to the
-            # stroke alpha plane BEFORE compositing. This is the
-            # orthogonal axis to ``brush.texture_density_base`` (per-
-            # stamp scalar for shaped brushes, applied in
-            # ``_compute_stamp_alpha``): the grain modulates per-pixel
-            # coverage via the brush's paper pattern, driving nuri /
-            # soft-pen alpha down to CSP-matching levels. Mirrors the
-            # spray path's grain application at ~L1300.
-            if brush.texture_pattern and brush.texture_pattern in pattern_images:
-                tex = pattern_images[brush.texture_pattern]
-                bright = (
-                    brush.texture_brightness
-                    if hasattr(brush, "texture_brightness")
-                    else 0.0
-                )
-                contrast = (
-                    brush.texture_contrast
-                    if hasattr(brush, "texture_contrast")
-                    else 1.0
-                )
-                grain = _sample_paper_grain_patch(
-                    tex,
-                    sh,
-                    sw,
-                    sx0,
-                    sy0,
-                    brush.texture_scale,
-                    ss,
-                    brightness=bright,
-                    contrast=contrast,
-                )
-                if grain_on_ceiling:
-                    # Composite mode 0: the grain scales the stroke's
-                    # opacity ceiling by ``1 - density * (1 - grain)``
-                    # (see ``TEXTURE_DENSITY_GAIN``) and the result is
-                    # clamped afterwards, so a stroke whose ceiling exceeds
-                    # 1 shows the grain only in its darkest dips (CSP: ~3%
-                    # ink loss at a 1.2 ceiling, ~13% at 0.6), not as a
-                    # full multiply.
-                    density = TEXTURE_DENSITY_GAIN * float(brush.texture_density_base)
-                    stroke_alpha *= 1.0 - density * (1.0 - grain)
-                    np.minimum(stroke_alpha, 1.0, out=stroke_alpha)
-                else:
-                    stroke_alpha *= grain
-            buf_region = buf[sy0 : sy0 + sh, sx0 : sx0 + sw]
-            # ``brush.composite_mode`` selects the per-stroke blend
-            # formula. CSP exposes a dozen+ modes; so far only Normal (0)
-            # and Multiply (2) are observed on sen/nuri brushes in the
-            # fixture set, and only Multiply changes behavior from OVER.
-            if brush.composite_mode == 2:
-                _soft_pen_multiply_or_fallback(
-                    brush,
-                    buf_region,
+        if fast_ellipses:
+            _stamp_ellipses_fast(
+                stroke_alpha,
+                np.asarray(fast_ellipses, dtype=np.float64),
+                float(brush.hardness),
+                bool(stroke_accumulate_over),
+            )
+        if fast_patterns:
+            _stamp_patterns_fast(
+                stroke_alpha,
+                [np.ascontiguousarray(m, dtype=np.uint8) for m in tex_masks],
+                np.asarray(fast_patterns, dtype=np.int64),
+                np.asarray(fast_pattern_params, dtype=np.float64),
+                np.asarray(fast_pattern_flips, dtype=np.uint8),
+            )
+
+        # Texture the finished stroke alpha and composite it onto the main
+        # buffer in one pass. Only the stroke's bbox slice of ``buf``
+        # participates — stroke_alpha is sized to that bbox.
+        sx0, sy0 = stroke_alpha_origin
+        sh, sw = stroke_alpha.shape
+        # Apply the brush's paper-grain texture per-pixel to the
+        # stroke alpha plane before compositing.
+        if brush.texture_pattern and brush.texture_pattern in pattern_images:
+            tex = pattern_images[brush.texture_pattern]
+            bright = (
+                brush.texture_brightness
+                if hasattr(brush, "texture_brightness")
+                else 0.0
+            )
+            contrast = (
+                brush.texture_contrast if hasattr(brush, "texture_contrast") else 1.0
+            )
+            grain = _sample_paper_grain_patch(
+                tex,
+                sh,
+                sw,
+                sx0,
+                sy0,
+                brush.texture_scale,
+                ss,
+                brightness=bright,
+                contrast=contrast,
+                block_average=brush.texture_composite == 2,
+            )
+            # Mean texture density over the stamps (``TextureDensityEffector``).
+            mean_density = (
+                stroke_stats["density"] / stroke_stats["n"]
+                if stroke_stats["n"]
+                else float(brush.texture_density_base)
+            )
+            if grain_on_ceiling:
+                # Composite mode 0: the grain scales the stroke's
+                # opacity ceiling by ``1 - density * (1 - grain)``
+                # (see ``TEXTURE_DENSITY_GAIN``) and the result is
+                # clamped afterwards, so a stroke whose ceiling exceeds
+                # 1 shows the grain only in its darkest dips (CSP: ~3%
+                # ink loss at a 1.2 ceiling, ~13% at 0.6), not as a
+                # full multiply.
+                density = TEXTURE_DENSITY_GAIN * mean_density
+                stroke_alpha *= 1.0 - density * (1.0 - grain)
+                np.minimum(stroke_alpha, 1.0, out=stroke_alpha)
+            elif brush.texture_composite == 2 and not shaped and stroke_stats["n"]:
+                subtract_texture(
                     stroke_alpha,
-                    color,
-                    multiply_cascade_depth=multiply_cascade_depth,
+                    grain,
+                    min(1.0, mean_density),
+                    stroke_stats["flow"],
+                    min(1.0, stroke_stats["cap"]),
+                    stroke_stats["k"] or None,
                 )
+            elif shaped:
+                # Shaped strokes lose ``density × (1 - grain)`` of their
+                # alpha: a 0.89-density texture whose grain averages
+                # 0.73 holds a full-opacity line at ~0.78 in CSP.
+                stroke_alpha *= 1.0 - min(1.0, mean_density) * (1.0 - grain)
             else:
-                composite_alpha_onto(buf_region, stroke_alpha, color)
+                stroke_alpha *= grain
+        buf_region = buf[sy0 : sy0 + sh, sx0 : sx0 + sw]
+        # ``brush.composite_mode`` selects the per-stroke blend
+        # formula. CSP exposes a dozen+ modes; so far only Normal (0)
+        # and Multiply (2) are observed on sen/nuri brushes in the
+        # fixture set, and only Multiply changes behavior from OVER.
+        if brush.composite_mode == 2:
+            _soft_pen_multiply_or_fallback(
+                brush,
+                buf_region,
+                stroke_alpha,
+                color,
+                multiply_cascade_depth=multiply_cascade_depth,
+            )
+        else:
+            composite_alpha_onto(buf_region, stroke_alpha, color)
 
     # Finalize the raster. For a vector-heavy file whose strokes only cover
     # a small region of the canvas, the full-canvas ss-reduce and uint8

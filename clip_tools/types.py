@@ -163,6 +163,7 @@ class BrushStyle:
     flow_effector: Optional[BrushEffector] = None
     thickness_effector: Optional[BrushEffector] = None
     interval_effector: Optional[BrushEffector] = None
+    texture_density_effector: Optional[BrushEffector] = None
     # Spray-specific size and density effectors.
     spray_size_effector: Optional[BrushEffector] = None
     spray_density_effector: Optional[BrushEffector] = None
@@ -172,7 +173,8 @@ class BrushStyle:
     style_flag: int = 0
 
     # How the paper texture combines with the stroke (``TextureComposite``).
-    # 0 = density-weighted multiply; other modes are kept as a plain grain
+    # 0 = density-weighted multiply; 2 = subtract (see
+    # ``TEXTURE_SUBTRACT_GAIN``); other modes are kept as a plain grain
     # multiply until they are measured.
     texture_composite: int = 0
 
@@ -253,6 +255,7 @@ class BrushStyle:
             flow_effector=as_effector("FlowEffector"),
             thickness_effector=as_effector("ThicknessEffector"),
             interval_effector=as_effector("IntervalEffector"),
+            texture_density_effector=as_effector("TextureDensityEffector"),
             spray_size_effector=as_effector("SpraySizeEffector"),
             spray_density_effector=as_effector("SprayDensityEffector"),
             style_flag=as_int("StyleFlag"),

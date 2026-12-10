@@ -32,9 +32,8 @@ import pytest
 from clip_tools.api.clip_layer import ClipLayer
 from clip_tools.composite.compositor import _solid_fill_rgba
 from clip_tools.rendering import (
+    ROTATION_PEN_AZIMUTH,
     SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD,
-    STAMP_ALPHA_CAP,
-    STAMP_PAINT_THRESHOLD,
     _compute_stamp_alpha,
     _compute_stamp_dimensions,
     _compute_stamp_size,
@@ -42,14 +41,16 @@ from clip_tools.rendering import (
     _sample_paper_grain_patch,
     _soft_pen_multiply_or_fallback,
     composite_alpha_onto,
+    lerp_angle_deg,
     multiply_alpha_onto,
-    stamp_pattern,
+    stamp_rotation,
 )
 import numpy as np
 from clip_tools.structs.blob_parsers import (
     BrushEffector,
     EffectorPressure,
     EffectorSmooth,
+    EffectorTilt,
     EffectorVelocity,
 )
 
@@ -276,21 +277,24 @@ def _mk_stamp_brush(anti_alias, pattern_style, thickness_base):
     )
 
 
-def test_stamp_dimensions_standard_pen_applies_cube_root_thickness():
-    # Standard pen: anti_alias > 0 AND pattern_style == 0 → cube-root factor.
-    # With thickness_base = 1.0 the stamp is brush_size * ss (no shrink).
+def test_stamp_dimensions_round_pen_at_full_thickness():
     brush = _mk_stamp_brush(anti_alias=2, pattern_style=0, thickness_base=1.0)
     long, short = _compute_stamp_dimensions(brush, brush_size=3.0, ss=2)
     assert long == pytest.approx(6.0)
     assert short == pytest.approx(6.0)
 
 
-def test_stamp_dimensions_standard_pen_with_small_thickness_shrinks():
-    # Standard pen with thickness = 0.125 → stamp_long = 3 * 0.5 * 2 = 3.0
-    brush = _mk_stamp_brush(anti_alias=2, pattern_style=0, thickness_base=0.125)
-    long, short = _compute_stamp_dimensions(brush, brush_size=3.0, ss=2)
-    assert long == pytest.approx(3.0)
-    assert short == pytest.approx(3.0)
+def test_stamp_dimensions_disc_thickness_scales_only_the_y_axis():
+    # A disc tip keeps brush_size across x; ThicknessBase squashes (< 1)
+    # or stretches (> 1) its y axis.
+    thin = _mk_stamp_brush(anti_alias=2, pattern_style=0, thickness_base=0.125)
+    assert _compute_stamp_dimensions(thin, brush_size=3.0, ss=2) == pytest.approx(
+        (6.0, 0.75)
+    )
+    tall = _mk_stamp_brush(anti_alias=2, pattern_style=0, thickness_base=2.5)
+    assert _compute_stamp_dimensions(tall, brush_size=3.0, ss=2) == pytest.approx(
+        (6.0, 15.0)
+    )
 
 
 def test_stamp_dimensions_elliptical_uses_thickness_as_aspect_ratio():
@@ -389,100 +393,17 @@ def test_stamp_size_ignores_brush_texture_scale():
 
 
 # ---------------------------------------------------------------------------
-# _compute_stamp_alpha: brush.texture_density_base attenuation for textured
-# brushes (clip-tools fork #44 / kakidashi-kun #84 continuation)
+# _compute_stamp_alpha: the per-stamp product (paper texture is applied to the
+# finished stroke alpha, never per stamp)
 # ---------------------------------------------------------------------------
 
 
-def _mk_alpha_brush(texture_pattern, texture_density_base, pattern_style=16):
-    """Minimal BrushStyle-ish shim — the helper reads these three fields.
-
-    ``pattern_style`` defaults to a shaped value so the tests that care only
-    about ``texture_pattern`` + ``texture_density_base`` behavior don't have
-    to pass it explicitly. Use ``pattern_style=0`` to simulate a standard
-    pen (where density_base is intentionally ignored even with grain).
-    """
-    return types.SimpleNamespace(
-        texture_pattern=texture_pattern,
-        texture_density_base=texture_density_base,
-        pattern_style=pattern_style,
-    )
-
-
-def test_stamp_alpha_identity_for_untextured_brush():
-    # texture_pattern == 0 (no paper grain) → density_base is a no-op.
-    brush = _mk_alpha_brush(texture_pattern=0, texture_density_base=0.5)
-    alpha = _compute_stamp_alpha(
-        brush, per_stamp_alpha=1.0, flow_mult=1.0, stroke_op=1.0
-    )
-    assert alpha == pytest.approx(1.0)
-
-
 def test_stamp_alpha_multiplies_the_three_base_factors():
-    # The base alpha is the pure three-way product of the documented factors
-    # when the brush carries no grain.
-    brush = _mk_alpha_brush(texture_pattern=0, texture_density_base=1.0)
-    alpha = _compute_stamp_alpha(
-        brush, per_stamp_alpha=0.7, flow_mult=0.5, stroke_op=0.8
-    )
-    assert alpha == pytest.approx(0.7 * 0.5 * 0.8)
-
-
-def test_stamp_alpha_attenuates_by_texture_density_when_grain_present_on_shaped_brush():
-    # kakidashi-kun #84 / clip-tools #44: brush 10949 nuri is a shaped
-    # brush (pattern_style=16) with texture_pattern=39 and
-    # texture_density_base=0.70. With grain present on a shaped brush,
-    # every stamp must attenuate by 0.70 — without this attenuation the
-    # yellow fill reads +43% over-saturated vs PSD.
-    brush = _mk_alpha_brush(
-        texture_pattern=39, texture_density_base=0.70, pattern_style=16
-    )
-    alpha = _compute_stamp_alpha(
-        brush, per_stamp_alpha=1.0, flow_mult=1.0, stroke_op=1.0
-    )
-    assert alpha == pytest.approx(0.70)
-
-
-def test_stamp_alpha_density_ignored_for_standard_pen_even_with_grain():
-    # kakidashi-kun #84 / clip-tools #44 v4 visual review: brush 10948
-    # (Y4 LOSS sen) is a standard pen (pattern_style=0) that also
-    # carries a paper grain (texture_pattern=40) and stores
-    # texture_density_base=0.26. If every stamp were multiplied by 0.26
-    # the rendered sen line turns into a faint ghost — the user caught
-    # this regression on the LOSS/A/2 visual check. Standard pens must
-    # NOT attenuate by density_base; CSP routes their paper-grain
-    # response through per-pixel texture modulation (not implemented
-    # here yet), not a stamp-wide multiplier.
-    brush = _mk_alpha_brush(
-        texture_pattern=40, texture_density_base=0.26, pattern_style=0
-    )
-    alpha = _compute_stamp_alpha(
-        brush, per_stamp_alpha=1.0, flow_mult=1.0, stroke_op=1.0
-    )
-    assert alpha == pytest.approx(1.0)
-
-
-def test_stamp_alpha_attenuation_compounds_with_other_factors():
-    brush = _mk_alpha_brush(
-        texture_pattern=39, texture_density_base=0.70, pattern_style=16
-    )
-    alpha = _compute_stamp_alpha(
-        brush, per_stamp_alpha=0.5, flow_mult=0.8, stroke_op=1.0
-    )
-    assert alpha == pytest.approx(0.5 * 0.8 * 1.0 * 0.70)
-
-
-def test_stamp_alpha_density_ignored_when_pattern_is_zero_even_with_nondefault_density():
-    # Guard: if a brush table happens to store a non-1.0
-    # texture_density_base while texture_pattern is 0 (no paper grain in
-    # effect), we must NOT attenuate — doing so would dim strokes for
-    # every grain-less brush whose author left the field at some
-    # arbitrary stored value.
-    brush = _mk_alpha_brush(texture_pattern=0, texture_density_base=0.3)
-    alpha = _compute_stamp_alpha(
-        brush, per_stamp_alpha=1.0, flow_mult=1.0, stroke_op=1.0
-    )
-    assert alpha == pytest.approx(1.0)
+    # The base alpha is the pure three-way product; the paper texture
+    # (``texture_density_base``) never dims a single stamp.
+    assert _compute_stamp_alpha(
+        per_stamp_alpha=0.7, flow_mult=0.5, stroke_op=0.8
+    ) == pytest.approx(0.7 * 0.5 * 0.8)
 
 
 # ---------------------------------------------------------------------------
@@ -550,6 +471,18 @@ def test_multiply_alpha_onto_two_overlapping_strokes_darken_multiplicatively():
     assert v2 < v1  # each extra pass darkens further
 
 
+def test_multiply_alpha_onto_transparent_dst_paints_stroke_color():
+    # On an empty layer a multiply stroke paints its own color (W3C
+    # separable blend); the old ``Cb * (1 - a(1 - Cs))`` gave black.
+    buf = _mk_rgba(2, 2, 0.0, 0.0, 0.0, 0.0)
+    stroke_alpha = np.full((2, 2), 0.6, dtype=np.float32)
+    multiply_alpha_onto(buf, stroke_alpha, (229, 129, 76))
+    assert buf[..., :3] == pytest.approx(
+        np.broadcast_to(np.array([229, 129, 76]) / 255.0, (2, 2, 3)), abs=1e-6
+    )
+    assert buf[..., 3] == pytest.approx(0.6)
+
+
 def test_multiply_alpha_onto_alpha_channel_follows_source_over():
     # The alpha channel composition is unchanged by MULTIPLY — the stroke
     # silhouette still covers the dst using source-over.
@@ -604,17 +537,21 @@ def test_sample_paper_grain_patch_wraps_with_absolute_canvas_origin():
 
 
 def test_sample_paper_grain_patch_scales_tile_by_texture_scale_and_ss():
-    # Tile scale controls the tiling period. A 2×2 tile with
-    # texture_scale=0.5 at ss=2 means each tile cell spans
-    # (ss * scale) = 1 ss-pixel. At ss=4, same tex_scale → 2 ss-pixels
-    # per cell. Sample a 1-wide patch straddling the boundary.
-    tex = np.array([[10, 200], [50, 150]], dtype=np.uint8)
-    # scale=0.5, ss=2 → divisor (ss*scale)=1.0 → each cell = 1 ss-px.
-    # Patches at ss x=0 and x=1 must pick cells (0,0) and (0,1).
-    g0 = _sample_paper_grain_patch(tex, 1, 1, 0, 0, 0.5, 2)
-    g1 = _sample_paper_grain_patch(tex, 1, 1, 1, 0, 0.5, 2)
-    assert float(g0[0, 0]) == pytest.approx(10 / 255.0)
-    assert float(g1[0, 0]) == pytest.approx(200 / 255.0)
+    # texture_scale=0.5 shrinks the 4×4 tile to its 2×2 block means; at
+    # ss=2 each shrunk texel spans 2 ss-pixels.
+    tex = np.array(
+        [[10, 30, 200, 220], [50, 70, 150, 170], [0, 0, 0, 0], [0, 0, 0, 0]],
+        dtype=np.uint8,
+    )
+    g0 = _sample_paper_grain_patch(tex, 1, 1, 0, 0, 0.5, 2, block_average=True)
+    g1 = _sample_paper_grain_patch(tex, 1, 1, 1, 0, 0.5, 2, block_average=True)
+    g2 = _sample_paper_grain_patch(tex, 1, 1, 2, 0, 0.5, 2, block_average=True)
+    # Without block averaging the shrunk tile picks single texels.
+    single = _sample_paper_grain_patch(tex, 1, 1, 2, 0, 0.5, 2)
+    assert float(single[0, 0]) == pytest.approx(200 / 255.0)
+    assert float(g0[0, 0]) == pytest.approx(40 / 255.0)
+    assert float(g1[0, 0]) == pytest.approx(40 / 255.0)
+    assert float(g2[0, 0]) == pytest.approx(185 / 255.0)
 
 
 def test_sample_paper_grain_patch_applies_brightness_and_contrast():
@@ -650,153 +587,8 @@ def test_sample_paper_grain_patch_identity_bc_leaves_tile_as_is():
 
 
 # ---------------------------------------------------------------------------
-# stamp_pattern: α-capped silhouette density model for shaped brush path
-# (clip-tools fork #49, kakidashi-kun #96 continuation)
-#
-# For Y4_13_302_GSA_systemtest LOSS/A2 nuri, shaped brush 10949 (dessin
-# pencil) laid yellow visibly fainter than CSP native output. Root cause:
-# straight porter-duff OVER accumulation never saturates when many soft
-# stamps are stacked, so the yellow silhouette stays translucent. Fix:
-# ``stamp_pattern`` writes a flat silhouette — every pixel whose incoming
-# stamp alpha exceeds ``STAMP_PAINT_THRESHOLD`` takes the brush color at
-# ``STAMP_ALPHA_CAP`` alpha. Per-pixel paper grain still multiplies
-# ``src_a`` before the threshold, so a grain plane now modulates
-# *whether* a pixel crosses threshold rather than its final alpha.
+# Shaped (pattern-image) brushes on the line-stamp path
 # ---------------------------------------------------------------------------
-
-
-def _stamp_once(
-    *,
-    buffer_shape=(40, 40),
-    tex_value=255,
-    opacity=0.5,
-    color=(255, 0, 0),
-    grain=None,
-    grain_origin=(0, 0),
-):
-    """Run one ``stamp_pattern`` call with the standard 6×6 nib centred in a
-    40×40 buffer. Returns the RGBA buffer."""
-    buf = np.zeros((*buffer_shape, 4), dtype=np.float32)
-    tex_mask = np.full((6, 6), tex_value, dtype=np.uint8)
-    stamp_pattern(
-        buf,
-        tex_mask,
-        20.0,
-        20.0,
-        10.0,
-        10.0,
-        opacity,
-        color,
-        grain=grain,
-        grain_origin=grain_origin,
-    )
-    return buf
-
-
-def test_stamp_pattern_paints_flat_alpha_cap_where_src_above_threshold():
-    # Silhouette contract: every pixel the stamp covers above threshold
-    # takes alpha = STAMP_ALPHA_CAP, regardless of the source value. A
-    # fully-opaque tex × 0.5 opacity = 0.5 src_a is well above threshold,
-    # so painted pixels must be exactly 1.0 — not 0.5.
-    buf = _stamp_once(opacity=0.5)
-    alpha = buf[..., 3]
-    painted = alpha > 0
-    assert painted.any(), "stamp must paint at least one pixel"
-    assert np.allclose(alpha[painted], STAMP_ALPHA_CAP, atol=1e-6)
-
-
-def test_stamp_pattern_paints_flat_brush_color_where_src_above_threshold():
-    # Silhouette contract: painted pixels take the brush color verbatim,
-    # not a blended value. Dst starts transparent, so this means exact
-    # (color / 255) in each channel.
-    buf = _stamp_once(opacity=0.5, color=(255, 128, 64))
-    painted = buf[..., 3] > 0
-    assert painted.any()
-    for ch, ref in enumerate((255 / 255.0, 128 / 255.0, 64 / 255.0)):
-        assert np.allclose(buf[..., ch][painted], ref, atol=1e-6)
-
-
-def test_stamp_pattern_leaves_buffer_untouched_where_src_below_threshold():
-    # Low opacity drops src_a below threshold everywhere → nothing is
-    # written, buffer stays zero. This is what gates the collateral spread
-    # seen with the earlier threshold=0.02 experiment: edge pixels where
-    # the tex mask tapers to near-zero must not latch on.
-    tiny_opacity = STAMP_PAINT_THRESHOLD / 2.0  # 0.05 with threshold 0.1
-    buf = _stamp_once(opacity=tiny_opacity)
-    assert not (buf > 0).any()
-
-
-def test_stamp_pattern_grain_can_push_src_below_threshold():
-    # Grain multiplies src_a before the threshold test. A high-coverage
-    # stamp (src_a ~ 0.5) paints the whole nib footprint; same stamp with
-    # grain = 0.1 drops src_a to 0.05 < threshold → no pixel is painted.
-    full_coverage = _stamp_once(opacity=0.5, grain=None)
-    grain = np.full((40, 40), 0.1, dtype=np.float32)
-    starved = _stamp_once(opacity=0.5, grain=grain)
-    assert (full_coverage[..., 3] > 0).any(), "baseline must paint"
-    assert not (starved[..., 3] > 0).any()
-
-
-def test_stamp_pattern_grain_ones_matches_no_grain():
-    # Identity-grain regression (pre-silhouette heritage): a grain plane
-    # filled with 1.0 must be bit-exact equivalent to passing grain=None,
-    # so any future refactor that inverts the sign of the grain multiply,
-    # reassigns ``src_a`` instead of multiplying, or reorders the grain
-    # step with the threshold check is caught immediately rather than
-    # via downstream fixture diff.
-    grain_ones = np.ones((40, 40), dtype=np.float32)
-    buf_grain = _stamp_once(opacity=0.5, grain=grain_ones)
-    buf_none = _stamp_once(opacity=0.5)
-    assert np.array_equal(buf_grain, buf_none)
-
-
-def test_stamp_pattern_grain_origin_maps_to_buffer_coords_under_silhouette():
-    # Grain is laid out in BUFFER coords at ``grain_origin``. With left
-    # half grain=1.0 and right half grain=0.05, src_a crosses threshold
-    # only on the left — the right half of the stamp must stay unpainted.
-    grain = np.ones((40, 40), dtype=np.float32)
-    grain[:, 20:] = 0.05  # 0.5 × 0.05 = 0.025 < threshold 0.1
-    buf = _stamp_once(opacity=0.5, grain=grain, grain_origin=(0, 0))
-    no_grain = _stamp_once(opacity=0.5)
-    cols = np.arange(40)
-    painted_baseline = no_grain[..., 3] > 0
-    left_baseline = painted_baseline & (cols[None, :] < 20)
-    right_baseline = painted_baseline & (cols[None, :] >= 20)
-    assert left_baseline.any() and right_baseline.any()
-    # Left half: same alpha as baseline (silhouette = 1.0 on both)
-    assert np.allclose(buf[..., 3][left_baseline], STAMP_ALPHA_CAP, atol=1e-6)
-    # Right half: grain starved it — no paint
-    assert not (buf[..., 3][right_baseline] > 0).any()
-
-
-def test_stamp_pattern_mixed_mask_edge_tapers_to_unpainted():
-    # Previous tests drive the stamp with all-above or all-below inputs —
-    # the silhouette edge geometry (where the mask boundary actually lands
-    # inside a stamp footprint) is never exercised. The baseline 6×6 nib
-    # at (20, 20) size 10×10 paints cols 15..24 inclusive; put a grain
-    # ramp across the buffer so that within those cols src_a crosses the
-    # 0.1 threshold mid-footprint, and assert the painted / unpainted
-    # split follows the ramp monotonically (any off-by-one or
-    # rotation-bounds shift of the mask boundary moves the split).
-    ramp = np.linspace(0.5, 0.0, 40, dtype=np.float32)
-    grain = np.broadcast_to(ramp[None, :], (40, 40)).copy()
-    buf = _stamp_once(opacity=0.5, grain=grain, grain_origin=(0, 0))
-    no_grain = _stamp_once(opacity=0.5)
-    footprint = no_grain[..., 3] > 0  # cols 15..24
-    painted = buf[..., 3] > 0
-    unpainted_in_footprint = footprint & ~painted
-    assert painted.any() and unpainted_in_footprint.any(), (
-        "mixed grain must both paint and leave unpainted pixels inside the footprint"
-    )
-    painted_cols = np.where(painted)[1]
-    unpainted_cols = np.where(unpainted_in_footprint)[1]
-    # Ramp is monotonically decreasing left→right, so every painted col
-    # sits strictly left of every unpainted-in-footprint col.
-    assert painted_cols.max() < unpainted_cols.min(), (
-        f"mask boundary is not monotonic along the ramp "
-        f"(painted max col {int(painted_cols.max())}, "
-        f"unpainted min col {int(unpainted_cols.min())})"
-    )
 
 
 def _mk_shaped_brush(
@@ -839,120 +631,298 @@ def _mk_shaped_brush(
     )
 
 
-def _mk_single_stamp_stroke(brush_size: float = 12.0) -> "object":
-    """A near-degenerate 2-point stroke that produces exactly one shaped
-    stamp (interval_base is high enough that the step accumulator never
-    fires a second stamp). This keeps the per-pixel alpha in a non-
-    saturated regime so grain attenuation is measurable on the output."""
+def _mk_single_stamp_stroke(
+    brush_size: float = 12.0,
+    points=((50.0, 30.0), (51.0, 30.0)),
+    stroke_opacity: float = 1.0,
+) -> "object":
+    """A short stroke; with a large ``interval_base`` only its first stamp
+    fires, a predictable single-stamp footprint."""
     from clip_tools.constants import VectorType
     from clip_tools.types import VectorPoint, VectorStroke
 
     return VectorStroke(
         vtype=VectorType.STANDARD,
         color=(200, 100, 50),
-        stroke_opacity=1.0,
+        stroke_opacity=stroke_opacity,
         brush_size=brush_size,
         brush_id=1,
-        points=[
-            VectorPoint(x=50.0, y=30.0, pressure=1.0),
-            VectorPoint(x=51.0, y=30.0, pressure=1.0),
-        ],
+        points=[VectorPoint(x=x, y=y, pressure=1.0) for x, y in points],
         random_seed=42,
     )
 
 
-def _render_shaped_single_stroke(
+def _render_shaped(
     monkeypatch,
-    texture_pattern: int,
-    grain_tex: np.ndarray | None,
-    interval_base: float = 200.0,
+    nib: np.ndarray,
+    stroke,
+    grain_tex: np.ndarray | None = None,
+    reverse2: int = 0,
+    canvas=(60, 100),
+    order_type: int = 0,
+    **brush_fields,
 ):
-    """Drive ``render_vector_line_stamp`` with a single shaped-brush stroke,
-    patching ``default_brush`` so no DataFrame plumbing is needed. Returns
-    the rendered RGBA uint8 canvas. ``interval_base=200`` is big enough that
-    the 1-pixel span between the two sample points never trips step_px, so
-    only the initial stamp fires — a predictable single-stamp footprint."""
+    """Render ``stroke`` with a shaped brush whose only pattern image is
+    ``nib``; ``brush_fields`` override the ``_mk_shaped_brush`` defaults.
+    Returns the uint8 RGBA canvas."""
     import pandas as pd
     import clip_tools.rendering as rendering
 
-    brush = _mk_shaped_brush(
-        texture_pattern=texture_pattern, interval_base=interval_base
-    )
+    texture_pattern = 99 if grain_tex is not None else 0
+    brush = _mk_shaped_brush(texture_pattern=texture_pattern, interval_base=200.0)
+    for k, v in brush_fields.items():
+        setattr(brush, k, v)
     monkeypatch.setattr(rendering, "default_brush", lambda _bid: brush)
-    # A single-stamp 8x8 pattern (opaque square nib).
-    nib = np.full((8, 8), 255, dtype=np.uint8)
     pattern_images = {100: nib}
-    if grain_tex is not None and texture_pattern > 0:
+    if grain_tex is not None:
         pattern_images[texture_pattern] = grain_tex
-    # BrushPatternStyle maps pattern_style=1 → image id 100 (the nib).
     bps = pd.DataFrame(
         [
             {
                 "MainId": 1,
                 "ImageIndex": (100).to_bytes(4, "big"),
-                "OrderType": 0,
-                "Reverse2": 0,
+                "OrderType": order_type,
+                "Reverse2": reverse2,
             }
         ]
     )
-    dfs = {"BrushPatternStyle": bps}
-    stroke = _mk_single_stamp_stroke()
     rendered, skipped = rendering.render_vector_line_stamp(
-        [stroke], (60, 100), None, pattern_images, dfs
+        [stroke], canvas, None, pattern_images, {"BrushPatternStyle": bps}
     )
     assert not skipped
     return rendered
 
 
-def test_shaped_path_applies_paper_grain_when_texture_pattern_present(monkeypatch):
-    # Integration regression (clip-tools fork #44 Phase 2, kakidashi-kun
-    # #84): a shaped brush with ``texture_pattern > 0`` must still have
-    # its per-pixel grain plane plumbed into ``stamp_pattern``. Under the
-    # silhouette density model (#49) grain modulates *coverage area*, not
-    # per-pixel alpha — a grain plane low enough to drop ``src_a`` below
-    # ``STAMP_PAINT_THRESHOLD`` must shrink the painted footprint relative
-    # to the same path with a grain plane that stays above threshold.
-    #
-    # Both runs set ``texture_pattern=99`` so render_vector_line_stamp
-    # takes the same branch; only the grain tile values change. That
-    # keeps the test's regression axis on grain *values*, not on grain
-    # *plumbing being present at all*.
-    grain_above = np.full((4, 4), 255, dtype=np.uint8)  # 1.0
-    grain_below = np.full(
-        (4, 4), int(STAMP_PAINT_THRESHOLD * 255 / 2), dtype=np.uint8
-    )  # ~0.05
-    img_above = _render_shaped_single_stroke(
-        monkeypatch, texture_pattern=99, grain_tex=grain_above
-    )
-    img_below = _render_shaped_single_stroke(
-        monkeypatch, texture_pattern=99, grain_tex=grain_below
-    )
-    a_above = img_above[..., 3].astype(np.float32)
-    a_below = img_below[..., 3].astype(np.float32)
-    painted_above = (a_above > 10).sum()
-    painted_below = (a_below > 10).sum()
-    assert painted_above > 20, (
-        f"baseline stroke (grain=1.0) must paint a visible footprint "
-        f"(got {int(painted_above)} painted pixels)"
-    )
-    # Grain below threshold starves the stroke: the painted footprint
-    # must shrink substantially. If grain were ignored entirely (e.g. not
-    # plumbed into stamp_pattern), both counts would match.
-    assert painted_below < painted_above * 0.5, (
-        f"shaped-path grain did not shrink the painted footprint; "
-        f"grain_above={int(painted_above)} grain_below={int(painted_below)}"
-    )
+SQUARE_NIB = np.full((8, 8), 255, dtype=np.uint8)
 
 
-def test_shaped_path_no_grain_when_texture_pattern_zero(monkeypatch):
-    # Regression: a shaped brush with texture_pattern=0 (the brush has
-    # no paper grain enabled) must render identically to the pre-Phase-2
-    # baseline — i.e. the grain-sampling branch is skipped entirely so
-    # brushes authored without a secondary paper tile can't accidentally
-    # pay the sampling cost or get modulated.
-    img_a = _render_shaped_single_stroke(monkeypatch, texture_pattern=0, grain_tex=None)
-    img_b = _render_shaped_single_stroke(monkeypatch, texture_pattern=0, grain_tex=None)
-    assert np.array_equal(img_a, img_b)
+def test_shaped_stroke_levels_off_at_stroke_opacity(monkeypatch):
+    # CSP: a shaped stroke's peak is proportional to its opacity (0.3 /
+    # 0.6 / 1.0 → 0.24 / 0.46 / 0.78 with a 0.78 texture), however many
+    # stamps overlap. The removed silhouette model painted every covered
+    # pixel at alpha 1.
+    long_stroke = dict(points=[(20.0 + i, 30.0) for i in range(60)])
+    peaks = []
+    for op in (0.3, 0.6, 1.0):
+        img = _render_shaped(
+            monkeypatch,
+            SQUARE_NIB,
+            _mk_single_stamp_stroke(stroke_opacity=op, **long_stroke),
+            interval_base=1.0,
+        )
+        peaks.append(img[..., 3].max() / 255.0)
+    assert peaks == pytest.approx([0.3, 0.6, 1.0], abs=0.01)
+
+
+def test_thin_shaped_tip_is_wide_only_across_its_long_axis(monkeypatch):
+    # ThicknessBase 0.01 squashes the image's width to a sliver. In CSP a
+    # line across the sliver's long axis is about the brush size wide and
+    # one along it about 1.5 px, both at the same peak; the image used to
+    # be stamped whole, as wide one way as the other.
+    def render(points):
+        return (
+            _render_shaped(
+                monkeypatch,
+                SQUARE_NIB,
+                _mk_single_stamp_stroke(points=points),
+                canvas=(100, 100),
+                interval_base=1.0,
+                thickness_base=0.01,
+            )[..., 3]
+            / 255.0
+        )
+
+    # The sliver stands upright (its width is squashed), so a horizontal
+    # line crosses its long axis and a vertical one runs along it.
+    across = render([(20.0 + i, 50.0) for i in range(60)])[30:70, 50]
+    along = render([(50.0, 20.0 + i) for i in range(60)])[50, 30:70]
+    assert (across > 0.25).sum() >= 6
+    assert (along > 0.25).sum() <= 2
+    assert along.max() == pytest.approx(across.max(), abs=0.15)
+
+
+def test_shaped_stamp_keeps_image_aspect_ratio(monkeypatch):
+    # The long side of the image spans the brush size; a 2:1 image is no
+    # longer squeezed into a square stamp.
+    nib = np.full((8, 16), 255, dtype=np.uint8)
+    img = _render_shaped(monkeypatch, nib, _mk_single_stamp_stroke(brush_size=20.0))
+    ys, xs = np.nonzero(img[..., 3] > 127)
+    width = xs.max() - xs.min() + 1
+    height = ys.max() - ys.min() + 1
+    assert width == pytest.approx(20, abs=1)
+    assert height == pytest.approx(10, abs=1)
+
+
+def half_nib() -> np.ndarray:
+    nib = np.zeros((16, 16), dtype=np.uint8)
+    nib[:, :8] = 255  # left half painted
+    return nib
+
+
+def painted_centroid_x(img: np.ndarray) -> float:
+    a = img[..., 3].astype(np.float64)
+    return float((a * np.arange(a.shape[1])[None, :]).sum() / a.sum())
+
+
+def test_shaped_stamp_keeps_rotation_base_whatever_the_line_direction(monkeypatch):
+    # CSP does not turn a shaped tip with the line: a lopsided tip shows
+    # the same side for a rightward and a downward stroke.
+    right = _render_shaped(
+        monkeypatch,
+        half_nib(),
+        _mk_single_stamp_stroke(brush_size=16.0, points=[(50.0, 30.0), (51.0, 30.0)]),
+    )
+    down = _render_shaped(
+        monkeypatch,
+        half_nib(),
+        _mk_single_stamp_stroke(brush_size=16.0, points=[(50.0, 30.0), (50.0, 31.0)]),
+    )
+    assert painted_centroid_x(right) < 50.0
+    assert painted_centroid_x(down) < 50.0
+
+
+def test_shaped_stamp_follows_pattern_reverse_flag(monkeypatch):
+    # BrushPatternStyle.Reverse2 bit 0 mirrors the image left-right.
+    stroke = _mk_single_stamp_stroke(brush_size=16.0)
+    plain = _render_shaped(monkeypatch, half_nib(), stroke)
+    mirrored = _render_shaped(monkeypatch, half_nib(), stroke, reverse2=0x01)
+    assert painted_centroid_x(plain) < 50.0 < painted_centroid_x(mirrored)
+
+
+@pytest.mark.parametrize("composite", [0, 2])
+def test_shaped_texture_removes_density_times_missing_grain(monkeypatch, composite):
+    # alpha *= 1 - density * (1 - grain): grain 0.5 at density 0.8 keeps 60%.
+    # Texture composite 2 (subtract) is a disc-stroke model; a shaped stroke
+    # set to it must still get its grain rather than none.
+    grain = np.full((4, 4), 128, dtype=np.uint8)
+    stroke = _mk_single_stamp_stroke()
+    full = _render_shaped(monkeypatch, SQUARE_NIB, stroke)
+    textured = _render_shaped(
+        monkeypatch,
+        SQUARE_NIB,
+        stroke,
+        grain_tex=grain,
+        texture_density_base=0.8,
+        texture_composite=composite,
+    )
+    keep = 1.0 - 0.8 * (1.0 - 128 / 255)
+    assert textured[..., 3].max() / full[..., 3].max() == pytest.approx(keep, abs=0.01)
+
+
+def test_play_once_pattern_order_stops_after_the_last_image(monkeypatch):
+    # OrderType 4 stamps each image once; with one image only the first
+    # stamp of a long line is drawn (index -1 used to wrap to the last image).
+    stroke = _mk_single_stamp_stroke(points=[(20.0 + i, 30.0) for i in range(60)])
+    width = {}
+    for order in (0, 4):
+        img = _render_shaped(
+            monkeypatch, SQUARE_NIB, stroke, order_type=order, interval_base=1.0
+        )
+        width[order] = int((img[..., 3] > 0).any(axis=0).sum())
+    assert width[0] > 50
+    assert width[4] <= 14
+
+
+def test_shaped_multiply_stroke_keeps_its_color_on_an_empty_layer(monkeypatch):
+    # Composite mode 2 on a transparent layer paints the stroke color; the
+    # former multiply formula multiplied into the layer's zero RGB (black).
+    img = _render_shaped(
+        monkeypatch, SQUARE_NIB, _mk_single_stamp_stroke(), composite_mode=2
+    )
+    painted = img[..., 3] > 200
+    assert painted.any()
+    assert np.abs(img[..., :3][painted].astype(int) - (200, 100, 50)).max() <= 2
+
+
+def test_pattern_flips_bits():
+    from clip_tools.rendering import pattern_flips
+
+    never = lambda: 0.0  # noqa: E731
+    assert pattern_flips(0x00, 0, never) == (False, False)
+    assert pattern_flips(0x01, 0, never) == (True, False)
+    # Y flip alone is expressed as (flip_h ^ flip_v, flip_v).
+    assert pattern_flips(0x10, 0, never) == (True, True)
+    # Bit 2: every other stamp.
+    assert pattern_flips(0x04, 0, never) == (False, False)
+    assert pattern_flips(0x04, 1, never) == (True, False)
+    # Bit 1: random, drawn from ``next_unit``.
+    assert pattern_flips(0x02, 0, lambda: 0.7) == (True, False)
+
+
+def test_lerp_angle_deg_takes_the_shorter_arc():
+    assert lerp_angle_deg(350.0, 10.0, 0.5) % 360.0 == pytest.approx(0.0)
+    assert lerp_angle_deg(10.0, 350.0, 0.25) == pytest.approx(5.0)
+    assert lerp_angle_deg(30.0, 90.0, 0.5) == pytest.approx(60.0)
+
+
+def test_stamp_rotation_adds_pen_azimuth_only_with_its_bit():
+    brush = types.SimpleNamespace(rotation_effector=0, rotation_random=0.0)
+    rng = np.random.default_rng(0)
+    assert stamp_rotation(brush, 0.5, 90.0, rng) == pytest.approx(0.5)
+    brush.rotation_effector = ROTATION_PEN_AZIMUTH
+    assert stamp_rotation(brush, 0.5, 90.0, rng) == pytest.approx(0.5 + np.pi / 2)
+
+
+def render_tall_disc_line(
+    monkeypatch, azimuth_deg: float, velocity: float, effector=None
+):
+    """A horizontal line with a hard round pen whose thickness effector
+    stretches the tip's y axis by 1 + 1.5 × velocity (identity curve), or
+    ``effector`` when given. Returns the painted row and column counts."""
+    import clip_tools.rendering as rendering
+
+    brush = _mk_shaped_brush(texture_pattern=0, interval_base=1.0)
+    brush.pattern_style = 0
+    brush.rotation_effector = ROTATION_PEN_AZIMUTH
+    brush.thickness_effector = effector or BrushEffector(
+        flags=0x21, velocity=EffectorVelocity(min=1.0, curve_id=999, max=2.5)
+    )
+    monkeypatch.setattr(rendering, "default_brush", lambda _bid: brush)
+    from clip_tools.constants import VectorType
+    from clip_tools.types import VectorPoint, VectorStroke
+
+    stroke = VectorStroke(
+        vtype=VectorType.STANDARD,
+        color=(0, 0, 0),
+        stroke_opacity=1.0,
+        brush_size=8.0,
+        brush_id=1,
+        points=[
+            VectorPoint(
+                x=x, y=40.0, pressure=1.0, velocity=velocity, angle_deg=azimuth_deg
+            )
+            for x in (30.0, 70.0)
+        ],
+        random_seed=1,
+    )
+    rendered, _ = rendering.render_vector_line_stamp([stroke], (80, 100), None, {}, {})
+    painted = rendered[..., 3] > 128
+    return int(painted.any(axis=1).sum()), int(painted.any(axis=0).sum())
+
+
+def test_thickness_effector_stretches_the_tip_along_its_rotated_y_axis(monkeypatch):
+    rows_round, cols_round = render_tall_disc_line(monkeypatch, 0.0, velocity=0.0)
+    rows_tall, _ = render_tall_disc_line(monkeypatch, 0.0, velocity=1.0)
+    rows_turned, cols_turned = render_tall_disc_line(monkeypatch, 90.0, velocity=1.0)
+    # Azimuth 0: the 2.5x y axis stands across the horizontal line.
+    assert rows_tall == pytest.approx(2.5 * rows_round, abs=1.5)
+    # Azimuth 90 lays the long axis along the line: the width is round
+    # again and the line runs 1.5 tip widths longer.
+    assert rows_turned == rows_round
+    assert cols_turned - cols_round == pytest.approx(1.5 * rows_round, abs=1.5)
+
+
+def test_tilt_only_thickness_effector_squashes_the_tip(monkeypatch):
+    # A tilt modulator alone (min 0.25, no pen tilt) makes the tip 0.25 x
+    # as tall; the round fast path used to ignore it.
+    rows_round, _ = render_tall_disc_line(monkeypatch, 0.0, velocity=0.0)
+    rows_flat, _ = render_tall_disc_line(
+        monkeypatch,
+        0.0,
+        velocity=0.0,
+        effector=BrushEffector(flags=0x01, tilt=EffectorTilt(min=0.25)),
+    )
+    assert rows_flat <= 0.5 * rows_round
 
 
 def test_erase_brush_composite_mode_27_is_skipped(monkeypatch):
@@ -1650,18 +1620,16 @@ def test_soft_pen_multiply_keeps_stroke_alpha_unscaled():
 
 
 def test_soft_pen_multiply_hard_profile_stays_on_multiply_path():
-    """Hardness at or above the threshold keeps the straight MULTIPLY
-    behaviour (dst=0 → RGB=0). This is the fallback branch — the fix is
-    narrowly scoped to the soft-pen profile."""
+    """Hardness at or above the threshold keeps MULTIPLY: over an opaque
+    pixel the stroke darkens it by its color instead of laying the color
+    on with OVER."""
     brush = _hard_pen_multiply_brush()
-    buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)
     stroke_alpha = np.full((1, 1), 0.5, dtype=np.float32)
-    _soft_pen_multiply_or_fallback(brush, buf, stroke_alpha, (128, 128, 128))
-    # multiply_alpha_onto on dst=0 → out_rgb=0 regardless of src
-    assert buf[0, 0, 0] == pytest.approx(0.0)
-    assert buf[0, 0, 1] == pytest.approx(0.0)
-    assert buf[0, 0, 2] == pytest.approx(0.0)
-    assert buf[0, 0, 3] == pytest.approx(0.5)
+    buf2 = _mk_rgba(1, 1, 0.5, 0.5, 0.5, 1.0)
+    _soft_pen_multiply_or_fallback(brush, buf2, stroke_alpha, (128, 128, 128))
+    # multiply: 0.5 * (1 - 0.5 * (1 - 0.502)) ≈ 0.3755; OVER would be 0.501.
+    assert buf2[0, 0, 0] == pytest.approx(0.5 * (1 - 0.5 * (1 - 128 / 255)), abs=1e-4)
+    assert buf2[0, 0, 3] == pytest.approx(1.0)
 
 
 # ---------------------------------------------------------------------------

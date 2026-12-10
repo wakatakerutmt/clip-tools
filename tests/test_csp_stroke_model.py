@@ -164,7 +164,6 @@ def test_pressure_does_not_scale_flow_of_accumulating_disc(monkeypatch, pressure
     [
         (0, 0.0, 0.5),  # no grain at density 0
         (0, 1.0, 0.5 * (1 - 0.64 * 0.5)),  # grain at 0.64 × density
-        (2, 1.0, 0.5 * 0.5),  # other composite modes: plain multiply
     ],
 )
 def test_texture_density_scales_the_grain_on_the_ceiling(
@@ -181,9 +180,89 @@ def test_texture_density_scales_the_grain_on_the_ceiling(
     assert a.max() == pytest.approx(expected, abs=3 / 255)
 
 
+def textured(flow, density=0.26, **kw):
+    return brush(
+        hardness=0.2,
+        flow_base=flow,
+        texture_pattern=5,
+        texture_density_base=density,
+        texture_composite=2,
+        **kw,
+    )
+
+
+GRAIN_HALF = {5: np.full((16, 16), 128, dtype=np.uint8)}
+
+
+def test_subtract_texture_erases_faint_strokes_first(monkeypatch):
+    """Texture composite 2 takes density × gain × (1 - grain) off the flow:
+    in CSP a flow-0.1 stroke vanishes at density 0.26 while a flow-1.0
+    stroke keeps most of its ink."""
+    brushes = [textured(0.1), textured(1.0), textured(1.0, density=0.0)]
+    faint, strong, bare = (
+        render(monkeypatch, b, line(bsize=24.0), patterns=GRAIN_HALF) for b in brushes
+    )
+    assert faint.max() < 0.01
+    assert 0.8 < strong.max() < bare.max() - 0.03
+
+
+def test_subtract_texture_erodes_soft_edges_more_than_the_center(monkeypatch):
+    """CSP subtracts the grain from every stamp's alpha, so a 3 px pencil
+    line keeps 0.78 of its center but only 0.53 of its soft edge at density
+    0.26; cutting the flow scaled the whole profile alike."""
+    brushes = [textured(0.7), textured(0.7, density=0.0)]
+    tex, bare = (
+        render(monkeypatch, b, line(bsize=3.0), patterns=GRAIN_HALF) for b in brushes
+    )
+    col = bare.shape[1] // 2
+    center = int(np.argmax(bare[:, col]))
+    edge = (
+        center + 1 + int(np.argmax(bare[center + 1 :, col] < 0.5 * bare[center, col]))
+    )
+    keep_center = tex[center, col] / bare[center, col]
+    keep_edge = tex[edge, col] / bare[edge, col]
+    assert keep_edge < keep_center - 0.15
+
+
+def test_texture_density_effector_scales_the_density(monkeypatch):
+    from clip_tools.structs.blob_parsers import EffectorVelocity
+
+    eff = BrushEffector(
+        flags=0x21, velocity=EffectorVelocity(min=1.0, curve_id=9, max=2.6)
+    )
+    fast = line(bsize=24.0)
+    for p in fast.points:
+        p.velocity = 1.0
+    # Build both brushes first: ``render`` swaps ``default_brush``.
+    with_effector = textured(0.7, density=0.1, texture_density_effector=eff)
+    plain = textured(0.7, density=0.26)
+    via_effector = render(monkeypatch, with_effector, fast, patterns=GRAIN_HALF)
+    direct = render(monkeypatch, plain, fast, patterns=GRAIN_HALF)
+    assert np.allclose(via_effector, direct, atol=2 / 255)
+
+
 # ---------------------------------------------------------------------------
 # Stamp geometry / density
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flow", [0.2, 0.7])
+def test_soft_disc_line_builds_up_exponentially_with_flow(monkeypatch, flow):
+    """CSP's wide soft-disc line peaks at 1 - exp(-flow × D) (0.43 / 0.88
+    for flow 0.2 / 0.7 at hardness 0.2, size 24); dense full-flow stamps
+    used to saturate every line at the ceiling."""
+    a = render(monkeypatch, brush(hardness=0.2, flow_base=flow), line(bsize=24.0))
+    d = R.SOFT_DISC_LINE_DENSITY * (1 - np.exp(-24.0 / R.SOFT_DISC_DENSITY_SIZE_PX))
+    assert a.max() == pytest.approx(1 - np.exp(-flow * d), abs=0.03)
+
+
+def test_thin_soft_disc_line_builds_up_less(monkeypatch):
+    """CSP's ink per px of brush size falls from 0.64 at 12 px to 0.31
+    at 2 px for the same soft pencil."""
+    b = brush(hardness=0.2, flow_base=0.7)
+    thin = render(monkeypatch, b, line(bsize=2.0)).sum() / 2.0
+    wide = render(monkeypatch, b, line(bsize=12.0)).sum() / 12.0
+    assert thin < 0.75 * wide
 
 
 def test_soft_disc_stamps_every_min_step_between_path_samples(monkeypatch):
@@ -280,7 +359,7 @@ def test_zero_pressure_sample_draws_nothing_when_flow_curve_starts_at_zero(monke
 # ---------------------------------------------------------------------------
 
 
-def _offset_tables(offset):
+def offset_tables(offset):
     import pandas as pd
 
     plain = {
@@ -310,16 +389,16 @@ def _offset_tables(offset):
 
 
 def test_vector_layer_offsets_maps_moved_layers_only():
-    assert R.vector_layer_offsets(_offset_tables((-3, 5))) == {"moved": (-3, 5)}
+    assert R.vector_layer_offsets(offset_tables((-3, 5))) == {"moved": (-3, 5)}
     assert R.vector_layer_offsets({}) == {}
 
 
 def test_vector_layer_offsets_skips_incomplete_rows():
     """NULL offsets or ids (NaN after loading) and missing VectorData are
     skipped instead of failing every vector layer of the file."""
-    tables = _offset_tables((float("nan"), 5))
+    tables = offset_tables((float("nan"), 5))
     assert R.vector_layer_offsets(tables) == {}
-    tables = _offset_tables((-3, 5))
+    tables = offset_tables((-3, 5))
     vectors = tables["VectorObjectList"]
     vectors.loc[len(vectors)] = {"VectorData": None, "LayerId": 7}
     vectors.loc[len(vectors)] = {"VectorData": b"orphan", "LayerId": float("nan")}
@@ -343,7 +422,7 @@ def test_rasterize_vectors_draws_moved_layer_at_its_offset(monkeypatch):
     )
     monkeypatch.setenv("CLIP_TOOLS_NO_PARALLEL_VECTORS", "1")
     clip_data = {"moved": b"", "still": b""}
-    R.rasterize_vectors(clip_data, _offset_tables((0, -100)), (60, 170))
+    R.rasterize_vectors(clip_data, offset_tables((0, -100)), (60, 170))
     rows = np.nonzero(clip_data["moved"][..., 3].sum(axis=1))[0]
     assert rows.size and abs(rows.mean() - 30.0) < 1.0
     assert clip_data["still"][..., 3].max() == 0  # y = 130 is off this canvas

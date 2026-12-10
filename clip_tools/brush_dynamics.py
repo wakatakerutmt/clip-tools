@@ -4,8 +4,8 @@ Implements the three pieces needed to turn a base brush parameter (e.g.
 ``BrushSize = 10.0``) into a per-stamp effected value:
 
 1. ``eval_curve_graph(points, x)`` — evaluate a control polyline at
-   ``x ∈ [0, 1]``. n=2 → linear; n=3 → quadratic; n>=4 → piecewise cubic
-   Bezier with neighbor-midpoint handles.
+   ``x ∈ [0, 1]`` as CSP does: a clamped uniform quadratic B-spline over
+   the control points (n=2 → linear, n=3 → one quadratic Bezier).
 2. ``apply_effector(eff, base, curve_point, rng_state, curves)`` — chain
    the five modulators in flag-bit order: Pressure → Velocity → Smooth →
    Random → Tilt. Each contributes a multiplier.
