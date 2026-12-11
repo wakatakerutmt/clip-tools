@@ -1162,6 +1162,51 @@ def pattern_alpha_into(
     dst += np.where(dst < cap, (cover * rate) * (cap - dst), 0.0)
 
 
+ACCUMULATING_SOFT_DISC_TIPS: Tuple[Tuple[float, float, float], ...] = (
+    (2.0, 1.6, 1.4),
+    (3.0, 2.7, 1.3),
+    (4.0, 3.72, 1.07),
+    (6.0, 6.0, 1.0),
+)
+"""Nominal diameter (canvas px) → (rendered diameter, gain on
+``soft_disc_line_density``) of accumulating soft discs. CSP draws thin
+pencil lines narrower and darker at the center than the nominal tip at
+the same ink: re-converted hardness-0.2 lines of 2 / 3 / 4 px had a
+profile spread of 0.58 / 0.74 / 0.93 px and a peak of 0.40 / 0.62 /
+0.68, which the nominal tip drew 3-8% wider and 0.01-0.06 lower. From
+6 px on the nominal tip matches; below 2 px the 2 px ratios are kept.
+Fitted on round tips at flow 1.0: CSP's build-up also depends on the
+flow and the tip shape in ways not modeled here (round lines at flow
+0.2-0.5 come out up to 1.25x too dark, elliptical tips at flow 1.0 too
+light). Looked up per stamp, so pressure-thinned stamps of wider
+brushes and elliptical tips follow it too; the hardness-0.2 pencil
+strokes this covers (elliptical, 1.5-3.5 px, size following pressure)
+matched their CSP export better that way than keyed on the long axis
+or left nominal. Limited to the measured hardness
+(``ACCUMULATING_SOFT_DISC_TIP_MAX_HARDNESS``)."""
+
+ACCUMULATING_SOFT_DISC_TIP_MAX_HARDNESS = 0.2
+"""Softest-measured bound for ``ACCUMULATING_SOFT_DISC_TIPS``: harder
+soft discs keep their nominal tip."""
+
+
+def accumulating_soft_disc_tip(diameter_px: float) -> Tuple[float, float]:
+    """Rendered diameter (canvas px) and line-density gain of an
+    accumulating soft disc of nominal ``diameter_px`` (see
+    ``ACCUMULATING_SOFT_DISC_TIPS``)."""
+    table = ACCUMULATING_SOFT_DISC_TIPS
+    first_d, first_r, first_g = table[0]
+    if diameter_px <= first_d:
+        return diameter_px * first_r / first_d, first_g
+    if diameter_px >= table[-1][0]:
+        return diameter_px, 1.0
+    ds = [d for d, _, _ in table]
+    return (
+        float(np.interp(diameter_px, ds, [r for _, r, _ in table])),
+        float(np.interp(diameter_px, ds, [g for _, _, g in table])),
+    )
+
+
 def soft_disc_line_density(size: float, ss: int, aspect: float = 1.0) -> float:
     """``D`` of ``SOFT_DISC_LINE_DENSITY`` for a tip of diameter ``size``
     (supersampled px) whose long axis is ``aspect`` times longer: a line of
@@ -2159,6 +2204,9 @@ def render_vector_line_stamp(
         )
         dense_soft = use_analytic_disc and brush.hardness < 0.9
         soft_build_up = dense_soft and stroke_accumulate_over
+        thin_soft_tip = (
+            soft_build_up and brush.hardness <= ACCUMULATING_SOFT_DISC_TIP_MAX_HARDNESS
+        )
         # Largest cap / flow and the mean texture density the stamps used,
         # for the texture pass on the finished stroke.
         stroke_stats = {"cap": 0.0, "flow": 0.0, "density": 0.0, "n": 0, "k": 0.0}
@@ -2222,6 +2270,12 @@ def render_vector_line_stamp(
                 # A zero-size stamp (pressure 0 on a size curve from 0)
                 # draws nothing in CSP; the kernels would clamp it to a dot.
                 return size
+            nominal_size, density_gain = size, 1.0
+            if thin_soft_tip:
+                # Thin accumulating soft discs draw a narrower line than
+                # their nominal tip (see ``ACCUMULATING_SOFT_DISC_TIPS``).
+                render_px, density_gain = accumulating_soft_disc_tip(size / ss)
+                size = render_px * ss
             alpha = _compute_stamp_alpha(per_stamp_alpha, flow_mult, stroke_op)
             cap = 1.0
             if use_analytic_disc and stroke_accumulate_over:
@@ -2254,7 +2308,9 @@ def render_vector_line_stamp(
                         else tip_aspect
                         * apply_effector(thick, 1.0, cp, effector_curves)
                     )
-                    line_density = soft_disc_line_density(size, ss, aspect)
+                    line_density = density_gain * soft_disc_line_density(
+                        nominal_size, ss, aspect
+                    )
                     stroke_stats["k"] = max(stroke_stats["k"], alpha * line_density)
                     alpha = soft_disc_stamp_rate(
                         alpha, brush.hardness, stamp_step(size), size, line_density
