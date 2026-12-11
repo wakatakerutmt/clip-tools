@@ -1207,6 +1207,60 @@ def accumulating_soft_disc_tip(diameter_px: float) -> Tuple[float, float]:
     )
 
 
+PEN_SOFT_DISC_TIPS: Tuple[Tuple[float, float, float], ...] = (
+    (2.0, 0.85, 1.9),
+    (3.0, 0.93, 2.0),
+    (4.0, 0.98, 1.75),
+    (6.0, 1.06, 1.65),
+)
+"""Nominal diameter (canvas px) → (rendered / nominal diameter, build-up
+``A``) of the pencil's accumulating soft discs at a pen velocity below
+1.0. A line of flow ``f`` reaches
+``K = A × -ln(1 - PEN_SOFT_DISC_FLOW_SATURATION × f)`` at its center,
+whatever the tip's aspect: fitted on CSP re-conversions of straight
+hardness-0.2 lines of 2-6 px at velocity 0.3-0.9 (tip aspect 2.4-1.0) and
+flow 0.4-1.0, where ``K`` stayed within a few percent across the aspect
+and the profile spread grew smoothly with the size. Below 2 px the 2 px
+ratios are kept; stamps over 6 px keep ``ACCUMULATING_SOFT_DISC_TIPS``
+(neither measured). CSP draws the same lines
+stored at a velocity of exactly 1.0 ~40% lighter: a stroke takes this
+model when any of its points has a velocity strictly between 0 and 1,
+else ``ACCUMULATING_SOFT_DISC_TIPS``."""
+
+PEN_SOFT_DISC_FLOW_SATURATION = 0.87
+"""How the pencil's build-up saturates with the flow (see
+``PEN_SOFT_DISC_TIPS``): CSP's line ``K`` at flow 0.4 / 0.7 / 1.0 stood
+about 0.2 / 0.45 / 1 to each other, as overlapping stamps of alpha
+``0.87 × f`` would build it."""
+
+PEN_SOFT_DISC_TEXTURE_ASPECT_CUT = 0.5
+"""Composite-2 texture cut of ``PEN_SOFT_DISC_TIPS`` strokes per unit of
+tip elongation: ``subtract_texture`` takes ``k_ref`` as the mean
+``K × max(1, aspect) × 0.5`` of the stroke's inked stamps. CSP's paper grain took more ink off the elongated
+tips of slow strokes than off round ones, as each pixel sits under more
+stamps' cut."""
+
+
+def pen_soft_disc_tip(diameter_px: float) -> Tuple[float, float]:
+    """Rendered diameter (canvas px) and build-up ``A`` of a pen-velocity
+    accumulating soft disc of nominal ``diameter_px`` (see
+    ``PEN_SOFT_DISC_TIPS``)."""
+    table = PEN_SOFT_DISC_TIPS
+    ds = [d for d, _, _ in table]
+    ratio = float(np.interp(diameter_px, ds, [r for _, r, _ in table]))
+    build_up = float(np.interp(diameter_px, ds, [a for _, _, a in table]))
+    return diameter_px * ratio, build_up
+
+
+def pen_soft_disc_line_density(flow: float, build_up: float) -> float:
+    """``D`` such that a line of ``flow`` reaches ``K = flow × D`` (see
+    ``PEN_SOFT_DISC_TIPS``)."""
+    c = PEN_SOFT_DISC_FLOW_SATURATION
+    if flow <= 1e-6:
+        return build_up * c
+    return float(build_up * -np.log1p(-c * min(flow, 1.0)) / flow)
+
+
 def soft_disc_line_density(size: float, ss: int, aspect: float = 1.0) -> float:
     """``D`` of ``SOFT_DISC_LINE_DENSITY`` for a tip of diameter ``size``
     (supersampled px) whose long axis is ``aspect`` times longer: a line of
@@ -2207,9 +2261,20 @@ def render_vector_line_stamp(
         thin_soft_tip = (
             soft_build_up and brush.hardness <= ACCUMULATING_SOFT_DISC_TIP_MAX_HARDNESS
         )
+        # One model per stroke (see ``PEN_SOFT_DISC_TIPS``): a velocity of
+        # 0 is taken as not recorded.
+        pen_stroke = thin_soft_tip and any(0.0 < p.velocity < 1.0 for p in st.points)
         # Largest cap / flow and the mean texture density the stamps used,
         # for the texture pass on the finished stroke.
-        stroke_stats = {"cap": 0.0, "flow": 0.0, "density": 0.0, "n": 0, "k": 0.0}
+        stroke_stats = {
+            "cap": 0.0,
+            "flow": 0.0,
+            "density": 0.0,
+            "n": 0,
+            "k": 0.0,
+            "pen_k": 0.0,
+            "pen_n": 0,
+        }
 
         # Thin shaped tips (ThicknessBase < 1) need stamps closer than
         # their squashed width, not one per path sample.
@@ -2270,8 +2335,12 @@ def render_vector_line_stamp(
                 # A zero-size stamp (pressure 0 on a size curve from 0)
                 # draws nothing in CSP; the kernels would clamp it to a dot.
                 return size
-            nominal_size, density_gain = size, 1.0
-            if thin_soft_tip:
+            nominal_size, density_gain, build_up = size, 1.0, 0.0
+            if pen_stroke and size / ss <= PEN_SOFT_DISC_TIPS[-1][0]:
+                # Pen strokes (see ``PEN_SOFT_DISC_TIPS``).
+                render_px, build_up = pen_soft_disc_tip(size / ss)
+                size = render_px * ss
+            elif thin_soft_tip:
                 # Thin accumulating soft discs draw a narrower line than
                 # their nominal tip (see ``ACCUMULATING_SOFT_DISC_TIPS``).
                 render_px, density_gain = accumulating_soft_disc_tip(size / ss)
@@ -2308,10 +2377,23 @@ def render_vector_line_stamp(
                         else tip_aspect
                         * apply_effector(thick, 1.0, cp, effector_curves)
                     )
-                    line_density = density_gain * soft_disc_line_density(
-                        nominal_size, ss, aspect
-                    )
-                    stroke_stats["k"] = max(stroke_stats["k"], alpha * line_density)
+                    if build_up:
+                        line_density = pen_soft_disc_line_density(alpha, build_up)
+                        # The texture cut follows the stroke's mean tip
+                        # (see ``PEN_SOFT_DISC_TEXTURE_ASPECT_CUT``).
+                        if alpha > 0.0:
+                            stroke_stats["pen_k"] += (
+                                alpha
+                                * line_density
+                                * max(1.0, aspect)
+                                * PEN_SOFT_DISC_TEXTURE_ASPECT_CUT
+                            )
+                            stroke_stats["pen_n"] += 1
+                    else:
+                        line_density = density_gain * soft_disc_line_density(
+                            nominal_size, ss, aspect
+                        )
+                        stroke_stats["k"] = max(stroke_stats["k"], alpha * line_density)
                     alpha = soft_disc_stamp_rate(
                         alpha, brush.hardness, stamp_step(size), size, line_density
                     )
@@ -2591,7 +2673,12 @@ def render_vector_line_stamp(
                     min(1.0, mean_density),
                     stroke_stats["flow"],
                     min(1.0, stroke_stats["cap"]),
-                    stroke_stats["k"] or None,
+                    (
+                        stroke_stats["pen_k"] / stroke_stats["pen_n"]
+                        if stroke_stats["pen_n"]
+                        else stroke_stats["k"]
+                    )
+                    or None,
                 )
             elif shaped:
                 # Shaped strokes lose ``density × (1 - grain)`` of their

@@ -76,9 +76,21 @@ def test_curve_endpoints_and_degenerate_inputs():
 # ---------------------------------------------------------------------------
 
 
-def line(x0=10.0, x1=150.0, y=30.0, *, size=1.0, pressure=1.0, op=1.0, bsize=8.0):
+def line(
+    x0=10.0,
+    x1=150.0,
+    y=30.0,
+    *,
+    size=1.0,
+    pressure=1.0,
+    op=1.0,
+    bsize=8.0,
+    velocity=1.0,
+):
+    """A straight stroke. ``velocity`` defaults to 1.0, as stored on the
+    calibration lines re-converted by CSP for these tests."""
     pts = [
-        VectorPoint(x=float(x), y=y, pressure=pressure, size=size)
+        VectorPoint(x=float(x), y=y, pressure=pressure, size=size, velocity=velocity)
         for x in np.linspace(x0, x1, 8)
     ]
     return VectorStroke(
@@ -304,6 +316,85 @@ def test_harder_soft_discs_keep_their_nominal_tip(monkeypatch):
         R, "ACCUMULATING_SOFT_DISC_TIPS", ((2.0, 2.0, 1.0), (6.0, 6.0, 1.0))
     )
     assert np.array_equal(table, render(monkeypatch, b, stroke))
+
+
+def test_pen_soft_disc_tip_table():
+    f = R.pen_soft_disc_tip
+    assert f(2.0) == pytest.approx((1.7, 1.9))
+    assert f(3.5) == pytest.approx((3.5 * 0.955, 1.875))
+    assert f(1.0) == pytest.approx((0.85, 1.9))
+    assert f(8.0) == pytest.approx((8.0 * 1.06, 1.65))
+
+
+def test_pen_line_builds_up_more_than_a_velocity_one_line(monkeypatch):
+    """CSP draws a 3 px pencil line at pen velocity 0.9 with 1.6x the ink
+    of the same line stored at velocity 1.0."""
+    b = brush(hardness=0.2, flow_base=1.0)
+    pen = render(monkeypatch, b, line(bsize=3.0, velocity=0.9)).sum()
+    one = render(monkeypatch, b, line(bsize=3.0, velocity=1.0)).sum()
+    assert pen > 1.2 * one
+
+
+def test_pen_line_build_up_saturates_with_flow(monkeypatch):
+    """CSP's pencil line builds ``K`` at flow 0.4 to only ~0.2 of its value
+    at flow 1.0, where a K linear in the flow would give 0.4."""
+
+    def center_k(flow):
+        a = render(
+            monkeypatch,
+            brush(hardness=0.2, flow_base=flow),
+            line(bsize=6.0, y=30.5, velocity=0.5),
+        )
+        return -np.log1p(-a[:, 80].max())
+
+    assert 0.15 < center_k(0.4) / center_k(1.0) < 0.27
+
+
+def test_unrecorded_velocity_keeps_the_velocity_one_model(monkeypatch):
+    b = brush(hardness=0.2, flow_base=0.7)
+    zero = render(monkeypatch, b, line(bsize=3.0, velocity=0.0))
+    one = render(monkeypatch, b, line(bsize=3.0, velocity=1.0))
+    assert np.array_equal(zero, one)
+
+
+def test_pen_stroke_keeps_its_model_where_velocity_reaches_one(monkeypatch):
+    """A pen stroke that touches velocity 1.0 midway draws no lighter band."""
+    b = brush(hardness=0.2, flow_base=0.7)
+    steady = render(monkeypatch, b, line(bsize=3.0, velocity=0.5))
+    peaked = line(bsize=3.0, velocity=0.5)
+    for p in peaked.points[3:5]:
+        p.velocity = 1.0
+    assert np.array_equal(render(monkeypatch, b, peaked), steady)
+
+
+def test_pen_model_stops_at_the_measured_size(monkeypatch):
+    b = brush(hardness=0.2, flow_base=0.7)
+    pen = render(monkeypatch, b, line(bsize=8.0, velocity=0.5))
+    one = render(monkeypatch, b, line(bsize=8.0, velocity=1.0))
+    assert np.array_equal(pen, one)
+
+
+def test_pen_texture_cut_grows_with_the_tip_aspect(monkeypatch):
+    """CSP's paper grain takes more of the ink off the elongated tip of a
+    slow pencil stroke than off a round one."""
+    from clip_tools.structs.blob_parsers import EffectorVelocity
+
+    wide = BrushEffector(
+        flags=0x21, velocity=EffectorVelocity(min=2.0, curve_id=9, max=2.0)
+    )
+
+    # Build every brush first: ``render`` swaps ``default_brush``.
+    brushes = [
+        textured(0.7, thickness_effector=wide),
+        textured(0.7, density=0.0, thickness_effector=wide),
+        textured(0.7),
+        textured(0.7, density=0.0),
+    ]
+    stroke = line(bsize=3.0, velocity=0.5)
+    wide_tex, wide_bare, round_tex, round_bare = (
+        render(monkeypatch, b, stroke, patterns=GRAIN_HALF).sum() for b in brushes
+    )
+    assert wide_tex / wide_bare < round_tex / round_bare - 0.05
 
 
 def test_soft_disc_stamps_every_min_step_between_path_samples(monkeypatch):
