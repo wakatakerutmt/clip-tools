@@ -50,7 +50,10 @@ class VectorPoint:
     stroke_opacity: float = 0.0  # +0x60: outline broadcast scale
     outline_dx: float = 0.0  # +0x64: outline-preview delta (selection only)
     outline_dy: float = 0.0  # +0x68: outline-preview delta (selection only)
-    pattern_cache_lo: float = 0.0  # +0x6c: runtime pattern-resume scratch
+    # +0x6c: where CSP lays the first stamp of the segment that starts at
+    # this point, as a fraction of the stamp interval (0 on the first point,
+    # uniform in [0, 1) elsewhere; see ``phased_stamp_samples``).
+    pattern_cache_lo: float = 0.0
     pattern_cache_hi: int = 0  # +0x70..+0x77: same scratch (8-byte qword half)
     flags: int = 0  # bit 12 = size locked, bit 13 = flow locked
     curve: Optional[tuple] = None  # (cx, cy) for CURVE-type quadratic handles
@@ -95,6 +98,7 @@ class VectorSample:
     flow: float = 1.0
     stroke_opacity: float = 0.0
     flags: int = 0
+    segment: int = 0  # index of the control point the sample's segment starts at
 
     @property
     def lock_size(self) -> bool:

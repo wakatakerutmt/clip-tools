@@ -12,7 +12,9 @@ after ``process_chunk_binary`` and before ``process_clip_data``.
 
 from __future__ import annotations
 
+import itertools
 import logging
+import math
 import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
@@ -589,7 +591,93 @@ def lerp_sample(a: VectorSample, b: VectorSample, t: float) -> VectorSample:
         flow=a.flow * u + b.flow * t,
         stroke_opacity=a.stroke_opacity * u + b.stroke_opacity * t,
         flags=b.flags if t >= 0.5 else a.flags,
+        segment=a.segment,
     )
+
+
+HARD_DISC_STAMP_INTERVAL_PX = 0.85
+"""Stamp interval (canvas px) of accumulating hard anti-aliased disc brushes.
+
+Measured by re-converting straight lines with every point's stored phase
+(``VectorPoint.pattern_cache_lo``) set to 0.1 … 0.99: the line start moved
+by 0.85 × the phase at brush sizes 6, 10 and 16 alike, so the interval
+does not follow the size for these brushes (``AutoIntervalType`` 2,
+``IntervalBase`` 1.0, the only setting seen; other settings keep one stamp
+per path sample)."""
+
+
+HARD_DISC_STAMP_RATE = 0.65
+"""Share of an accumulating hard disc stamp's flow that one stamp lays.
+
+With stamps ``HARD_DISC_STAMP_INTERVAL_PX`` apart at full flow, thin
+lines build up past CSP's peak (a pixel collects more AA coverage than
+CSP's stamps give it). 0.65 with ``ACCUMULATING_HARD_DISC_RENDER_DIAMETERS``
+puts the line peak on CSP's for straight lines at pressures 0.5–1.0 and
+for the strokes of a real file redrawn at a fixed pressure (0.358 vs
+0.359 at 0.7); 0.5 matches the ink better but drops the peak to 0.33."""
+
+
+def phased_stamp_samples(
+    samples: List[VectorSample],
+    points: List[VectorPoint],
+    interval: float = HARD_DISC_STAMP_INTERVAL_PX,
+) -> List[Tuple[VectorSample, float]]:
+    """Where CSP lays a hard disc stroke's stamps, with each stamp's tangent.
+
+    CSP splits each segment between control points into the whole number
+    of equal steps closest to ``interval`` and lays its first stamp that
+    segment's stored phase (``pattern_cache_lo`` of the starting point, a
+    fraction of the step) past the start. A phase of 0 reaches the
+    segment's end, which only the last segment keeps (it is the next
+    segment's first stamp otherwise).
+
+    Stamping every path sample instead (``int(length)`` samples per
+    segment) made the stamp density follow how far apart the control
+    points are, from one stamp per px on long segments to one per 2–3 px
+    on short ones; thin accumulating lines peak higher the denser their
+    stamps, so drawn strokes came out up to 10% darker than CSP's. It also
+    hit every interior control point, where a pressure peak always sits
+    (pressure is linear between points), while CSP's random phase (0 only
+    on the first point) seldom does.
+    """
+    out: List[Tuple[VectorSample, float]] = []
+    last_segment = len(points) - 2
+    for seg, group in itertools.groupby(samples, key=lambda s: s.segment):
+        run = list(group)
+        if len(run) < 2:
+            continue
+        xs = np.array([p.x for p in run])
+        ys = np.array([p.y for p in run])
+        steps = np.hypot(np.diff(xs), np.diff(ys))
+        arc = np.concatenate(([0.0], np.cumsum(steps)))
+        length = float(arc[-1])
+        if length <= 0.0:
+            if seg == last_segment and not out:
+                out.append((run[0], 0.0))
+            continue
+        count = max(1, round(length / interval))
+        step = length / count
+        phase = float(points[seg].pattern_cache_lo)
+        # The stroke's first stamp sits on its start, also when the first
+        # segments have no length (a repeated pen-down point).
+        if not out or not math.isfinite(phase):
+            phase = 0.0
+        phase = min(max(phase, 0.0), 1.0) % 1.0
+        # Stamps m = 0 … count - 1 fall inside the segment; phase 0 on the
+        # last segment also reaches its end.
+        n = count + 1 if phase == 0.0 and seg == last_segment else count
+        pos = (phase + np.arange(n)) * step
+        ks = np.clip(np.searchsorted(arc, pos, side="right") - 1, 0, len(run) - 2)
+        for p, k in zip(pos.tolist(), ks.tolist()):
+            dk = float(steps[k])
+            t = min((p - float(arc[k])) / dk, 1.0) if dk > 0 else 0.0
+            tangent = (
+                math.atan2(float(ys[k + 1] - ys[k]), float(xs[k + 1] - xs[k]))
+                if dk > 0
+                else math.atan2(float(ys[-1] - ys[0]), float(xs[-1] - xs[0]))
+            )
+            out.append((lerp_sample(run[k], run[k + 1], t), tangent))
+    return out
 
 
 OPACITY_CEILING_GAIN = 1.5
@@ -667,6 +755,18 @@ HARD_DISC_RENDER_DIAMETERS: Dict[int, Tuple[float, ...]] = {
 less ink in CSP (6.3 px: 4.83 / 4.43 / 4.18 px of ink per px of length
 for levels 1 / 2 / 3); below 2.5 px the levels agree."""
 
+ACCUMULATING_HARD_DISC_RENDER_DIAMETERS: Dict[int, Tuple[float, ...]] = {
+    1: (0.0, 0.76, 1.218, 1.753, 2.863, 4.159, 5.616, 7.161, 9.916, 12.436),
+    2: (0.0, 0.76, 1.218, 1.753, 2.629, 3.625, 5.136, 6.711, 9.509, 12.056),
+    3: (0.0, 0.76, 1.218, 1.753, 2.629, 3.615, 4.844, 6.293, 9.144, 11.719),
+}
+"""``HARD_DISC_RENDER_DIAMETERS`` for accumulating hard disc strokes, whose
+stamps ``phased_stamp_samples`` lays at ``HARD_DISC_STAMP_RATE``. Level 1
+is refitted so constant-pressure lines (pressures 0.2–1.0, sizes 1–8)
+carry CSP's ink with those stamps (no line was wider than 10.08 px, so
+12.6 keeps 10.08's offset); levels 2 and 3 keep their ratio to level 1 in
+``HARD_DISC_RENDER_DIAMETERS``."""
+
 
 def stroke_opacity_ceiling(
     brush: BrushStyle,
@@ -715,7 +815,9 @@ def soft_disc_render_diameter(diameter_px: float) -> float:
     return float(np.interp(diameter_px, [a for a, _ in table], [b for _, b in table]))
 
 
-def hard_disc_render_diameter(diameter_px: float, anti_alias: int = 1) -> float:
+def hard_disc_render_diameter(
+    diameter_px: float, anti_alias: int = 1, accumulating: bool = False
+) -> float:
     """Diameter (canvas px) to rasterize a hard anti-aliased disc at so the
     line it draws carries the ink CSP's does for ``diameter_px``.
 
@@ -724,9 +826,15 @@ def hard_disc_render_diameter(diameter_px: float, anti_alias: int = 1) -> float:
     the ink depends only on the diameter in pixels, not on the brush size
     or the size-curve value that produced it (2× brush at 0.4 matched 1×
     brush at 0.8 to 0.1%). Beyond the measured range the last offset is
-    kept. See ``HARD_DISC_RENDER_DIAMETERS``.
+    kept. See ``HARD_DISC_RENDER_DIAMETERS``, and
+    ``ACCUMULATING_HARD_DISC_RENDER_DIAMETERS`` for ``accumulating`` strokes.
     """
-    rendered = HARD_DISC_RENDER_DIAMETERS[min(max(anti_alias, 1), 3)]
+    tables = (
+        ACCUMULATING_HARD_DISC_RENDER_DIAMETERS
+        if accumulating
+        else HARD_DISC_RENDER_DIAMETERS
+    )
+    rendered = tables[min(max(anti_alias, 1), 3)]
     if diameter_px >= HARD_DISC_DIAMETERS[-1]:
         return diameter_px - (HARD_DISC_DIAMETERS[-1] - rendered[-1])
     return float(np.interp(diameter_px, HARD_DISC_DIAMETERS, rendered))
@@ -1370,6 +1478,7 @@ def sample_curve_points(
                     flow=fl,
                     stroke_opacity=sop,
                     flags=flags,
+                    segment=i,
                 )
             )
     return out
@@ -2040,6 +2149,14 @@ def render_vector_line_stamp(
         hard_aa_disc = (
             use_analytic_disc and brush.hardness >= 0.9 and brush.anti_alias != 0
         )
+        # Accumulating hard discs: CSP's stamp positions and per-stamp rate
+        # (see ``phased_stamp_samples``).
+        phased_hard = (
+            hard_aa_disc
+            and stroke_accumulate_over
+            and brush.auto_interval_type == AUTO_INTERVAL_SIZE
+            and brush.interval_base == 1.0
+        )
         dense_soft = use_analytic_disc and brush.hardness < 0.9
         soft_build_up = dense_soft and stroke_accumulate_over
         # Largest cap / flow and the mean texture density the stamps used,
@@ -2118,7 +2235,11 @@ def render_vector_line_stamp(
                 if not grain_on_ceiling:
                     cap = min(1.0, cap)
                 stroke_stats["cap"] = max(stroke_stats["cap"], cap)
+                # The texture pass divides by the brush flow, not the share
+                # one phased stamp lays.
                 stroke_stats["flow"] = max(stroke_stats["flow"], alpha)
+                if phased_hard:
+                    alpha *= HARD_DISC_STAMP_RATE
                 stroke_stats["density"] += apply_effector(
                     brush.texture_density_effector,
                     brush.texture_density_base,
@@ -2151,7 +2272,12 @@ def render_vector_line_stamp(
                 # ``_compute_stamp_dimensions``); an elliptical tip turns
                 # by ``stamp_rotation``.
                 if hard_aa_disc:
-                    size = hard_disc_render_diameter(size / ss, brush.anti_alias) * ss
+                    size = (
+                        hard_disc_render_diameter(
+                            size / ss, brush.anti_alias, stroke_accumulate_over
+                        )
+                        * ss
+                    )
                 elif soft_multiply:
                     size = soft_disc_render_diameter(size / ss) * ss
                 rx = size / 2.0
@@ -2272,52 +2398,56 @@ def render_vector_line_stamp(
             )
             return size
 
-        accum = 0.0
-        last_sample = samples[0]
-        if len(samples) >= 2:
-            init_tan = float(
-                np.arctan2(samples[1].y - samples[0].y, samples[1].x - samples[0].x)
-            )
+        if phased_hard:
+            for sample, tangent in phased_stamp_samples(samples, st.points):
+                draw_stamp(sample, tangent)
         else:
-            init_tan = 0.0
-        last_size = draw_stamp(last_sample, init_tan)
-        # Stamping spacing is a function of the *current* stamp's
-        # diameter, which varies along the curve when the SizeEffector is
-        # pressure-driven. Recompute step_px after every stamp.
-        step_px = (
-            stamp_step(last_size)
-            if interpolate
-            else max(1.0, last_size * brush.interval_base / 30.0)
-        )
-        for i in range(1, len(samples)):
-            s = samples[i]
-            dx_ = (s.x - last_sample.x) * ss
-            dy_ = (s.y - last_sample.y) * ss
-            d = float(np.hypot(dx_, dy_))
-            if interpolate and d > 0:
-                # Soft discs, thin shaped tips and type-2 shaped tips
-                # need CSP's stamp density, not one stamp per path sample:
-                # place stamps every ``step_px`` along the segment (see
-                # ``SOFT_DISC_MIN_STEP_PX`` and ``SHAPED_STAMP_INTERVAL``).
-                tangent = float(np.arctan2(dy_, dx_))
-                along = 0.0
-                while accum + (d - along) >= step_px:
-                    along += step_px - accum
-                    last_size = draw_stamp(
-                        lerp_sample(last_sample, s, along / d), tangent
-                    )
-                    step_px = stamp_step(last_size)
+            accum = 0.0
+            last_sample = samples[0]
+            if len(samples) >= 2:
+                init_tan = float(
+                    np.arctan2(samples[1].y - samples[0].y, samples[1].x - samples[0].x)
+                )
+            else:
+                init_tan = 0.0
+            last_size = draw_stamp(last_sample, init_tan)
+            # Stamping spacing is a function of the *current* stamp's
+            # diameter, which varies along the curve when the SizeEffector is
+            # pressure-driven. Recompute step_px after every stamp.
+            step_px = (
+                stamp_step(last_size)
+                if interpolate
+                else max(1.0, last_size * brush.interval_base / 30.0)
+            )
+            for i in range(1, len(samples)):
+                s = samples[i]
+                dx_ = (s.x - last_sample.x) * ss
+                dy_ = (s.y - last_sample.y) * ss
+                d = float(np.hypot(dx_, dy_))
+                if interpolate and d > 0:
+                    # Soft discs, thin shaped tips and type-2 shaped tips
+                    # need CSP's stamp density, not one stamp per path sample:
+                    # place stamps every ``step_px`` along the segment (see
+                    # ``SOFT_DISC_MIN_STEP_PX`` and ``SHAPED_STAMP_INTERVAL``).
+                    tangent = float(np.arctan2(dy_, dx_))
+                    along = 0.0
+                    while accum + (d - along) >= step_px:
+                        along += step_px - accum
+                        last_size = draw_stamp(
+                            lerp_sample(last_sample, s, along / d), tangent
+                        )
+                        step_px = stamp_step(last_size)
+                        accum = 0.0
+                    accum += d - along
+                    last_sample = s
+                    continue
+                accum += d
+                if accum >= step_px:
+                    tangent = float(np.arctan2(dy_, dx_)) if d > 0 else init_tan
+                    last_size = draw_stamp(s, tangent)
+                    step_px = max(1.0, last_size * brush.interval_base / 30.0)
                     accum = 0.0
-                accum += d - along
                 last_sample = s
-                continue
-            accum += d
-            if accum >= step_px:
-                tangent = float(np.arctan2(dy_, dx_)) if d > 0 else init_tan
-                last_size = draw_stamp(s, tangent)
-                step_px = max(1.0, last_size * brush.interval_base / 30.0)
-                accum = 0.0
-            last_sample = s
 
         # Fast path: flush the per-stamp arrays into the native kernel.
         # Does the equivalent of thousands of ``disc_alpha_into`` calls in

@@ -309,6 +309,183 @@ def test_hard_disc_tables_agree_below_2_5_px():
 
 
 # ---------------------------------------------------------------------------
+# Accumulating hard discs: stamp positions
+# ---------------------------------------------------------------------------
+
+
+def points_at(xs, pressures=None, phases=None, y=30.0):
+    n = len(xs)
+    pressures = pressures or [1.0] * n
+    phases = phases or [0.0] * n
+    return [
+        VectorPoint(x=float(x), y=y, pressure=p, pattern_cache_lo=ph)
+        for x, p, ph in zip(xs, pressures, phases)
+    ]
+
+
+def stroke_of(points, *, op=0.5, bsize=3.0):
+    return VectorStroke(
+        vtype=VectorType.STANDARD,
+        color=(0, 0, 0),
+        stroke_opacity=op,
+        brush_size=bsize,
+        brush_id=1,
+        points=points,
+    )
+
+
+def test_phased_stamps_start_each_segment_at_its_stored_phase():
+    """Each segment is split into the whole number of steps closest to the
+    interval, and its first stamp sits the starting point's stored phase
+    (a fraction of the step) past the start."""
+    pts = points_at([10, 20, 30], phases=[0.0, 0.5, 0.9])
+    samples = R.sample_curve_points(pts, VectorType.STANDARD)
+    x0 = samples[0].x
+    xs = [s.x - x0 for s, _ in R.phased_stamp_samples(samples, pts)]
+    step = 10.0 / round(10.0 / R.HARD_DISC_STAMP_INTERVAL_PX)
+    first = [x for x in xs if x < 10.0 - 1e-6]
+    second = [x for x in xs if x >= 10.0 - 1e-6]
+    assert first == pytest.approx([m * step for m in range(len(first))], abs=1e-6)
+    assert second[0] == pytest.approx(10.0 + 0.5 * step, abs=1e-6)
+    assert np.diff(second) == pytest.approx([step] * (len(second) - 1), abs=1e-6)
+    assert second[-1] <= 20.0
+
+
+def test_a_dot_stroke_gets_one_stamp():
+    """A stroke whose points all sit on one spot is stamped once, not once
+    per (zero-length) segment end."""
+    pts = points_at([40, 40, 40], phases=[0.0, 0.3, 0.6])
+    samples = R.sample_curve_points(pts, VectorType.STANDARD)
+    assert len(R.phased_stamp_samples(samples, pts)) == 1
+
+
+def stamp_xs(xs, phases):
+    pts = points_at(xs, phases=phases)
+    samples = R.sample_curve_points(pts, VectorType.STANDARD)
+    return [s.x - samples[0].x for s, _ in R.phased_stamp_samples(samples, pts)]
+
+
+def test_a_repeated_pen_down_point_keeps_the_start_stamp():
+    """A zero-length first segment does not move the stroke's first stamp
+    off its start by the next segment's random phase."""
+    assert stamp_xs([10, 10, 20], [0.0, 0.7, 0.0])[0] == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("length", [3.9, 10.0, 37.3])
+def test_phase_zero_reaches_the_stroke_end(length):
+    """(m × step) can round past the segment length (3.9 px: 5 × 0.78 =
+    3.9000000000000004); the end stamp is still laid."""
+    from clip_tools.types import VectorSample
+
+    pts = points_at([0.0, length])
+    samples = [
+        VectorSample(x=0.0, y=0.0, pressure=1.0),
+        VectorSample(x=length, y=0.0, pressure=1.0),
+    ]
+    xs = [s.x for s, _ in R.phased_stamp_samples(samples, pts)]
+    assert xs[-1] == pytest.approx(length, abs=1e-9)
+    assert len(xs) == round(length / R.HARD_DISC_STAMP_INTERVAL_PX) + 1
+
+
+def test_a_nan_phase_stamps_from_the_segment_start():
+    xs = stamp_xs([10, 20, 30], [0.0, float("nan"), 0.0])
+    assert all(np.isfinite(xs))
+    assert min(x for x in xs if x >= 10.0 - 1e-6) == pytest.approx(10.0, abs=1e-6)
+
+
+def accumulating_hard(**kw):
+    settings = dict(
+        flow_effector=IMPLICIT_FLOW,
+        opacity_effector=OPACITY_CURVE,
+        auto_interval_type=R.AUTO_INTERVAL_SIZE,
+        interval_base=1.0,
+    )
+    return brush(**{**settings, **kw})
+
+
+LINEAR = {7: [(0.0, 0.0), (1.0, 1.0)]}
+
+
+@pytest.mark.parametrize(
+    "auto_interval_type, interval_base, phased",
+    [
+        (R.AUTO_INTERVAL_SIZE, 1.0, True),
+        (R.AUTO_INTERVAL_SIZE, 2.0, False),
+        (0, 1.0, False),
+    ],
+)
+def test_only_the_measured_interval_setting_is_phased(
+    monkeypatch, auto_interval_type, interval_base, phased
+):
+    calls = []
+    real = R.phased_stamp_samples
+    monkeypatch.setattr(
+        R, "phased_stamp_samples", lambda *a, **k: calls.append(1) or real(*a, **k)
+    )
+    b = accumulating_hard(
+        auto_interval_type=auto_interval_type, interval_base=interval_base
+    )
+    render(monkeypatch, b, stroke_of(points_at([10, 60, 120])), curves=LINEAR)
+    assert bool(calls) == phased
+
+
+def test_texture_subtract_divides_by_the_brush_flow_not_the_stamp_share(monkeypatch):
+    flows = []
+    real = R.subtract_texture
+    monkeypatch.setattr(
+        R,
+        "subtract_texture",
+        lambda alpha, grain, density, flow, *a: (
+            flows.append(flow) or real(alpha, grain, density, flow, *a)
+        ),
+    )
+    b = accumulating_hard(
+        texture_pattern=5, texture_density_base=0.26, texture_composite=2
+    )
+    render(
+        monkeypatch,
+        b,
+        stroke_of(points_at([10, 60, 120])),
+        patterns=GRAIN_HALF,
+        curves=LINEAR,
+    )
+    assert flows == [pytest.approx(1.0)]
+
+
+def test_accumulating_hard_line_ink_does_not_follow_point_spacing(monkeypatch):
+    """The same thin line drawn with 3 or 41 control points carries the
+    same ink; stamping every path sample made it depend on how far apart
+    the points are (one stamp per 1–3 px)."""
+    inks = [
+        render(
+            monkeypatch,
+            accumulating_hard(),
+            stroke_of(points_at(np.linspace(10, 150, n), [0.6] * n), bsize=2.0),
+            curves=LINEAR,
+        )[:, 30:130].sum()
+        for n in (3, 41)
+    ]
+    assert inks[1] == pytest.approx(inks[0], rel=0.03)
+
+
+def test_pressure_peak_on_a_control_point_depends_on_the_stored_phase(monkeypatch):
+    """A pressure peak always sits on a control point; with phase 0 a stamp
+    lands on it, with phase 0.5 the nearest stamps sit half a step away at
+    lower pressure, so CSP draws the peak lighter."""
+
+    def peak(phase):
+        pts = points_at(
+            [10, 60, 62, 64, 120],
+            [0.3, 0.3, 1.0, 0.3, 0.3],
+            [0.0, phase, phase, phase, phase],
+        )
+        a = render(monkeypatch, accumulating_hard(), stroke_of(pts), curves=LINEAR)
+        return a[:, 55:70].max()
+
+    assert peak(0.5) < peak(0.0) - 0.03
+
+
+# ---------------------------------------------------------------------------
 # Soft multiply pens
 # ---------------------------------------------------------------------------
 
