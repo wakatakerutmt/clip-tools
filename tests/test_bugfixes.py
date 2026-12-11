@@ -741,6 +741,107 @@ def test_thin_shaped_tip_is_wide_only_across_its_long_axis(monkeypatch):
     assert along.max() == pytest.approx(across.max(), abs=0.15)
 
 
+def test_thin_shaped_tip_averages_the_image_across_its_width(monkeypatch):
+    # CSP squashes the image across its width by averaging: a thin tip
+    # whose image is dense only in its middle columns draws like one whose
+    # every column is the row mean. Sampling single columns made a line
+    # along the sliver pick up the dense middle and the empty sides.
+    uneven = np.full((16, 16), 40, dtype=np.uint8)
+    uneven[:, 6:10] = 255
+    flat = np.full((16, 16), 94, dtype=np.uint8)  # (12 × 40 + 4 × 255) / 16
+
+    def along(nib):
+        return (
+            _render_shaped(
+                monkeypatch,
+                nib,
+                _mk_single_stamp_stroke(points=[(50.0, 20.0 + i) for i in range(60)]),
+                canvas=(100, 100),
+                interval_base=1.0,
+                thickness_base=0.01,
+            )[40:60, :, 3]
+            / 255.0
+        )
+
+    np.testing.assert_allclose(along(uneven), along(flat), atol=0.01)
+
+
+def test_thin_tip_keeps_a_faint_row_faint_not_empty():
+    # A row whose mean rounds below 1 (one inked pixel in 16) still draws.
+    from clip_tools.rendering import thin_tip_mask
+
+    nib = np.zeros((4, 16), dtype=np.uint8)
+    nib[1, 3] = 6  # mean 0.375
+    nib[2, :] = 200
+    assert thin_tip_mask(nib)[:, 0].tolist() == [0, 1, 200, 0]
+
+
+def test_shaped_stroke_ink_grows_with_size_at_the_same_peak(monkeypatch):
+    # CSP builds AutoIntervalType-2 shaped stamps up as if spaced in
+    # proportion to their size (SHAPED_STAMP_INTERVAL), so a pixel gets as
+    # much at size 12 as at size 4: the ink grows with the size and the
+    # peak stays. Full-rate stamps once per path sample built up three
+    # times as much at the larger size.
+    def render(size):
+        a = (
+            _render_shaped(
+                monkeypatch,
+                SQUARE_NIB,
+                _mk_single_stamp_stroke(
+                    brush_size=size, points=[(20.0 + i, 50.0) for i in range(61)]
+                ),
+                canvas=(100, 100),
+                interval_base=1.0,
+                flow_base=0.1,
+                auto_interval_type=2,
+            )[..., 3]
+            / 255.0
+        )
+        return float(a[:, 30:70].sum()), float(a[:, 30:70].max())
+
+    ink2, peak2 = render(4.0)
+    ink6, peak6 = render(12.0)
+    assert ink6 / ink2 == pytest.approx(3.0, rel=0.15)
+    assert peak6 == pytest.approx(peak2, abs=0.05)
+
+
+def test_type2_shaped_stroke_is_even_along_its_length(monkeypatch):
+    # CSP's line is evenly grainy. Stamps spaced out at a fraction of their
+    # size left each round stamp's edge as a bead along the line's sides.
+    yy, xx = np.mgrid[:32, :32]
+    disc = np.where(np.hypot(yy - 15.5, xx - 15.5) < 16, 255, 0).astype(np.uint8)
+    a = (
+        _render_shaped(
+            monkeypatch,
+            disc,
+            _mk_single_stamp_stroke(
+                brush_size=12.0, points=[(20.0 + i, 50.0) for i in range(61)]
+            ),
+            canvas=(100, 100),
+            interval_base=1.0,
+            flow_base=0.1,
+            auto_interval_type=2,
+        )[..., 3]
+        / 255.0
+    )
+    side = a[45, 35:65]  # 5 px off the center, inside the 6 px radius
+    assert side.min() > 0
+    assert side.std() / side.mean() < 0.03
+
+
+def test_shaped_stamp_sits_half_a_pixel_right_and_below_the_sample(monkeypatch):
+    # CSP centers a shaped stamp on (x + 0.5, y + 0.5): a stamp at (50, 30)
+    # paints symmetrically around pixel column 50 and row 30, not around
+    # the boundary between pixels 49 and 50.
+    img = _render_shaped(
+        monkeypatch, SQUARE_NIB, _mk_single_stamp_stroke(brush_size=4.0)
+    )
+    a = img[..., 3].astype(np.float64)
+    cy = float((a * np.arange(a.shape[0])[:, None]).sum() / a.sum())
+    assert painted_centroid_x(img) == pytest.approx(50.0, abs=0.1)
+    assert cy == pytest.approx(30.0, abs=0.1)
+
+
 def test_shaped_stamp_keeps_image_aspect_ratio(monkeypatch):
     # The long side of the image spans the brush size; a 2:1 image is no
     # longer squeezed into a square stamp.
