@@ -916,6 +916,57 @@ def test_shaped_texture_removes_density_times_missing_grain(monkeypatch, composi
     assert textured[..., 3].max() / full[..., 3].max() == pytest.approx(keep, abs=0.01)
 
 
+def test_shaped_texture_takes_less_from_partly_covered_pixels(monkeypatch):
+    # CSP's thin real lines keep more of their faint edges than of their
+    # core under the paper texture; the loss follows the square root of the
+    # tip's coverage (alpha over the stroke's ceiling), so a lower stroke
+    # opacity keeps the same share (0.3 / 1.0 → 0.24 / 0.78 in CSP).
+    grain = np.full((4, 4), 128, dtype=np.uint8)
+    loss = 0.8 * (1.0 - 128 / 255)
+
+    def kept(nib, opacity):
+        stroke = _mk_single_stamp_stroke(stroke_opacity=opacity)
+        full = _render_shaped(monkeypatch, nib, stroke)[..., 3].max()
+        textured = _render_shaped(
+            monkeypatch,
+            nib,
+            stroke,
+            grain_tex=grain,
+            texture_density_base=0.8,
+            texture_composite=1,
+        )[..., 3].max()
+        return textured / full
+
+    half_nib = np.full((8, 8), 128, dtype=np.uint8)
+    assert kept(SQUARE_NIB, 1.0) == pytest.approx(1.0 - loss, abs=0.01)
+    assert kept(SQUARE_NIB, 0.3) == pytest.approx(1.0 - loss, abs=0.02)
+    assert kept(half_nib, 1.0) == pytest.approx(1.0 - loss * np.sqrt(0.5), abs=0.02)
+
+
+def test_full_flow_type2_grainy_tip_stays_grainy(monkeypatch):
+    # At flow 1.0 every type-2 stamp set the pixels it covers to the
+    # ceiling × the tip there, so the last grainy stamp's holes were all
+    # that showed and the overlap filled in (0.92 here; 0.70 capped).
+    rng = np.random.default_rng(0)
+    grainy = np.where(rng.random((32, 32)) < 0.4, 255, 0).astype(np.uint8)
+    a = (
+        _render_shaped(
+            monkeypatch,
+            grainy,
+            _mk_single_stamp_stroke(
+                brush_size=12.0, points=[(20.0 + i, 50.0) for i in range(61)]
+            ),
+            canvas=(100, 100),
+            interval_base=1.0,
+            flow_base=1.0,
+            auto_interval_type=2,
+        )[..., 3]
+        / 255.0
+    )
+    core = a[:, 30:70]
+    assert core[core > 0.1].mean() < 0.8
+
+
 def test_play_once_pattern_order_stops_after_the_last_image(monkeypatch):
     # OrderType 4 stamps each image once; with one image only the first
     # stamp of a long line is drawn (index -1 used to wrap to the last image).
