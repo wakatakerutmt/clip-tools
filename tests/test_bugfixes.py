@@ -829,17 +829,23 @@ def test_type2_shaped_stroke_is_even_along_its_length(monkeypatch):
     assert side.std() / side.mean() < 0.03
 
 
-def test_shaped_stamp_sits_half_a_pixel_right_and_below_the_sample(monkeypatch):
-    # CSP centers a shaped stamp on (x + 0.5, y + 0.5): a stamp at (50, 30)
-    # paints symmetrically around pixel column 50 and row 30, not around
-    # the boundary between pixels 49 and 50.
-    img = _render_shaped(
-        monkeypatch, SQUARE_NIB, _mk_single_stamp_stroke(brush_size=4.0)
-    )
-    a = img[..., 3].astype(np.float64)
-    cy = float((a * np.arange(a.shape[0])[:, None]).sum() / a.sum())
-    assert painted_centroid_x(img) == pytest.approx(50.0, abs=0.1)
-    assert cy == pytest.approx(30.0, abs=0.1)
+def test_shaped_stamp_sits_0_3_px_right_and_below_the_sample(monkeypatch):
+    # CSP centers a shaped stamp about 0.3 px right of and below the sample.
+    # On this test's 2x grid a 4 px stamp then paints around pixel column /
+    # row 50 / 30 when sampled at (50, 30) or (50.4, 30.4); that holds for
+    # offsets above 0.25 and up to 0.35. Centered on the sample it would sit
+    # on the boundary at 49.5 for (50, 30); half a pixel off it would move
+    # on to 50.5 for (50.4, 30.4).
+    for x, y in ((50.0, 30.0), (50.4, 30.4)):
+        img = _render_shaped(
+            monkeypatch,
+            SQUARE_NIB,
+            _mk_single_stamp_stroke(brush_size=4.0, points=((x, y), (x + 1.0, y))),
+        )
+        a = img[..., 3].astype(np.float64)
+        cy = float((a * np.arange(a.shape[0])[:, None]).sum() / a.sum())
+        assert painted_centroid_x(img) == pytest.approx(50.0, abs=0.1)
+        assert cy == pytest.approx(30.0, abs=0.1)
 
 
 def test_shaped_stamp_keeps_image_aspect_ratio(monkeypatch):

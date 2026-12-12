@@ -1073,13 +1073,19 @@ AUTO_INTERVAL_SIZE = 2
 """``BrushStyle.AutoIntervalType`` of the shaped brushes built up per
 ``SHAPED_STAMP_INTERVAL``."""
 
-PATTERN_STAMP_OFFSET_PX = 0.5
-"""CSP places a shaped (pattern-image) stamp half a canvas pixel right of
-and below the sample point. Re-converted straight lines drawn on pixel
-boundaries came out centered on the next pixel row / column (a vertical
-line at x = 600 put 0.55 in column 600 and 0.2 in column 599), where
-centering the stamp on the sample split them evenly. Measured for stamps
-laid along the path; scattered (spray) stamps are left as they were."""
+PATTERN_STAMP_OFFSET_PX = 0.3
+"""CSP places a shaped (pattern-image) stamp about 0.3 canvas px right of
+and below the sample point. Re-converted strokes of a thin hatching tip
+(3 px, ThicknessBase 0.01) and of a full paper tip (12.6 px, RotationBase
+0 / 90 / 328°, either direction) matched their CSP raster best at 0.3 /
+0.25 on both axes, whatever the rotation; rewriting the anti-aliasing
+level between 1 and 2, the hardness or the interval type did not move it.
+A vertical hatching line at x = 440 put 0.69 in column 440 and 0.27 in
+column 439, as a 1.4 px sliver centered 0.3 px right of the sample would.
+Without anti-aliasing (level 0, not seen on a shaped brush in real files)
+CSP matched best unshifted; that case is left at 0.3 too. Measured for
+stamps laid along the path; scattered (spray) stamps are left as they
+were."""
 
 
 def thin_tip_mask(pattern: np.ndarray) -> np.ndarray:
