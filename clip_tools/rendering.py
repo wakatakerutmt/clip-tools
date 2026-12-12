@@ -1069,6 +1069,19 @@ per sample. (Rewriting the type-2 brush's column to 1 or 3 did not change
 CSP's output, so the column may stand in for another setting.) Thin tips
 (ThicknessBase < 1) keep their own spacing."""
 
+SHAPED_BUILD_UP_RATE_MAX = 0.94
+"""Most of the way one type-2 shaped stamp moves a pixel toward the ceiling.
+At flow 1.0 the share in ``SHAPED_STAMP_INTERVAL`` is 1 whatever the
+spacing, so every stamp sets the pixels it covers to the ceiling × its
+coverage: a grainy tip (an image averaging 0.4) then fills in solid. Its
+strokes in two LO correction layers came out 1.35× the ink of CSP's own
+render with the paper texture switched off (density 0 written into the file
+and re-converted); capping the rate at 0.9-0.95 put the line at 0.98-1.08×
+and its grain level at a mean of 0.56-0.60 against CSP's 0.59 where the line
+shows. With the texture loss in ``render_vector_line_stamp``, 0.94 put seven
+such layers at 0.96-1.03× CSP's ink. Solid tips reach the ceiling within two
+stamps either way."""
+
 AUTO_INTERVAL_SIZE = 2
 """``BrushStyle.AutoIntervalType`` of the shaped brushes built up per
 ``SHAPED_STAMP_INTERVAL``."""
@@ -2503,6 +2516,7 @@ def render_vector_line_stamp(
                     brush, stroke_op, cp, effector_curves, SHAPED_OPACITY_CEILING_GAIN
                 ),
             )
+            stroke_stats["cap"] = max(stroke_stats["cap"], cap)
             line = None
             if dense_shaped:
                 line = (soft_disc_line_density(size, ss), stamp_step(size), tangent_rad)
@@ -2511,6 +2525,7 @@ def render_vector_line_stamp(
             )
             rate = min(1.0, per_stamp_alpha * flow_mult)
             if size_build_up:
+                rate = min(rate, SHAPED_BUILD_UP_RATE_MAX)
                 spacing = max(1.0, size * brush.interval_base * SHAPED_STAMP_INTERVAL)
                 rate = 1.0 - (1.0 - rate) ** (stamp_step(size) / spacing)
             cx = (s.x + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[0]
@@ -2688,9 +2703,22 @@ def render_vector_line_stamp(
                 )
             elif shaped:
                 # Shaped strokes lose ``density × (1 - grain)`` of their
-                # alpha: a 0.89-density texture whose grain averages
-                # 0.73 holds a full-opacity line at ~0.78 in CSP.
-                stroke_alpha *= 1.0 - min(1.0, mean_density) * (1.0 - grain)
+                # alpha where the tip covers them fully, less where it
+                # covers them in part: a 0.89-density texture whose grain
+                # averages 0.73 holds a full line at ~0.78 in CSP at any
+                # stroke opacity (0.3 / 0.6 / 1.0 → 0.24 / 0.46 / 0.78),
+                # while thin real lines keep more of their faint edges
+                # (CSP's render with and without the texture, per alpha
+                # level: 0.84 / 0.85 / 0.83 / 0.77 from 0.1 to 1.0).
+                # Scaling the loss by the square root of the coverage (alpha
+                # over the stroke's ceiling) follows both (0.88 / 0.82 /
+                # 0.81 / 0.78); a flat loss took 0.74-0.78 everywhere.
+                coverage = np.minimum(
+                    stroke_alpha / max(stroke_stats["cap"], 1e-6), 1.0
+                )
+                stroke_alpha *= 1.0 - min(1.0, mean_density) * (1.0 - grain) * np.sqrt(
+                    coverage
+                )
             else:
                 stroke_alpha *= grain
         buf_region = buf[sy0 : sy0 + sh, sx0 : sx0 + sw]
