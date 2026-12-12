@@ -265,6 +265,47 @@ def test_thin_soft_disc_line_builds_up_less(monkeypatch):
     assert thin < 0.75 * wide
 
 
+def test_accumulating_soft_disc_tip_table():
+    f = R.accumulating_soft_disc_tip
+    assert f(2.0) == pytest.approx((1.6, 1.4))
+    assert f(3.5) == pytest.approx((3.21, 1.185))
+    assert f(1.0) == pytest.approx((0.8, 1.4))
+    assert f(8.0) == pytest.approx((8.0, 1.0))
+
+
+def column_profile(a, x=80):
+    col = a[:, x].astype(float)
+    assert col.sum() > 0, f"no ink in column {x}"
+    ys = np.arange(len(col)) + 0.5
+    mean = (col * ys).sum() / col.sum()
+    return col.max(), np.sqrt((col * (ys - mean) ** 2).sum() / col.sum()), col.sum()
+
+
+def test_thin_soft_disc_line_is_narrower_at_the_same_ink(monkeypatch):
+    """CSP draws a 3 px pencil line (hardness 0.2) with a 0.74 px profile
+    spread where the nominal tip gives 0.79, at the same ink."""
+    stroke = line(bsize=3.0, y=30.5)
+    b = brush(hardness=0.2, flow_base=1.0)
+    peak, spread, ink = column_profile(render(monkeypatch, b, stroke))
+    monkeypatch.setattr(
+        R, "ACCUMULATING_SOFT_DISC_TIPS", ((2.0, 2.0, 1.0), (6.0, 6.0, 1.0))
+    )
+    n_peak, n_spread, n_ink = column_profile(render(monkeypatch, b, stroke))
+    assert ink == pytest.approx(n_ink, rel=0.03)
+    assert spread < 0.97 * n_spread
+    assert peak > n_peak + 0.04
+
+
+def test_harder_soft_discs_keep_their_nominal_tip(monkeypatch):
+    stroke = line(bsize=3.0, y=30.5)
+    b = brush(hardness=0.6, flow_base=1.0)
+    table = render(monkeypatch, b, stroke)
+    monkeypatch.setattr(
+        R, "ACCUMULATING_SOFT_DISC_TIPS", ((2.0, 2.0, 1.0), (6.0, 6.0, 1.0))
+    )
+    assert np.array_equal(table, render(monkeypatch, b, stroke))
+
+
 def test_soft_disc_stamps_every_min_step_between_path_samples(monkeypatch):
     counts = []
     real = R._stamp_discs_fast
