@@ -2087,7 +2087,7 @@ def split_cut_ends(
             continue
         i, j = (0, 1) if at_start else (-1, -2)
         corner, c = points[i], points[j]
-        if n >= 3 and outlined(c):
+        if outlined(c):
             e = CutEdge(offset_corner(c), (corner.x, corner.y), at_start)
             edges.append(e)
             pts[i] = middle_point(c, e)

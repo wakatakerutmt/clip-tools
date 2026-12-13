@@ -1104,3 +1104,29 @@ def test_square_cut_follows_the_drawn_path_not_a_stray_point(monkeypatch):
     )
     cols = ink_columns(a)
     assert np.all(cols[85:98] > 0.9 * cols[50])
+
+
+def test_two_point_stroke_with_outlined_neighbour_is_cut_at_its_edge(monkeypatch):
+    """[corner (cut start), outlined point]: the corner is not on the
+    centerline, so the stroke runs from the edge's middle, as with more
+    points."""
+    pts = [
+        VectorPoint(x=10.0, y=25.0, pressure=1.0, flags=0x10),
+        VectorPoint(
+            x=40.0,
+            y=30.0,
+            pressure=1.0,
+            flags=0x43,
+            stroke_opacity=float(np.hypot(30, 5)),
+            outline_dx=-30 / float(np.hypot(30, 5)),
+            outline_dy=5 / float(np.hypot(30, 5)),
+        ),
+    ]
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(pts, op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    assert a[32:34, 13:30].min() > 0.5 * a.max()
+    assert ink_columns(a)[:9].sum() < 0.5
