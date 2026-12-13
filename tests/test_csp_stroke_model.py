@@ -600,6 +600,30 @@ def test_accumulating_hard_line_ink_does_not_follow_point_spacing(monkeypatch):
     assert inks[1] == pytest.approx(inks[0], rel=0.03)
 
 
+def test_wide_accumulating_hard_line_is_narrower_than_its_nominal_size(monkeypatch):
+    """A 10.08 px accumulating hard line (anti-alias level 1) is ~8.85 px
+    wide in CSP; the former table drew it 9.9 px."""
+    assert R.hard_disc_render_diameter(10.08, 1, accumulating=True) == pytest.approx(
+        8.85
+    )
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(points_at([10, 80, 150]), op=1.0, bsize=10.08),
+        curves=LINEAR,
+    )
+    column = a[:, 60:120]
+    width = (column / column.max()).sum(axis=0)
+    assert np.median(width) == pytest.approx(8.85, abs=0.3)
+
+
+def test_accumulating_hard_disc_table_is_increasing():
+    for aa in (1, 2, 3):
+        ds = np.linspace(0, 30, 301)
+        f = [R.hard_disc_render_diameter(d, aa, accumulating=True) for d in ds]
+        assert np.all(np.diff(f) > 0)
+
+
 def test_pressure_peak_on_a_control_point_depends_on_the_stored_phase(monkeypatch):
     """A pressure peak always sits on a control point; with phase 0 a stamp
     lands on it, with phase 0.5 the nearest stamps sit half a step away at

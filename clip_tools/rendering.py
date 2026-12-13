@@ -756,16 +756,18 @@ less ink in CSP (6.3 px: 4.83 / 4.43 / 4.18 px of ink per px of length
 for levels 1 / 2 / 3); below 2.5 px the levels agree."""
 
 ACCUMULATING_HARD_DISC_RENDER_DIAMETERS: Dict[int, Tuple[float, ...]] = {
-    1: (0.0, 0.76, 1.218, 1.753, 2.863, 4.159, 5.616, 7.161, 9.916, 12.436),
-    2: (0.0, 0.76, 1.218, 1.753, 2.629, 3.625, 5.136, 6.711, 9.509, 12.056),
-    3: (0.0, 0.76, 1.218, 1.753, 2.629, 3.615, 4.844, 6.293, 9.144, 11.719),
+    1: (0.0, 0.76, 1.218, 1.753, 2.863, 4.159, 5.45, 6.40, 8.85, 11.2),
+    2: (0.0, 0.76, 1.218, 1.753, 2.629, 3.625, 4.984, 5.998, 8.486, 10.858),
+    3: (0.0, 0.76, 1.218, 1.753, 2.629, 3.615, 4.700, 5.624, 8.161, 10.555),
 }
 """``HARD_DISC_RENDER_DIAMETERS`` for accumulating hard disc strokes, whose
 stamps ``phased_stamp_samples`` lays at ``HARD_DISC_STAMP_RATE``. Level 1
-is refitted so constant-pressure lines (pressures 0.2–1.0, sizes 1–8)
-carry CSP's ink with those stamps (no line was wider than 10.08 px, so
-12.6 keeps 10.08's offset); levels 2 and 3 keep their ratio to level 1 in
-``HARD_DISC_RENDER_DIAMETERS``."""
+up to 5.04 is refitted so constant-pressure lines (pressures 0.2–1.0,
+sizes 1–8) carry CSP's ink with those stamps. From 6.3 on it is fitted on
+CSP re-conversions of a real pencil layer's strokes pinned to pressures
+0.7–0.95 (lines 4.7–10.7 px wide), which the earlier entries drew
+4–11% wider than CSP over the whole line, not only at the edge. Levels 2
+and 3 keep their ratio to level 1 in ``HARD_DISC_RENDER_DIAMETERS``."""
 
 
 def stroke_opacity_ceiling(
