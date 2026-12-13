@@ -14,6 +14,7 @@ from clip_tools.processing import (
 )
 from clip_tools.sqlite_records import CanvasRecord
 from clip_tools.structs import process_chunk_binary
+from clip_tools.text_render import add_text_layers
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,7 @@ class ClipImage(ClipLayer):
             external_id_map,
             touched_layer_ids=touched_layer_ids,
         )
+        add_text_layers(raster, dfs["Layer"], canvas_size, touched_layer_ids)
 
         return cls(record, 0, raster, canvas_size, canvas_record=canvas)
 

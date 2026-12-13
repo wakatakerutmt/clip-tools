@@ -10,7 +10,8 @@ from clip_tools.structs.blob_parsers import BrushEffector, parse_brush_effector
 class LayerEntry:
     """A parsed layer image and its classification.
 
-    type is "raster" or "vector" for renderable entries; auxiliary entries
+    type is "raster", "vector" or "text" (drawn from text settings, see
+    clip_tools.text_render) for renderable entries; auxiliary entries
     use values like "invalid", "clipped", "group", "mipmap", "other".
     """
 

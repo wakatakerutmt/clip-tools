@@ -467,7 +467,7 @@ def _blend_mode(layer) -> LayerComposite:
 def _leaf_raster(layer) -> Optional[np.ndarray]:
     """Return the leaf raster for ``layer`` as a numpy ndarray (RGBA uint8)."""
     entry = layer._raster.get(layer.layer_id)
-    if entry is not None and entry.type in ("raster", "vector"):
+    if entry is not None and entry.type in ("raster", "vector", "text"):
         return entry.image
     return None
 

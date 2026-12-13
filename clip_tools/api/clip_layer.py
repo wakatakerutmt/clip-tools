@@ -314,6 +314,10 @@ class ClipLayer:
                 ) as f:
                     f.write(meta.text_layer_attributes)
 
+            entry = self._raster.get(self.layer_id)
+            if entry is not None and entry.type == "text":
+                # Drawn by clip_tools.text_render onto a canvas-sized raster.
+                return (0, 0, 0, 0)
             try:
                 if self._text_attrs is None:
                     self._text_attrs = process_text_attributes(
