@@ -175,6 +175,7 @@ def process_clip_data(
                 logger.exception(
                     f"Error processing layer: {key} in {table_name} {column_name}"
                 )
+                del blocks
                 continue
             # Raw block tuples no longer needed once the raster is built.
             del blocks
