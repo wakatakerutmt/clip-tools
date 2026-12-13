@@ -852,7 +852,7 @@ def test_stroke_passing_its_own_cut_end_is_not_cut(monkeypatch):
     the end is drawn round instead of cut along a line the pass crosses."""
     pts = cut_end_points([10, 160, 120, 103], edge_x=106.0)
     points, edges = R.split_cut_ends(pts, 10.0)
-    assert R.settle_cut_edges(edges, *drawn_path(points)) == []
+    assert R.settle_cut_edges(edges, *drawn_path(points), 5.0) == []
     a = render(
         monkeypatch,
         accumulating_hard(),
@@ -895,7 +895,7 @@ def test_cut_start_is_replaced_by_the_middle_of_its_edge():
     points, edges = R.split_cut_ends(flipped, 10.0)
     assert [e.at_start for e in edges] == [True]
     assert (points[0].x, points[0].y) == pytest.approx((100.0, 30.0))
-    (kept,) = R.settle_cut_edges(edges, *drawn_path(points))
+    (kept,) = R.settle_cut_edges(edges, *drawn_path(points), 5.0)
     assert kept.inside[0] > 100.0
 
 
@@ -1012,7 +1012,7 @@ def test_square_cut_left_uncut_keeps_its_end_point(monkeypatch):
         VectorPoint(x=103.0, y=45.0, pressure=1.0, flags=0x20),
     ]
     points, edges = R.split_cut_ends(pts, 10.0)
-    assert R.settle_cut_edges(edges, *drawn_path(points)) == []
+    assert R.settle_cut_edges(edges, *drawn_path(points), 5.0) == []
     a = render(
         monkeypatch,
         accumulating_hard(),
@@ -1022,3 +1022,85 @@ def test_square_cut_left_uncut_keeps_its_end_point(monkeypatch):
     lower = ink_columns(a[41:50])
     assert np.all(lower[106:150] > 0.5 * lower[130])
     assert lower[130] > 0
+
+
+def test_two_point_stroke_is_cut_square(monkeypatch):
+    pts = points_at([10, 100])
+    pts[-1] = dataclasses.replace(pts[-1], flags=0x20)
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(pts, op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    cols = ink_columns(a)
+    assert cols[101:].sum() < 0.5
+    assert cols[99] > 0.9 * cols[50]
+
+
+def test_cut_side_is_judged_on_the_stored_path(monkeypatch):
+    """Aliased stamps sit half a pixel off the stored path. The side to keep
+    is judged against the edge in stored coordinates, so the path handed
+    over must be too: with the offset, a thin end could be judged from the
+    wrong side and cut on its body."""
+    seen = []
+    real = R.settle_cut_edges
+
+    def spy(edges, xs, ys, half_width):
+        seen.append((xs.copy(), ys.copy()))
+        return real(edges, xs, ys, half_width)
+
+    monkeypatch.setattr(R, "settle_cut_edges", spy)
+    pts = points_at([10, 60, 100])
+    pts[-1] = dataclasses.replace(pts[-1], flags=0x20)
+    render(
+        monkeypatch,
+        accumulating_hard(anti_alias=0),
+        stroke_of(pts, op=1.0, bsize=1.0),
+        curves=LINEAR,
+    )
+    ((xs, ys),) = seen
+    assert (xs[-1], ys[-1]) == pytest.approx((100.0, 30.0))
+
+
+def test_sliver_with_no_edges_left_is_still_drawn(monkeypatch):
+    """Both edges of a degenerate sliver are dropped; it is drawn uncut
+    rather than reduced to one point and lost."""
+    pts = sliver()
+    pts[0] = dataclasses.replace(pts[0], x=100.0, y=25.0)
+    pts[2] = dataclasses.replace(pts[2], x=100.0, y=25.0)
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(pts, op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    assert a.sum() > 10
+
+
+def test_thin_cut_end_spares_a_thick_pass_nearby():
+    """A cut where the line is thin has a short edge (2 px, cut zone 3 px
+    around its middle). A pass of the same stroke 6 px away is 10 px wide
+    and reaches into that zone, so the end is left round."""
+    edge = R.CutEdge((100.0, 29.0), (100.0, 31.0), at_start=False)
+    xs = np.concatenate(
+        [np.linspace(150, 10, 141), np.full(6, 10.0), np.linspace(10, 99, 90)]
+    )
+    ys = np.concatenate([np.full(141, 36.0), np.linspace(36, 30, 6), np.full(90, 30.0)])
+    assert R.settle_cut_edges([edge], xs, ys, 5.0) == []
+    assert R.settle_cut_edges([edge], xs, ys + np.where(ys > 30, 6.0, 0.0), 5.0)
+
+
+def test_square_cut_follows_the_drawn_path_not_a_stray_point(monkeypatch):
+    """The last two points nearly coincide, their chord pointing across the
+    line; the cut is square to the drawn path, not along the line."""
+    pts = points_at([10, 60, 99.9])
+    pts.append(VectorPoint(x=100.0, y=30.3, pressure=1.0, flags=0x20))
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(pts, op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    cols = ink_columns(a)
+    assert np.all(cols[85:98] > 0.9 * cols[50])
