@@ -1992,9 +1992,9 @@ def render_spray_stroke(
 
 
 # Point flags of a stroke end that CSP has cut flat (vector eraser, line
-# split): 0x10 on a first point / 0x20 on a last point marks it as a
-# corner of the flat end; 0x40 marks the point next to it as carrying the
-# offset to the other corner. See ``split_cut_ends``.
+# split): 0x10 on a first point / 0x20 on a last point marks it as the
+# end of a cut; 0x40 on the point next to it marks that point as carrying
+# the offset to a corner of the cut. See ``split_cut_ends``.
 CUT_START_FLAG = 0x10
 CUT_END_FLAG = 0x20
 CUT_OUTLINE_FLAG = 0x40
@@ -2006,9 +2006,12 @@ class CutEdge(NamedTuple):
     a: Tuple[float, float]
     b: Tuple[float, float]
     at_start: bool
-    # A point of the drawn path on the side the stroke keeps; set by
-    # ``settle_cut_edges``.
+    # A point on the side the stroke keeps; set by ``settle_cut_edges``
+    # unless the cut itself fixes it.
     inside: Optional[Tuple[float, float]] = None
+    # The path end was moved onto the edge's middle (``split_cut_ends``),
+    # rather than left on the stored end point.
+    moved: bool = True
 
     @property
     def length(self) -> float:
@@ -2020,63 +2023,88 @@ class CutEdge(NamedTuple):
 
 
 def split_cut_ends(
-    points: List[VectorPoint],
+    points: List[VectorPoint], width: float
 ) -> Tuple[List[VectorPoint], List[CutEdge]]:
-    """Take the corner points of flat (cut) stroke ends out of the path.
+    """The path and flat edges of a stroke's cut ends.
 
-    A cut end keeps the stroke's centerline up to a point flagged
-    ``CUT_OUTLINE_FLAG``; that point's ``stroke_opacity`` times
-    (``outline_dx``, ``outline_dy``) reaches one corner of the flat end,
-    and the stroke's first (``CUT_START_FLAG``) or last
-    (``CUT_END_FLAG``) point is the other corner. Drawn as a path point,
-    that corner bent the stroke sideways into a round blob CSP does not
-    draw.
+    CSP stores a cut end in one of three ways:
 
-    Returns the path with each corner replaced by the middle of its edge,
-    and the edges (``settle_cut_edges`` decides which ones to cut along).
+    - The point next to the end is flagged ``CUT_OUTLINE_FLAG``: the
+      centerline stops there, its ``stroke_opacity`` times
+      (``outline_dx``, ``outline_dy``) reaches one corner of the flat
+      end, and the end point (``CUT_START_FLAG`` / ``CUT_END_FLAG``) is
+      the other corner. Drawn as a path point, that corner bent the
+      stroke sideways into a round blob CSP does not draw; the path now
+      ends on the edge's middle instead.
+    - A 3-point stroke cut at both ends, its middle point flagged
+      ``CUT_OUTLINE_FLAG``: a sliver between two cuts that meet at the
+      offset corner. Each end point is the other corner of its cut, and
+      the sliver keeps the side of its middle point.
+    - No outline point: the end point lies on the centerline, and the
+      cut runs square across the stroke there, ``width`` long.
+
     ``points`` itself is returned when the stroke has no cut end.
     """
     n = len(points)
     if n < 3:
         return points, []
-    start = bool(
-        points[0].flags & CUT_START_FLAG
-        and points[1].flags & CUT_OUTLINE_FLAG
-        and points[1].stroke_opacity > 0
-    )
-    end = bool(
-        points[-1].flags & CUT_END_FLAG
-        and points[-2].flags & CUT_OUTLINE_FLAG
-        and points[-2].stroke_opacity > 0
-    )
-    # A 3-point stroke cut at both ends shares one outline point between
-    # them: which corner pairs with which offset is not known.
-    if not (start or end) or (start and end and n == 3):
+    start = bool(points[0].flags & CUT_START_FLAG)
+    end = bool(points[-1].flags & CUT_END_FLAG)
+    if not (start or end):
         return points, []
 
-    def edge(c: VectorPoint, corner: VectorPoint, at_start: bool) -> CutEdge:
-        a = (
+    def outlined(c: VectorPoint) -> bool:
+        return bool(c.flags & CUT_OUTLINE_FLAG and c.stroke_opacity > 0)
+
+    def offset_corner(c: VectorPoint) -> Tuple[float, float]:
+        return (
             c.x + c.stroke_opacity * c.outline_dx,
             c.y + c.stroke_opacity * c.outline_dy,
         )
-        return CutEdge(a, (corner.x, corner.y), at_start)
 
     def middle_point(c: VectorPoint, e: CutEdge) -> VectorPoint:
         # A straight segment between the middle and ``c``: a CURVE handle
         # belongs to the segment the corner ended.
         return dataclasses.replace(c, x=e.middle[0], y=e.middle[1], curve=None)
 
+    if n == 3 and start and end and outlined(points[1]):
+        c = points[1]
+        a = offset_corner(c)
+        inside = (c.x, c.y)
+        e0 = CutEdge(a, (points[0].x, points[0].y), True, inside)
+        e2 = CutEdge(a, (points[2].x, points[2].y), False, inside)
+        straight = dataclasses.replace(c, curve=None)
+        return [middle_point(c, e0), straight, middle_point(c, e2)], [e0, e2]
+
     pts = list(points)
     edges: List[CutEdge] = []
-    if start:
-        e = edge(pts[1], pts[0], True)
-        edges.append(e)
-        pts[0] = middle_point(pts[1], e)
-        pts[1] = dataclasses.replace(pts[1], curve=None)
-    if end:
-        e = edge(pts[-2], pts[-1], False)
-        edges.append(e)
-        pts[-1] = middle_point(pts[-2], e)
+    for at_start, cut in ((True, start), (False, end)):
+        if not cut:
+            continue
+        i, j = (0, 1) if at_start else (-1, -2)
+        corner, c = points[i], points[j]
+        if outlined(c):
+            e = CutEdge(offset_corner(c), (corner.x, corner.y), at_start)
+            edges.append(e)
+            pts[i] = middle_point(c, e)
+            if at_start:
+                pts[j] = dataclasses.replace(c, curve=None)
+            continue
+        ux, uy = corner.x - c.x, corner.y - c.y
+        dist = math.hypot(ux, uy)
+        if dist < 1e-6 or width <= 0:
+            continue
+        hx, hy = -uy / dist * width / 2, ux / dist * width / 2
+        edges.append(
+            CutEdge(
+                (corner.x + hx, corner.y + hy),
+                (corner.x - hx, corner.y - hy),
+                at_start,
+                moved=False,
+            )
+        )
+    if not edges:
+        return points, []
     return pts, edges
 
 
@@ -2094,6 +2122,9 @@ def settle_cut_edges(
     for e in edges:
         length = e.length
         if length < 1e-6:
+            continue
+        if e.inside is not None:
+            kept.append(e)
             continue
         px, py = (xs, ys) if e.at_start else (xs[::-1], ys[::-1])
         nx, ny = (e.b[1] - e.a[1]) / length, -(e.b[0] - e.a[0]) / length
@@ -2120,7 +2151,7 @@ def drop_cut_middles(
 ) -> List[VectorPoint]:
     """The path of ``split_cut_ends`` without the middles of the edges
     ``settle_cut_edges`` dropped: those ends stop at the centerline."""
-    dropped = {e.at_start for e in edges} - {e.at_start for e in kept}
+    dropped = {e.at_start for e in edges if e.moved} - {e.at_start for e in kept}
     lo = 1 if True in dropped else 0
     hi = len(points) - 1 if False in dropped else len(points)
     return points[lo:hi]
@@ -2257,7 +2288,7 @@ def render_vector_line_stamp(
         if brush.composite_mode == 27:
             continue
 
-        cut_points, cut_edges = split_cut_ends(st.points)
+        cut_points, cut_edges = split_cut_ends(st.points, brush_size)
         if cut_points is not st.points:
             st = dataclasses.replace(st, points=cut_points)
 

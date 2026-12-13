@@ -851,7 +851,7 @@ def test_stroke_passing_its_own_cut_end_is_not_cut(monkeypatch):
     """A stroke that turns back over its cut end keeps that other pass;
     the end is drawn round instead of cut along a line the pass crosses."""
     pts = cut_end_points([10, 160, 120, 103], edge_x=106.0)
-    points, edges = R.split_cut_ends(pts)
+    points, edges = R.split_cut_ends(pts, 10.0)
     assert R.settle_cut_edges(edges, *drawn_path(points)) == []
     a = render(
         monkeypatch,
@@ -882,8 +882,8 @@ def test_nearby_pass_keeps_its_ink(monkeypatch, gap):
 
 def test_stroke_without_cut_ends_is_left_alone():
     pts = points_at([10, 60, 150])
-    assert R.split_cut_ends(pts) == (pts, [])
-    assert R.split_cut_ends(pts)[0] is pts
+    assert R.split_cut_ends(pts, 10.0) == (pts, [])
+    assert R.split_cut_ends(pts, 10.0)[0] is pts
 
 
 def test_cut_start_is_replaced_by_the_middle_of_its_edge():
@@ -892,7 +892,7 @@ def test_cut_start_is_replaced_by_the_middle_of_its_edge():
         dataclasses.replace(p, flags={0x20: 0x10}.get(p.flags, p.flags))
         for p in reversed(end)
     ]
-    points, edges = R.split_cut_ends(flipped)
+    points, edges = R.split_cut_ends(flipped, 10.0)
     assert [e.at_start for e in edges] == [True]
     assert (points[0].x, points[0].y) == pytest.approx((100.0, 30.0))
     (kept,) = R.settle_cut_edges(edges, *drawn_path(points))
@@ -907,7 +907,7 @@ def test_cut_end_of_a_curve_stroke_ends_straight():
         dataclasses.replace(p, curve=((q.x + p.x) / 2, 30.0)) if q else p
         for q, p in zip([None] + pts[:-1], pts)
     ]
-    points, _ = R.split_cut_ends(pts)
+    points, _ = R.split_cut_ends(pts, 10.0)
     samples = R.sample_curve_points(points, VectorType.CURVE)
     last = [s.x for s in samples if s.segment == len(points) - 2]
     assert min(last) > 96.9
@@ -947,3 +947,78 @@ def test_cut_edge_moves_with_the_stamp_offset():
     """Stamps placed with an offset (aliased or shaped brushes) are cut
     where they landed, not at the stored edge."""
     assert cut_alpha(True, (1.0, 0.0))[11] == pytest.approx(0.25)
+
+
+def test_cut_end_without_outline_is_square_at_its_end_point(monkeypatch):
+    """With no outline point the stored end lies on the centerline; the
+    cut runs square across the stroke there instead of a round cap."""
+    pts = points_at([10, 60, 100])
+    pts[-1] = dataclasses.replace(pts[-1], flags=0x20)
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(pts, op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    cols = ink_columns(a)
+    assert cols[101:].sum() < 0.5
+    assert cols[99] > 0.9 * cols[50]
+
+
+def sliver():
+    """A 3-point stroke cut at both ends: corners (95, 34) and (105, 34)
+    around an offset corner (100, 25) above the middle point."""
+    c = VectorPoint(
+        x=100.0,
+        y=30.0,
+        pressure=1.0,
+        flags=0x43,
+        stroke_opacity=5.0,
+        outline_dx=0.0,
+        outline_dy=-1.0,
+    )
+    return [
+        VectorPoint(x=95.0, y=34.0, pressure=1.0, flags=0x10),
+        c,
+        VectorPoint(x=105.0, y=34.0, pressure=1.0, flags=0x20),
+    ]
+
+
+def test_sliver_between_two_cuts_is_cut_by_both(monkeypatch):
+    """The sliver used to be stamped through both corners as a bent path;
+    CSP keeps only the wedge between the two cuts."""
+    points, edges = R.split_cut_ends(sliver(), 10.0)
+    assert [e.a for e in edges] == [(100.0, 25.0), (100.0, 25.0)]
+    assert [e.inside for e in edges] == [(100.0, 30.0), (100.0, 30.0)]
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(sliver(), op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    ys, xs = np.nonzero(a > 0.02 * a.max())
+    # Inside both cuts: below the lines from (100, 25) to each corner.
+    assert np.all(ys + 0.5 >= 25 + 1.8 * np.abs(xs + 0.5 - 100) - 1.0)
+    assert a.sum() > 0
+
+
+def test_square_cut_left_uncut_keeps_its_end_point(monkeypatch):
+    """When a square cut is not made (the stroke passes near its end), the
+    stored end point still ends the path: it lies on the centerline."""
+    pts = [
+        VectorPoint(x=10.0, y=30.0, pressure=1.0),
+        VectorPoint(x=160.0, y=30.0, pressure=1.0),
+        VectorPoint(x=160.0, y=45.0, pressure=1.0),
+        VectorPoint(x=103.0, y=45.0, pressure=1.0, flags=0x20),
+    ]
+    points, edges = R.split_cut_ends(pts, 10.0)
+    assert R.settle_cut_edges(edges, *drawn_path(points)) == []
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(pts, op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    lower = ink_columns(a[41:50])
+    assert np.all(lower[106:150] > 0.5 * lower[130])
+    assert lower[130] > 0
