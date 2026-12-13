@@ -169,9 +169,13 @@ def process_clip_data(
             try:
                 processed_layer_arr = process_layer_blocks(blocks, offscreen)
             except Exception:
-                logger.error(
+                # Leave the layer out (as if it had no pixels): falling
+                # through would store the previous layer's array under
+                # this layer's id.
+                logger.exception(
                     f"Error processing layer: {key} in {table_name} {column_name}"
                 )
+                continue
             # Raw block tuples no longer needed once the raster is built.
             del blocks
 
