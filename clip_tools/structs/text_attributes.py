@@ -99,7 +99,7 @@ class TextAttributes:
     default_font_name: Optional[str] = None
     font_size: Optional[int] = None
     unit: Optional[int] = None
-    outline_color: Optional[Tuple[float, float, float]] = None
+    text_color: Optional[Tuple[float, float, float]] = None
     text_bbox: Optional[Tuple[int, int, int, int]] = None
     general_offset_x: Optional[int] = None
     general_offset_y: Optional[int] = None
@@ -252,7 +252,7 @@ TLV_ASPECT_RATIO = 26  # f64 at offset 16 of the value
 TLV_DEFAULT_FONT = 31  # UTF-8 font name
 TLV_FONT_SIZE = 32  # u32 in 1/100 pt
 TLV_UNIT = 33  # u32; expected 1, observed 0 in our samples
-TLV_OUTLINE_COLOR = 34  # 3× i32 normalized to [0, 1]
+TLV_TEXT_COLOR = 34  # 3× u32 normalized to [0, 1]: glyph fill colour
 TLV_TEXT_BBOX = 42  # 4× i32 (x0, y0, x1, y1)
 TLV_SECONDARY_FONT = 47  # font reference with i16 prefix + (50, 0) markers
 TLV_FONT_ALIASES = 57  # i16 N + N × (display, postscript) UTF-8 pairs + i32
@@ -407,7 +407,8 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
     - 31 default_font_name            (UTF-8)
     - 32 font_size                    (i32 in 1/100 pt)
     - 33 unit                         (i32; expected 1)
-    - 34 outline_color                (3× i32 normalized to [0, 1])
+    - 34 text_color                   (3× u32 normalized to [0, 1]; the fill
+      colour of the glyphs, checked against CSP-stored text rasters)
     - 42 text_bbox + general_offset_x/y
     - 47 secondary_font, 57 font_aliases
     - 59 skew_angle_1, 60 skew_angle_2
@@ -488,9 +489,10 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
         out.font_size = struct.unpack_from("<i", by_tag[TLV_FONT_SIZE], 0)[0]
     if TLV_UNIT in by_tag and len(by_tag[TLV_UNIT]) == 4:
         out.unit = struct.unpack_from("<i", by_tag[TLV_UNIT], 0)[0]
-    if TLV_OUTLINE_COLOR in by_tag and len(by_tag[TLV_OUTLINE_COLOR]) == 12:
-        chans = struct.unpack_from("<iii", by_tag[TLV_OUTLINE_COLOR], 0)
-        out.outline_color = tuple(c / (2**32 - 1) for c in chans)
+    if TLV_TEXT_COLOR in by_tag and len(by_tag[TLV_TEXT_COLOR]) == 12:
+        # Unsigned: full red is 0xFFFFFFFF, which a signed read turns into -1.
+        chans = struct.unpack_from("<III", by_tag[TLV_TEXT_COLOR], 0)
+        out.text_color = tuple(c / (2**32 - 1) for c in chans)
     if TLV_TEXT_BBOX in by_tag and len(by_tag[TLV_TEXT_BBOX]) == 16:
         out.text_bbox = struct.unpack_from("<iiii", by_tag[TLV_TEXT_BBOX], 0)
         out.general_offset_x = out.text_bbox[0]
