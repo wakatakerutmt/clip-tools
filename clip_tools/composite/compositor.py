@@ -122,7 +122,7 @@ def composite_pil(
     force: bool = False,
     as_layer: bool = False,
 ) -> Image.Image:
-    """``composite()`` + float32→uint8 PIL conversion. Returns RGBA."""
+    """``composite()`` + float32→uint8 PIL conversion (rounded to nearest). Returns RGBA."""
     color, _shape, alpha = composite(
         group,
         viewport=viewport,
