@@ -122,7 +122,7 @@ def composite_pil(
     force: bool = False,
     as_layer: bool = False,
 ) -> Image.Image:
-    """``composite()`` + float32→uint8 PIL conversion. Returns RGBA."""
+    """``composite()`` + float32→uint8 PIL conversion (rounded to nearest). Returns RGBA."""
     color, _shape, alpha = composite(
         group,
         viewport=viewport,
@@ -131,7 +131,10 @@ def composite_pil(
         as_layer=as_layer,
     )
     rgba = np.concatenate([color, alpha], axis=2)
-    rgba = np.clip(rgba * 255.0, 0.0, 255.0).astype(np.uint8)
+    # Round, not truncate: truncation made every composite up to one level
+    # darker than the float result (a 70%-opacity tint over white came out
+    # 218 where the exact value is 218.99), and psd-tools rounds too.
+    rgba = np.rint(np.clip(rgba * 255.0, 0.0, 255.0)).astype(np.uint8)
     return Image.fromarray(rgba, mode="RGBA")
 
 
