@@ -773,3 +773,120 @@ def test_zero_size_stamp_draws_nothing(monkeypatch):
     curves = {9: [(0.0, 0.0), (1.0, 1.0)]}
     assert render(monkeypatch, b, line(pressure=0.0), curves=curves).max() == 0.0
     assert render(monkeypatch, b, line(pressure=0.5), curves=curves).max() > 0.5
+
+
+# ---------------------------------------------------------------------------
+# Cut stroke ends
+# ---------------------------------------------------------------------------
+
+
+def cut_end_points(xs, *, edge_x, half_width=5.0, y=30.0):
+    """A stroke along ``xs`` whose last end CSP has cut flat at ``edge_x``.
+
+    As stored by CSP: the centerline stops short of the edge on a point
+    flagged 0x40 whose offset reaches the edge's upper corner; the last
+    point (flag 0x20) is its lower corner.
+    """
+    pts = points_at(xs, y=y)
+    c = pts[-1]
+    dx, dy = edge_x - c.x, -half_width
+    op = float(np.hypot(dx, dy))
+    pts[-1] = dataclasses.replace(
+        c,
+        flags=0x43,
+        stroke_opacity=op,
+        outline_dx=dx / op,
+        outline_dy=dy / op,
+    )
+    pts.append(VectorPoint(x=edge_x, y=y + half_width, pressure=1.0, flags=0x20))
+    return pts
+
+
+def ink_columns(a):
+    return (a / a.max()).sum(axis=0)
+
+
+def test_cut_end_is_flat_at_its_edge(monkeypatch):
+    """The lower corner used to be stamped as a path point: the line bent
+    down into it and left a round blob below and past the edge."""
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(cut_end_points([10, 60, 97], edge_x=100.0), op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    cols = ink_columns(a)
+    assert cols[101:].sum() < 0.5
+    assert a[37:, 90:].max() < 0.02 * a.max()
+    assert cols[98] > 0.9 * cols[50]
+
+
+def test_two_halves_of_a_cut_line_meet_without_a_blob(monkeypatch):
+    left = cut_end_points([10, 60, 97], edge_x=100.0)
+    right = cut_end_points([190, 140, 103], edge_x=100.0)
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(left, op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    b = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(right, op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    joined = 1 - (1 - a) * (1 - b)
+    cols = ink_columns(joined)
+    assert np.all(cols[95:106] < 1.15 * cols[50])
+    assert np.all(cols[95:106] > 0.75 * cols[50])
+
+
+def test_stroke_passing_its_own_cut_end_is_not_cut(monkeypatch):
+    """A stroke that turns back over its cut end keeps that other pass;
+    the end is left round instead of cut along a line the pass crosses."""
+    pts = cut_end_points([10, 160, 120, 103], edge_x=106.0)
+    points, edges = R.split_cut_ends(pts)
+    assert edges == []
+    assert len(points) == len(pts) - 1
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(pts, op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    cols = ink_columns(a)
+    assert np.all(cols[20:150] > 0.9 * cols[50])
+
+
+def test_stroke_without_cut_ends_is_left_alone():
+    pts = points_at([10, 60, 150])
+    assert R.split_cut_ends(pts) == (pts, [])
+    assert R.split_cut_ends(pts)[0] is pts
+
+
+def test_cut_start_is_replaced_by_the_middle_of_its_edge():
+    end = cut_end_points([190, 140, 103], edge_x=100.0)
+    flipped = [
+        dataclasses.replace(p, flags={0x20: 0x10}.get(p.flags, p.flags))
+        for p in reversed(end)
+    ]
+    points, edges = R.split_cut_ends(flipped)
+    assert len(edges) == 1
+    assert (points[0].x, points[0].y) == pytest.approx((100.0, 30.0))
+    assert edges[0].inside[0] > 100.0
+
+
+def test_only_the_cut_end_itself_is_cut(monkeypatch):
+    """Parts of the stroke far from its cut end may lie beyond the edge's
+    line (here the lower run, under and past the edge) and keep their ink."""
+    pts = points_at([150, 10], y=60.0) + cut_end_points([10, 60, 97], edge_x=100.0)
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(pts, op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    lower = ink_columns(a[45:75])
+    assert np.all(lower[105:145] > 0.9 * lower[50])
+    assert ink_columns(a[15:45])[101:].sum() < 0.5
