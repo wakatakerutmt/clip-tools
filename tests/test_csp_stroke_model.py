@@ -601,8 +601,10 @@ def test_accumulating_hard_line_ink_does_not_follow_point_spacing(monkeypatch):
 
 
 def test_wide_accumulating_hard_line_is_narrower_than_its_nominal_size(monkeypatch):
-    """A 10.08 px accumulating hard line (anti-alias level 1) is ~8.85 px
-    wide in CSP; the former table drew it 9.9 px."""
+    """A 10.08 px accumulating hard line (anti-alias level 1) renders at
+    8.85 px, as CSP draws it; the former 9.916 px entry laid ~9.6 px of
+    ink per px of length, the refit ~8.55 (AA edges carry ~0.3 px less
+    than the render diameter)."""
     assert R.hard_disc_render_diameter(10.08, 1, accumulating=True) == pytest.approx(
         8.85
     )
@@ -614,7 +616,7 @@ def test_wide_accumulating_hard_line_is_narrower_than_its_nominal_size(monkeypat
     )
     column = a[:, 60:120]
     width = (column / column.max()).sum(axis=0)
-    assert np.median(width) == pytest.approx(8.85, abs=0.3)
+    assert 8.2 < np.median(width) < 9.1
 
 
 def test_accumulating_hard_disc_table_is_increasing():
