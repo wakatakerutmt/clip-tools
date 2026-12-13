@@ -48,15 +48,21 @@ class VectorPoint:
     tilt_x: float = 0.0
     size: float = 1.0  # per-control SIZE multiplier (lock bit 12)
     flow: float = 1.0  # per-control FLOW multiplier (lock bit 13)
-    stroke_opacity: float = 0.0  # +0x60: outline broadcast scale
-    outline_dx: float = 0.0  # +0x64: outline-preview delta (selection only)
-    outline_dy: float = 0.0  # +0x68: outline-preview delta (selection only)
+    # +0x60..+0x68: on a point flagged 0x40 next to a cut stroke end, the
+    # distance (+0x60) and unit direction (+0x64, +0x68) from this point to
+    # one corner of the flat end (``rendering.split_cut_ends``); otherwise
+    # outline-preview data, not rendered.
+    stroke_opacity: float = 0.0
+    outline_dx: float = 0.0
+    outline_dy: float = 0.0
     # +0x6c: where CSP lays the first stamp of the segment that starts at
     # this point, as a fraction of the stamp interval (0 on the first point,
     # uniform in [0, 1) elsewhere; see ``phased_stamp_samples``).
     pattern_cache_lo: float = 0.0
     pattern_cache_hi: int = 0  # +0x70..+0x77: same scratch (8-byte qword half)
-    flags: int = 0  # bit 12 = size locked, bit 13 = flow locked
+    # bit 12 = size locked, bit 13 = flow locked; 0x10 / 0x20 = corner of a
+    # cut start / end, 0x40 = carries the offset to its other corner
+    flags: int = 0
     curve: Optional[tuple] = None  # (cx, cy) for CURVE-type quadratic handles
 
     @property

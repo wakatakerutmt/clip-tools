@@ -1993,7 +1993,7 @@ def render_spray_stroke(
 
 # Point flags of a stroke end that CSP has cut flat (vector eraser, line
 # split): 0x10 on a first point / 0x20 on a last point marks it as a
-# corner of the flat end; 0x40 marks the point before it as carrying the
+# corner of the flat end; 0x40 marks the point next to it as carrying the
 # offset to the other corner. See ``split_cut_ends``.
 CUT_START_FLAG = 0x10
 CUT_END_FLAG = 0x20
@@ -2001,65 +2001,22 @@ CUT_OUTLINE_FLAG = 0x40
 
 
 class CutEdge(NamedTuple):
-    """The flat end of a cut stroke, in canvas pixels."""
+    """The flat end of a cut stroke: its corners, in canvas pixels."""
 
     a: Tuple[float, float]
     b: Tuple[float, float]
-    inside: Tuple[float, float]  # a path point on the side the stroke keeps
+    at_start: bool
+    # A point of the drawn path on the side the stroke keeps; set by
+    # ``settle_cut_edges``.
+    inside: Optional[Tuple[float, float]] = None
 
+    @property
+    def length(self) -> float:
+        return math.hypot(self.b[0] - self.a[0], self.b[1] - self.a[1])
 
-def _point_segment_distance(
-    px: float, py: float, q0: VectorPoint, q1: VectorPoint
-) -> float:
-    dx, dy = q1.x - q0.x, q1.y - q0.y
-    l2 = dx * dx + dy * dy
-    t = (
-        0.0
-        if l2 < 1e-12
-        else max(0.0, min(1.0, ((px - q0.x) * dx + (py - q0.y) * dy) / l2))
-    )
-    return math.hypot(px - (q0.x + t * dx), py - (q0.y + t * dy))
-
-
-def _cut_edge(
-    c: VectorPoint, corner: VectorPoint, path: List[VectorPoint]
-) -> Tuple[Optional[CutEdge], VectorPoint]:
-    """The flat end at ``c`` / ``corner`` and the path point at its middle.
-
-    ``path`` runs from ``c`` back along the stroke. The edge is ``None``
-    (the end is left round) when no path point stands clear of the
-    edge's line, or when the stroke comes back near its own end: cutting
-    there would cut that other pass too.
-    """
-    a = (c.x + c.stroke_opacity * c.outline_dx, c.y + c.stroke_opacity * c.outline_dy)
-    b = (corner.x, corner.y)
-    mid = dataclasses.replace(c, x=(a[0] + b[0]) / 2, y=(a[1] + b[1]) / 2)
-    length = math.hypot(b[0] - a[0], b[1] - a[1])
-    if length < 1e-6:
-        return None, mid
-    nx, ny = (b[1] - a[1]) / length, -(b[0] - a[0]) / length
-    inside = next(
-        (
-            (q.x, q.y)
-            for q in path
-            if abs((q.x - a[0]) * nx + (q.y - a[1]) * ny) > length / 2
-        ),
-        None,
-    )
-    if inside is None:
-        return None, mid
-    arc = 0.0
-    for q0, q1 in zip(path, path[1:]):
-        seg = math.hypot(q1.x - q0.x, q1.y - q0.y)
-        if seg > 1e-9 and arc + seg > 2 * length:
-            t0 = max(0.0, (2 * length - arc) / seg)
-            q0 = dataclasses.replace(
-                q0, x=q0.x + t0 * (q1.x - q0.x), y=q0.y + t0 * (q1.y - q0.y)
-            )
-            if _point_segment_distance(mid.x, mid.y, q0, q1) < 1.5 * length:
-                return None, mid
-        arc += seg
-    return CutEdge(a, b, inside), mid
+    @property
+    def middle(self) -> Tuple[float, float]:
+        return (self.a[0] + self.b[0]) / 2, (self.a[1] + self.b[1]) / 2
 
 
 def split_cut_ends(
@@ -2075,10 +2032,9 @@ def split_cut_ends(
     that corner bent the stroke sideways into a round blob CSP does not
     draw.
 
-    Returns the path with each corner replaced by the middle of its edge
-    (dropped, when the edge is left round), and the edges to cut the
-    rendered stroke along (``clip_to_cut_edges``). ``points`` itself is
-    returned when the stroke has no cut end.
+    Returns the path with each corner replaced by the middle of its edge,
+    and the edges (``settle_cut_edges`` decides which ones to cut along).
+    ``points`` itself is returned when the stroke has no cut end.
     """
     n = len(points)
     if n < 3:
@@ -2097,25 +2053,77 @@ def split_cut_ends(
     # them: which corner pairs with which offset is not known.
     if not (start or end) or (start and end and n == 3):
         return points, []
-    # Both ends are read off the stored points, without the other end's
-    # replacement.
+
+    def edge(c: VectorPoint, corner: VectorPoint, at_start: bool) -> CutEdge:
+        a = (
+            c.x + c.stroke_opacity * c.outline_dx,
+            c.y + c.stroke_opacity * c.outline_dy,
+        )
+        return CutEdge(a, (corner.x, corner.y), at_start)
+
+    def middle_point(c: VectorPoint, e: CutEdge) -> VectorPoint:
+        # A straight segment between the middle and ``c``: a CURVE handle
+        # belongs to the segment the corner ended.
+        return dataclasses.replace(c, x=e.middle[0], y=e.middle[1], curve=None)
+
     pts = list(points)
     edges: List[CutEdge] = []
-    head: List[VectorPoint] = []
-    tail: List[VectorPoint] = []
     if start:
-        edge, mid = _cut_edge(pts[1], pts[0], pts[1:])
-        pts = pts[1:]
-        if edge is not None:
-            edges.append(edge)
-            head = [mid]
+        e = edge(pts[1], pts[0], True)
+        edges.append(e)
+        pts[0] = middle_point(pts[1], e)
+        pts[1] = dataclasses.replace(pts[1], curve=None)
     if end:
-        edge, mid = _cut_edge(pts[-2], pts[-1], pts[-2::-1])
-        pts = pts[:-1]
-        if edge is not None:
-            edges.append(edge)
-            tail = [mid]
-    return head + pts + tail, edges
+        e = edge(pts[-2], pts[-1], False)
+        edges.append(e)
+        pts[-1] = middle_point(pts[-2], e)
+    return pts, edges
+
+
+def settle_cut_edges(
+    edges: List[CutEdge], xs: np.ndarray, ys: np.ndarray
+) -> List[CutEdge]:
+    """Keep the edges the drawn path (``xs``, ``ys``) can be cut along.
+
+    An edge is dropped (that end is drawn round instead) when no path
+    point stands clear of the edge's line, so the side to keep is
+    unknown, or when the stroke comes back near its own end: cutting
+    would cut that other pass too. Kept edges get their ``inside``.
+    """
+    kept: List[CutEdge] = []
+    for e in edges:
+        length = e.length
+        if length < 1e-6:
+            continue
+        px, py = (xs, ys) if e.at_start else (xs[::-1], ys[::-1])
+        nx, ny = (e.b[1] - e.a[1]) / length, -(e.b[0] - e.a[0]) / length
+        clear = np.nonzero(
+            np.abs((px - e.a[0]) * nx + (py - e.a[1]) * ny) > length / 2
+        )[0]
+        if not len(clear):
+            continue
+        arc = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(px), np.diff(py)))))
+        # Past 3 lengths along the path, the stroke has left its own end;
+        # a pass that comes back reaches about half a line width (the
+        # edge's length) beyond its centerline, into the cut zone of 1.5
+        # lengths around the middle.
+        far = arc > 3 * length
+        mx, my = e.middle
+        if np.any(np.hypot(px[far] - mx, py[far] - my) < 2 * length):
+            continue
+        kept.append(e._replace(inside=(float(px[clear[0]]), float(py[clear[0]]))))
+    return kept
+
+
+def drop_cut_middles(
+    points: List[VectorPoint], edges: List[CutEdge], kept: List[CutEdge]
+) -> List[VectorPoint]:
+    """The path of ``split_cut_ends`` without the middles of the edges
+    ``settle_cut_edges`` dropped: those ends stop at the centerline."""
+    dropped = {e.at_start for e in edges} - {e.at_start for e in kept}
+    lo = 1 if True in dropped else 0
+    hi = len(points) - 1 if False in dropped else len(points)
+    return points[lo:hi]
 
 
 def clip_to_cut_edges(
@@ -2123,25 +2131,29 @@ def clip_to_cut_edges(
     origin: Tuple[int, int],
     ss: int,
     edges: List[CutEdge],
+    offset: Tuple[float, float],
+    anti_alias: bool,
 ) -> None:
     """Cut ``stroke_alpha`` flat along each cut edge, near that edge only.
 
     Pixels within 1.5 edge lengths of the edge's middle and beyond its
-    line fade out over one supersampled pixel; farther parts of the
-    stroke may lie beyond the line and keep their alpha.
+    line are cleared (fading over one supersampled pixel when
+    ``anti_alias``); farther parts of the stroke may lie beyond the line
+    and keep their alpha. ``offset`` is the shift, in canvas pixels, the
+    stamps were placed with.
     """
     h, w = stroke_alpha.shape
     ox, oy = origin
-    for (ax, ay), (bx, by), (kx, ky) in edges:
-        nx, ny = by - ay, -(bx - ax)
-        ln = math.hypot(nx, ny)
-        if ln < 1e-6:
-            continue
-        nx, ny = nx / ln, ny / ln
-        if (kx - ax) * nx + (ky - ay) * ny < 0:
+    for e in edges:
+        length = e.length
+        nx, ny = (e.b[1] - e.a[1]) / length, -(e.b[0] - e.a[0]) / length
+        kx, ky = e.inside
+        if (kx - e.a[0]) * nx + (ky - e.a[1]) * ny < 0:
             nx, ny = -nx, -ny
-        mx, my = (ax + bx) / 2 * ss, (ay + by) / 2 * ss
-        r = 1.5 * ln * ss
+        ax, ay = (e.a[0] + offset[0]) * ss, (e.a[1] + offset[1]) * ss
+        mx = (e.middle[0] + offset[0]) * ss
+        my = (e.middle[1] + offset[1]) * ss
+        r = 1.5 * length * ss
         x0 = max(0, int(math.floor(mx - r)) - ox)
         x1 = min(w, int(math.ceil(mx + r)) + 1 - ox)
         y0 = max(0, int(math.floor(my - r)) - oy)
@@ -2150,9 +2162,10 @@ def clip_to_cut_edges(
             continue
         xs = (np.arange(x0, x1, dtype=np.float32) + ox + 0.5)[None, :]
         ys = (np.arange(y0, y1, dtype=np.float32) + oy + 0.5)[:, None]
-        d = (xs - ax * ss) * nx + (ys - ay * ss) * ny
+        d = (xs - ax) * nx + (ys - ay) * ny
+        keep = np.clip(d + 0.5, 0.0, 1.0) if anti_alias else (d >= 0).astype(np.float32)
         near = (xs - mx) ** 2 + (ys - my) ** 2 < r * r
-        stroke_alpha[y0:y1, x0:x1] *= np.where(near, np.clip(d + 0.5, 0.0, 1.0), 1.0)
+        stroke_alpha[y0:y1, x0:x1] *= np.where(near, keep, 1.0)
 
 
 def render_vector_line_stamp(
@@ -2265,6 +2278,20 @@ def render_vector_line_stamp(
         samples = sample_curve_points(
             st.points, st.vtype, aa_on=(brush.anti_alias != 0)
         )
+        if cut_edges and samples:
+            kept = settle_cut_edges(
+                cut_edges,
+                np.array([s.x for s in samples]),
+                np.array([s.y for s in samples]),
+            )
+            if len(kept) != len(cut_edges):
+                st = dataclasses.replace(
+                    st, points=drop_cut_middles(st.points, cut_edges, kept)
+                )
+                samples = sample_curve_points(
+                    st.points, st.vtype, aa_on=(brush.anti_alias != 0)
+                )
+            cut_edges = kept
         if not samples:
             continue
 
@@ -2819,7 +2846,21 @@ def render_vector_line_stamp(
         # buffer in one pass. Only the stroke's bbox slice of ``buf``
         # participates — stroke_alpha is sized to that bbox.
         sx0, sy0 = stroke_alpha_origin
-        clip_to_cut_edges(stroke_alpha, stroke_alpha_origin, ss, cut_edges)
+        if cut_edges:
+            dx, dy = (
+                CLIP_SUBPIXEL_OFFSET_AA_ON
+                if brush.anti_alias != 0
+                else CLIP_SUBPIXEL_OFFSET_AA_OFF
+            )
+            shift = 0.0 if use_analytic_disc else PATTERN_STAMP_OFFSET_PX
+            clip_to_cut_edges(
+                stroke_alpha,
+                stroke_alpha_origin,
+                ss,
+                cut_edges,
+                (dx + shift, dy + shift),
+                brush.anti_alias != 0,
+            )
         sh, sw = stroke_alpha.shape
         # Apply the brush's paper-grain texture per-pixel to the
         # stroke alpha plane before compositing.

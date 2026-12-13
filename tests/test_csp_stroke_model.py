@@ -802,6 +802,11 @@ def cut_end_points(xs, *, edge_x, half_width=5.0, y=30.0):
     return pts
 
 
+def drawn_path(points):
+    samples = R.sample_curve_points(points, VectorType.STANDARD)
+    return np.array([s.x for s in samples]), np.array([s.y for s in samples])
+
+
 def ink_columns(a):
     return (a / a.max()).sum(axis=0)
 
@@ -844,11 +849,10 @@ def test_two_halves_of_a_cut_line_meet_without_a_blob(monkeypatch):
 
 def test_stroke_passing_its_own_cut_end_is_not_cut(monkeypatch):
     """A stroke that turns back over its cut end keeps that other pass;
-    the end is left round instead of cut along a line the pass crosses."""
+    the end is drawn round instead of cut along a line the pass crosses."""
     pts = cut_end_points([10, 160, 120, 103], edge_x=106.0)
     points, edges = R.split_cut_ends(pts)
-    assert edges == []
-    assert len(points) == len(pts) - 1
+    assert R.settle_cut_edges(edges, *drawn_path(points)) == []
     a = render(
         monkeypatch,
         accumulating_hard(),
@@ -857,6 +861,23 @@ def test_stroke_passing_its_own_cut_end_is_not_cut(monkeypatch):
     )
     cols = ink_columns(a)
     assert np.all(cols[20:150] > 0.9 * cols[50])
+
+
+@pytest.mark.parametrize("gap", [16.0, 19.0])
+def test_nearby_pass_keeps_its_ink(monkeypatch, gap):
+    """A pass whose centerline clears the cut zone still reaches into it
+    with half its width; its ink is not notched."""
+    pts = points_at([150, 10], y=30.0 + gap) + cut_end_points(
+        [10, 60, 97], edge_x=100.0
+    )
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(pts, op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    lower = ink_columns(a[int(30 + gap) - 8 : int(30 + gap) + 9])
+    assert np.all(lower[95:115] > 0.97 * lower[50])
 
 
 def test_stroke_without_cut_ends_is_left_alone():
@@ -872,9 +893,25 @@ def test_cut_start_is_replaced_by_the_middle_of_its_edge():
         for p in reversed(end)
     ]
     points, edges = R.split_cut_ends(flipped)
-    assert len(edges) == 1
+    assert [e.at_start for e in edges] == [True]
     assert (points[0].x, points[0].y) == pytest.approx((100.0, 30.0))
-    assert edges[0].inside[0] > 100.0
+    (kept,) = R.settle_cut_edges(edges, *drawn_path(points))
+    assert kept.inside[0] > 100.0
+
+
+def test_cut_end_of_a_curve_stroke_ends_straight():
+    """The middle of the edge must not inherit the handle of the segment
+    the corner ended: the last segment would loop back behind it."""
+    pts = cut_end_points([10, 60, 97], edge_x=100.0)
+    pts = [
+        dataclasses.replace(p, curve=((q.x + p.x) / 2, 30.0)) if q else p
+        for q, p in zip([None] + pts[:-1], pts)
+    ]
+    points, _ = R.split_cut_ends(pts)
+    samples = R.sample_curve_points(points, VectorType.CURVE)
+    last = [s.x for s in samples if s.segment == len(points) - 2]
+    assert min(last) > 96.9
+    assert np.all(np.diff(last) >= 0)
 
 
 def test_only_the_cut_end_itself_is_cut(monkeypatch):
@@ -890,3 +927,23 @@ def test_only_the_cut_end_itself_is_cut(monkeypatch):
     lower = ink_columns(a[45:75])
     assert np.all(lower[105:145] > 0.9 * lower[50])
     assert ink_columns(a[15:45])[101:].sum() < 0.5
+
+
+def cut_alpha(anti_alias, offset=(0.0, 0.0)):
+    """A 20x20 px block of ink cut by a vertical edge at x = 10.25."""
+    edge = R.CutEdge((10.25, 5.0), (10.25, 15.0), False, inside=(0.0, 10.0))
+    a = np.ones((20, 20), np.float32)
+    R.clip_to_cut_edges(a, (0, 0), 1, [edge], offset, anti_alias)
+    return a[10]
+
+
+def test_cut_edge_fades_over_one_pixel_only_when_anti_aliased():
+    assert cut_alpha(False).tolist() == [1.0] * 10 + [0.0] * 10
+    soft = cut_alpha(True)
+    assert soft[9] == 1.0 and soft[10] == pytest.approx(0.25) and soft[11] == 0.0
+
+
+def test_cut_edge_moves_with_the_stamp_offset():
+    """Stamps placed with an offset (aliased or shaped brushes) are cut
+    where they landed, not at the stored edge."""
+    assert cut_alpha(True, (1.0, 0.0))[11] == pytest.approx(0.25)
