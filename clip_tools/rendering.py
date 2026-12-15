@@ -75,7 +75,8 @@ def _rasterize_one(args):
     multiply_cascade_depths = _WORKER_CTX.get("multiply_cascade_depths", {})
     depth = multiply_cascade_depths.get(key, 0)
 
-    strokes = parse_layer_strokes(value, _WORKER_CTX.get("layer_offsets", {}).get(key))
+    offset = _WORKER_CTX.get("layer_offsets", {}).get(key)
+    strokes = parse_layer_strokes(value, offset)
     rendered, skipped = render_vector_line_stamp(
         strokes,
         canvas_shape,
@@ -83,6 +84,7 @@ def _rasterize_one(args):
         pattern_images,
         dfs,
         multiply_cascade_depth=depth,
+        layer_offset=offset,
     )
     if skipped:
         poly = rasterize_polylines(skipped, canvas_shape, brush_styles)
@@ -452,6 +454,49 @@ def _compute_stamp_alpha(
     return per_stamp_alpha * flow_mult * stroke_op
 
 
+# Rows per pass of the rotated grain lookup: bounds its float64 / int64
+# temporaries on a canvas-sized supersampled bbox.
+_GRAIN_ROTATE_ROWS = 256
+
+
+def _paper_grain_texels(
+    tile: np.ndarray,
+    bbox_h: int,
+    bbox_w: int,
+    bbox_x0_ss: int,
+    bbox_y0_ss: int,
+    scale: float,
+    ss: int,
+    origin: Tuple[int, int] = (0, 0),
+    rotate_deg: float = 0.0,
+) -> np.ndarray:
+    """The ``tile`` texels under a ``(bbox_h, bbox_w)`` box of ss pixels.
+
+    The tile repeats from ``origin`` (canvas pixels) at ``scale`` canvas
+    pixels per texel, turned by ``rotate_deg`` about ``origin``; see
+    ``_sample_paper_grain_patch``. Unrotated tiles keep the separable
+    lookup.
+    """
+    th, tw = tile.shape
+    ox, oy = origin
+    ys = np.arange(bbox_y0_ss, bbox_y0_ss + bbox_h) / ss - oy
+    xs = np.arange(bbox_x0_ss, bbox_x0_ss + bbox_w) / ss - ox
+    if rotate_deg % 360.0 == 0.0:
+        v_idx = np.floor(ys / scale).astype(np.int64) % th
+        u_idx = np.floor(xs / scale).astype(np.int64) % tw
+        return tile[v_idx[:, None], u_idx[None, :]]
+    theta = np.deg2rad(rotate_deg)
+    c, s = np.cos(theta), np.sin(theta)
+    out = np.empty((bbox_h, bbox_w), dtype=tile.dtype)
+    x = xs[None, :]
+    for r0 in range(0, bbox_h, _GRAIN_ROTATE_ROWS):
+        y = ys[r0 : r0 + _GRAIN_ROTATE_ROWS, None]
+        u_idx = np.floor((c * x + s * y) / scale).astype(np.int64) % tw
+        v_idx = np.floor((c * y - s * x) / scale).astype(np.int64) % th
+        out[r0 : r0 + _GRAIN_ROTATE_ROWS] = tile[v_idx, u_idx]
+    return out
+
+
 def _sample_paper_grain_patch(
     texture: np.ndarray,
     bbox_h: int,
@@ -463,14 +508,16 @@ def _sample_paper_grain_patch(
     brightness: float = 0.0,
     contrast: float = 1.0,
     block_average: bool = False,
+    origin: Tuple[int, int] = (0, 0),
+    rotate_deg: float = 0.0,
 ) -> np.ndarray:
     """Sample a paper-grain texture at canvas coordinates for a stroke bbox.
 
     Returns a ``(bbox_h, bbox_w)`` float32 array in ``[0, 1]``: the
     per-pixel multiplier to apply to the stroke's alpha plane before
-    compositing. Mirrors the spray path's grain sampling at ~L1263 but
-    operates on a stroke-local bbox (so vector-heavy files do not pay
-    for the full-canvas grain each stroke).
+    compositing. Reads the same texels as the spray path
+    (``_paper_grain_texels``) but on a stroke-local bbox (so vector-heavy
+    files do not pay for the full-canvas grain each stroke).
 
     The tile is addressed in **absolute canvas ss coords** (not bbox-
     local), so the grain pattern stays aligned across overlapping
@@ -479,9 +526,17 @@ def _sample_paper_grain_patch(
 
     Brightness / contrast are preprocessed as
     ``t' = clip((t - 0.5) * contrast + 0.5 + brightness, 0, 1)``
-    to match the spray path (and the CSP brush authoring UI's
+    as in the spray path (and the CSP brush authoring UI's
     TextureBrightness / TextureContrast sliders). Both default to
     identity when the brush has no explicit values.
+
+    The tile is anchored at ``origin``, the stroke layer's offset in canvas
+    pixels, and turned by ``rotate_deg`` (``TextureRotate``) about it: CSP
+    keeps the grain fixed to a vector layer when the layer is moved, and
+    rotates it with the brush's texture angle. Fitted on CSP renders of
+    moved and unmoved layers whose brushes carry 0.4-39 degrees of
+    TextureRotate (rotating about the canvas origin or centre, or before
+    the shift, matched worse).
     """
     scale = max(0.001, texture_scale)
     tile = texture
@@ -493,12 +548,12 @@ def _sample_paper_grain_patch(
         if th % k == 0 and tw % k == 0:
             tile = texture.reshape(th // k, k, tw // k, k).mean(axis=(1, 3))
             scale = 1.0
-    th, tw = tile.shape
-    ys = np.arange(bbox_y0_ss, bbox_y0_ss + bbox_h)
-    xs = np.arange(bbox_x0_ss, bbox_x0_ss + bbox_w)
-    v_idx = (ys / (ss * scale)).astype(np.int32) % th
-    u_idx = (xs / (ss * scale)).astype(np.int32) % tw
-    grain = tile[v_idx[:, None], u_idx[None, :]].astype(np.float32) / 255.0
+    grain = (
+        _paper_grain_texels(
+            tile, bbox_h, bbox_w, bbox_x0_ss, bbox_y0_ss, scale, ss, origin, rotate_deg
+        ).astype(np.float32)
+        / 255.0
+    )
     if brightness != 0.0 or contrast != 1.0:
         grain = np.clip((grain - 0.5) * contrast + 0.5 + brightness, 0.0, 1.0)
     return grain
@@ -1661,6 +1716,7 @@ def render_spray_stroke(
     dfs: Dict[str, pd.DataFrame],
     pattern_images: Dict[int, np.ndarray],
     effector_curves: Dict[int, List[Tuple[float, float]]],
+    layer_offset: Optional[Tuple[int, int]] = None,
 ) -> None:
     """Spray brush rendering — scattered pattern stamps along the path.
 
@@ -1962,15 +2018,20 @@ def render_spray_stroke(
     # multiplicatively to the stroke alpha plane before compositing. Each
     # buffer pixel `p` is scaled by the wrap-tiled grain at that canvas
     # location: `p = (p * tex_density) >> 15`. `TextureScale` (×ss to map
-    # from canvas-pixel space) controls the tiling rate.
+    # from canvas-pixel space) controls the tiling rate; the tile is anchored
+    # at the layer offset and turned by TextureRotate as on the line path.
     if secondary_tex is not None:
-        th, tw = secondary_tex.shape
-        scale = max(0.001, brush.texture_scale)
-        ys = np.arange(canvas_h_ss)
-        xs = np.arange(canvas_w_ss)
-        v_idx = (ys / (ss * scale)).astype(np.int32) % th
-        u_idx = (xs / (ss * scale)).astype(np.int32) % tw
-        grain = secondary_tex[v_idx[:, None], u_idx[None, :]]
+        grain = _paper_grain_texels(
+            secondary_tex,
+            canvas_h_ss,
+            canvas_w_ss,
+            0,
+            0,
+            max(0.001, brush.texture_scale),
+            ss,
+            layer_offset or (0, 0),
+            brush.texture_rotate,
+        )
         # Brightness/contrast preprocess. Default 0/1 is identity.
         b = brush.texture_brightness if hasattr(brush, "texture_brightness") else 0.0
         c = brush.texture_contrast if hasattr(brush, "texture_contrast") else 1.0
@@ -2225,6 +2286,7 @@ def render_vector_line_stamp(
     pattern_images: Dict[int, np.ndarray],
     dfs: Dict[str, pd.DataFrame],
     multiply_cascade_depth: int = 0,
+    layer_offset: Optional[Tuple[int, int]] = None,
 ) -> Tuple[Optional[np.ndarray], List[VectorStroke]]:
     """Line-stamp renderer: walk each stroke's sampled path, stamp brush texture.
 
@@ -2240,6 +2302,10 @@ def render_vector_line_stamp(
 
     Supersampling factor is chosen from the max ``AntiAlias`` level across
     all strokes so the full-canvas buffer can be reused.
+
+    ``layer_offset`` is the owning layer's offset (see
+    ``vector_layer_offsets``); it anchors the paper grain, while the strokes
+    themselves are expected in canvas space already (``parse_layer_strokes``).
     """
     canvas_h, canvas_w = canvas_shape
 
@@ -2290,7 +2356,15 @@ def render_vector_line_stamp(
         # line-stamp path below (analytic disc + MAX-accumulation).
         if brush.spray_flag != 0:
             render_spray_stroke(
-                st, brush, buf, ss, brushes, dfs, pattern_images, effector_curves
+                st,
+                brush,
+                buf,
+                ss,
+                brushes,
+                dfs,
+                pattern_images,
+                effector_curves,
+                layer_offset,
             )
             continue
 
@@ -2939,6 +3013,8 @@ def render_vector_line_stamp(
                 brightness=bright,
                 contrast=contrast,
                 block_average=brush.texture_composite == 2,
+                origin=layer_offset or (0, 0),
+                rotate_deg=brush.texture_rotate,
             )
             # Mean texture density over the stamps (``TextureDensityEffector``).
             mean_density = (
@@ -3254,7 +3330,8 @@ def rasterize_vectors(
     if not use_parallel:
         for key, value in tasks:
             depth = multiply_cascade_depths.get(key, 0)
-            strokes = parse_layer_strokes(value, layer_offsets.get(key))
+            offset = layer_offsets.get(key)
+            strokes = parse_layer_strokes(value, offset)
             rendered, skipped = render_vector_line_stamp(
                 strokes,
                 canvas_shape,
@@ -3262,6 +3339,7 @@ def rasterize_vectors(
                 pattern_images,
                 dfs,
                 multiply_cascade_depth=depth,
+                layer_offset=offset,
             )
             if skipped:
                 poly = rasterize_polylines(skipped, canvas_shape, brush_styles)

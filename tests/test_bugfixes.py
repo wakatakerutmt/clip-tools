@@ -536,6 +536,41 @@ def test_sample_paper_grain_patch_wraps_with_absolute_canvas_origin():
     assert float(g2[0, 0]) == pytest.approx(50 / 255.0)
 
 
+def test_sample_paper_grain_patch_anchors_the_tile_at_the_layer_origin():
+    # A moved layer keeps its grain: canvas x = origin x reads tile column 0.
+    tex = np.array([[10, 200], [50, 150]], dtype=np.uint8)
+    g = _sample_paper_grain_patch(tex, 1, 1, 1, 0, 1.0, 1, origin=(1, 0))
+    assert float(g[0, 0]) == pytest.approx(10 / 255.0)
+    # Left of the origin the tile wraps (floor, not truncation toward 0):
+    # x = -0.5 texels lands in column -1 = 1.
+    g = _sample_paper_grain_patch(tex, 1, 1, 0, 0, 2.0, 1, origin=(1, 0))
+    assert float(g[0, 0]) == pytest.approx(200 / 255.0)
+
+
+def test_sample_paper_grain_patch_rotates_the_tile_about_the_origin():
+    # TextureRotate 90: canvas (0, 1) reads texel (u, v) = (1, 0) and
+    # canvas (1, 0) reads (0, -1) = (0, 1).
+    tex = np.array([[10, 200], [50, 150]], dtype=np.uint8)
+    g = _sample_paper_grain_patch(tex, 1, 1, 0, 1, 1.0, 1, rotate_deg=90.0)
+    assert float(g[0, 0]) == pytest.approx(200 / 255.0)
+    g = _sample_paper_grain_patch(tex, 1, 1, 1, 0, 1.0, 1, rotate_deg=90.0)
+    assert float(g[0, 0]) == pytest.approx(50 / 255.0)
+    # A full turn is the unrotated tile.
+    full = _sample_paper_grain_patch(tex, 4, 4, 0, 0, 1.0, 1, rotate_deg=360.0)
+    assert np.array_equal(full, _sample_paper_grain_patch(tex, 4, 4, 0, 0, 1.0, 1))
+
+
+def test_rotated_grain_lookup_is_the_same_in_row_chunks(monkeypatch):
+    rng = np.random.default_rng(0)
+    tex = rng.integers(0, 256, (7, 5), dtype=np.uint8)
+    args = (tex, 9, 11, 3, 2, 0.8, 2, (-4, 6), 17.0)
+    from clip_tools import rendering
+
+    whole = rendering._paper_grain_texels(*args)
+    monkeypatch.setattr(rendering, "_GRAIN_ROTATE_ROWS", 2)
+    assert np.array_equal(rendering._paper_grain_texels(*args), whole)
+
+
 def test_sample_paper_grain_patch_scales_tile_by_texture_scale_and_ss():
     # texture_scale=0.5 shrinks the 4×4 tile to its 2×2 block means; at
     # ss=2 each shrunk texel spans 2 ss-pixels.
