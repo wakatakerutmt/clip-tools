@@ -103,7 +103,9 @@ def line(
     )
 
 
-def render(monkeypatch, brush, stroke, *, patterns=None, curves=None):
+def render(
+    monkeypatch, brush, stroke, *, patterns=None, curves=None, layer_offset=None
+):
     import struct
 
     import pandas as pd
@@ -126,7 +128,7 @@ def render(monkeypatch, brush, stroke, *, patterns=None, curves=None):
             ]
         )
     rendered, skipped = R.render_vector_line_stamp(
-        [stroke], (60, 170), None, patterns or {}, dfs
+        [stroke], (60, 170), None, patterns or {}, dfs, layer_offset=layer_offset
     )
     assert not skipped
     return rendered[..., 3].astype(np.float64) / 255.0
@@ -190,6 +192,48 @@ def test_texture_density_scales_the_grain_on_the_ceiling(
     )
     a = render(monkeypatch, b, line(op=1 / 3), patterns={5: grain})
     assert a.max() == pytest.approx(expected, abs=3 / 255)
+
+
+STRIPES = np.tile(np.repeat(np.array([255, 0], dtype=np.uint8), 4), (8, 2))  # 8x16
+
+
+def test_paper_grain_moves_with_the_layer(monkeypatch):
+    """CSP keeps a vector layer's paper grain fixed to the layer when the
+    layer is moved: a layer offset of ``dx`` renders as the unmoved layer
+    with its grain shifted by ``dx``. The grain used to stay at the canvas
+    origin, which put it out of phase on every moved layer."""
+    b = brush(flow_effector=IMPLICIT_FLOW, texture_pattern=5, texture_density_base=1.0)
+    st = line(op=0.6, bsize=12.0)
+    moved = render(monkeypatch, b, st, patterns={5: STRIPES}, layer_offset=(3, 0))
+    shifted = render(monkeypatch, b, st, patterns={5: np.roll(STRIPES, 3, axis=1)})
+    still = render(monkeypatch, b, st, patterns={5: STRIPES})
+    assert np.abs(moved - still).max() > 0.1
+    assert np.array_equal(moved, shifted)
+
+
+def test_spray_paper_grain_moves_with_the_layer():
+    """The spray path reads the same layer-anchored grain as the line path."""
+    b = brush(
+        spray_flag=1,
+        spray_size_base=20.0,
+        spray_density_base=4.0,
+        texture_pattern=5,
+        texture_density_base=1.0,
+    )
+    st = line(op=0.6, bsize=12.0)
+
+    def spray(grain, layer_offset=None):
+        buf = np.zeros((60, 170, 4), dtype=np.float32)
+        R.render_spray_stroke(
+            st, b, buf, 1, {}, {}, {5: grain}, {}, layer_offset=layer_offset
+        )
+        return buf[..., 3]
+
+    moved = spray(STRIPES, layer_offset=(3, 0))
+    still = spray(STRIPES)
+    assert still.max() > 0.1
+    assert np.abs(moved - still).max() > 0.1
+    assert np.array_equal(moved, spray(np.roll(STRIPES, 3, axis=1)))
 
 
 def textured(flow, density=0.26, **kw):
