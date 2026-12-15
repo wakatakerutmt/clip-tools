@@ -1710,6 +1710,102 @@ def test_clipping_group_group_base_falls_back_to_drop():
     assert alpha[5, 5, 0] == 0.0, f"outside group: transparent; got {alpha[5, 5, 0]}"
 
 
+def semi_transparent_line_with_recoloured_copy(clipped_alpha):
+    canvas = (20, 20)
+    base = _mk_leaf_shim(
+        image=_mk_rect(canvas, 5, 5, 15, 15, (0, 0, 0, 153)),
+        bbox_xy=(0, 0),
+        canvas_hw=canvas,
+        layer_id=1,
+    )
+    clipped = _mk_leaf_shim(
+        image=_mk_rect(canvas, 5, 5, 15, 15, (255, 0, 0, clipped_alpha)),
+        bbox_xy=(0, 0),
+        canvas_hw=canvas,
+        layer_id=2,
+        layer_clip=1,
+    )
+    return _mk_group_shim(children=[base, clipped], canvas_hw=canvas, layer_id=10)
+
+
+def test_clipping_recolours_a_semi_transparent_line_without_the_base_showing():
+    """CSP composites a clipped layer onto its base with source-atop: the
+    clipped colour covers the base by the clipped alpha, and the result keeps
+    the base's alpha. A 60% black line under an opaque red clipped layer comes
+    out pure red at 60% (CSP ground truth), not red mixed with black at 84%
+    (the old over-blend of the clipped layer at clipped alpha x base alpha)."""
+    from clip_tools.composite.compositor import composite
+
+    color, _shape, alpha = composite(semi_transparent_line_with_recoloured_copy(255))
+    assert alpha[10, 10, 0] == pytest.approx(153 / 255, abs=1e-6)
+    assert color[10, 10, 0] == pytest.approx(1.0, abs=1e-6)
+    assert color[10, 10, 1] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_clipping_covers_the_base_by_the_clipped_alpha():
+    """Source-atop, not "replace wherever the clipped layer has alpha": a
+    clipped layer at alpha 0.2 mixes 20% of its colour into the base."""
+    from clip_tools.composite.compositor import composite
+
+    color, _shape, alpha = composite(semi_transparent_line_with_recoloured_copy(51))
+    assert alpha[10, 10, 0] == pytest.approx(153 / 255, abs=1e-6)
+    assert color[10, 10, 0] == pytest.approx(51 / 255, abs=1e-6)
+
+
+def test_clipping_covers_the_base_by_the_clipped_layer_opacity_too():
+    """The clipped layer's opacity scales its alpha before it covers the base."""
+    from clip_tools.composite.compositor import composite
+
+    group = semi_transparent_line_with_recoloured_copy(255)
+    group._children[1].metadata.layer_opacity = 51
+    color, _shape, alpha = composite(group)
+    assert alpha[10, 10, 0] == pytest.approx(153 / 255, abs=1e-6)
+    assert color[10, 10, 0] == pytest.approx(51 / 255, abs=1e-6)
+
+
+def test_clipping_chain_takes_only_the_form_checked_against_csp():
+    """Source-atop applies only to a NORMAL opaque leaf base with shown NORMAL
+    leaves clipped on it; anything else keeps the masked over-blend."""
+    from clip_tools.composite.compositor import Compositor
+
+    def chain_taken(edit):
+        group = semi_transparent_line_with_recoloured_copy(255)
+        base, clipped = group._children
+        edit(base, clipped)
+        compositor = Compositor(
+            viewport=(0, 0, 20, 20), color=None, alpha=None, isolated=True
+        )
+        return compositor.apply_clipping_chain(base, [clipped])
+
+    assert chain_taken(lambda b, c: None)
+    assert not chain_taken(lambda b, c: setattr(c.metadata, "layer_composite", 2))
+    assert not chain_taken(lambda b, c: setattr(b.metadata, "layer_composite", 2))
+    assert not chain_taken(lambda b, c: setattr(b.metadata, "layer_opacity", 128))
+    assert not chain_taken(lambda b, c: setattr(b, "visible", False))
+    assert not chain_taken(lambda b, c: setattr(c, "visible", False))
+
+
+def test_a_hidden_clipped_layer_does_not_change_how_the_others_draw():
+    """A hidden MULTIPLY layer in the chain is skipped, not a reason to fall
+    back: the shown red still recolours the line source-atop."""
+    from clip_tools.composite.compositor import composite
+
+    group = semi_transparent_line_with_recoloured_copy(255)
+    hidden = _mk_leaf_shim(
+        image=_mk_rect((20, 20), 0, 0, 20, 20, (0, 255, 0, 255)),
+        bbox_xy=(0, 0),
+        canvas_hw=(20, 20),
+        layer_id=3,
+        visible=False,
+        layer_clip=1,
+    )
+    hidden.metadata.layer_composite = 2
+    group._children.append(hidden)
+    color, _shape, alpha = composite(group)
+    assert alpha[10, 10, 0] == pytest.approx(153 / 255, abs=1e-6)
+    assert color[10, 10, 0] == pytest.approx(1.0, abs=1e-6)
+
+
 # ---------------------------------------------------------------------------
 # _soft_pen_multiply_or_fallback — Issue #44 Phase B
 #

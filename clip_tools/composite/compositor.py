@@ -93,15 +93,29 @@ def composite(
         force=force,
     )
     target = group._children if (_is_group(group) and not as_layer) else [group]
-    # CSP clipping-group (「下のレイヤーでクリッピング」, layer_clip=1): each
-    # clipped sibling is masked by the alpha of the most recent non-clipped
-    # leaf sibling in the same group. Without a leaf chain base — clipped at
-    # the top of a group, or after a group sibling — drop the clipped layer
-    # rather than paint it unmasked (which leaks its full source across the
-    # canvas; see Issue #54 and the mon_01_252 A9/A10 regression).
+    # CSP clipping-group (「下のレイヤーでクリッピング」, layer_clip=1): a
+    # clipped sibling draws only where the most recent non-clipped leaf
+    # sibling (the chain base) has alpha. A NORMAL, fully opaque leaf base
+    # whose shown clipped layers are all NORMAL leaves is composited as CSP
+    # does (``apply_clipping_chain``).
+    # Otherwise each clipped layer is masked by the base's alpha and blended
+    # over what is below. Without a leaf chain base — clipped at the top of a
+    # group, or after a group sibling — drop the clipped layer rather than
+    # paint it unmasked (which leaks its full source across the canvas; see
+    # Issue #54 and the mon_01_252 A9/A10 regression).
     clip_mask_source: Optional[np.ndarray] = None
-    for layer in target:
+    i = 0
+    while i < len(target):
+        layer = target[i]
         is_clipped = _layer_clip_flag(layer) != 0
+        if not is_clipped:
+            end = i + 1
+            while end < len(target) and _layer_clip_flag(target[end]) != 0:
+                end += 1
+            if compositor.apply_clipping_chain(layer, target[i + 1 : end]):
+                i = end
+                continue
+        i += 1
         if is_clipped and clip_mask_source is None:
             continue
         compositor.apply(
@@ -189,9 +203,7 @@ class Compositor:
 
     # ---- Public: apply one child ---------------------------------------
     def apply(self, layer, extra_shape_mask: Optional[np.ndarray] = None) -> None:
-        if self._layer_filter is not None and not self._layer_filter(layer):
-            return
-        if not getattr(layer, "visible", True) and not self._force:
+        if not self.is_shown(layer):
             return
 
         knockout = False  # clip-tools has no knockout tag yet; always False.
@@ -219,6 +231,50 @@ class Compositor:
             _blend_mode(layer),
             knockout,
         )
+
+    def apply_clipping_chain(self, base, clipped) -> bool:
+        """Composite a leaf ``base`` with the leaves ``clipped`` onto it.
+
+        CSP draws a clipping chain source-atop: each clipped layer covers the
+        base's colour by its own alpha, and the chain keeps the base's alpha.
+        A semi-transparent black line under an opaque red clipped layer is
+        pure red at the line's alpha in CSP's export; the masked over-blend
+        mixed in the black and raised the alpha (0.6 -> 0.84), so recoloured
+        lines came out darker.
+
+        Only what has been checked against CSP's export takes this path: a
+        shown NORMAL leaf base at full opacity, and shown clipped layers that
+        are all NORMAL leaves. Otherwise (including a chain mixing NORMAL and
+        other blend modes) it returns False and draws nothing, and the caller
+        uses the masked over-blend.
+        """
+        shown = [c for c in clipped if self.is_shown(c)]
+        if (
+            not shown
+            or _is_group(base)
+            or not self.is_shown(base)
+            or _blend_mode(base) != LayerComposite.NORMAL
+            or self._get_const(base)[1] < 1.0
+            or any(
+                _is_group(c) or _blend_mode(c) != LayerComposite.NORMAL for c in shown
+            )
+        ):
+            return False
+        color, shape, alpha = self._get_object(base)
+        if color is None:
+            return False
+        for layer in shown:
+            c, _, a = self._get_object(layer)
+            if c is not None:
+                a = a * self._get_const(layer)[1]
+                color = color * (1.0 - a) + c * a
+        self._apply_source(color, shape, alpha, LayerComposite.NORMAL, False)
+        return True
+
+    def is_shown(self, layer) -> bool:
+        if self._layer_filter is not None and not self._layer_filter(layer):
+            return False
+        return bool(getattr(layer, "visible", True) or self._force)
 
     # ---- Source extraction --------------------------------------------
     def _get_object(
