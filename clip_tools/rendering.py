@@ -19,9 +19,11 @@ import math
 import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
 
 import numpy as np
+import psutil
 import pandas as pd
 
 from clip_tools._extensions import missing_extension_message
@@ -46,6 +48,44 @@ logger = logging.getLogger(__name__)
 # ``brush_styles`` / ``pattern_images`` / ``dfs`` in globals avoids pickling
 # them with every task (DataFrame pickling is the dominant per-task cost).
 _WORKER_CTX: Dict[str, Any] = {}
+
+
+GIB = 1024**3
+# Besides the supersampled RGBA buffer, rendering one vector layer holds
+# per-stroke alpha planes, the reduced uint8 result and the parsed strokes.
+# Measured on two large pages (traced peak / buffer, per layer): median
+# 1.3-1.5, max 2.5-2.8. Sized for the max.
+_VECTOR_PEAK_OVER_BUFFER = 3.0
+# Share of the free memory the workers may take; the main process keeps
+# the composite and the other layers.
+_WORKER_MEMORY_SHARE = 0.8
+
+
+def vector_layer_peak_bytes(
+    canvas_shape: Tuple[int, int], brush_styles: Optional[pd.DataFrame]
+) -> int:
+    """Estimated peak memory to render one vector layer.
+
+    ``render_vector_line_stamp`` draws into a ``canvas * ss`` float32 RGBA
+    buffer, ``ss`` being the largest supersampling among the layer's
+    brushes. Every brush in the file is counted, so this errs on the safe
+    side.
+    """
+    ss = 2
+    if brush_styles is not None and "AntiAlias" in brush_styles:
+        levels = brush_styles["AntiAlias"].dropna().astype(int)
+        ss = max((ANTI_ALIAS_TO_SS.get(level, 2) for level in levels), default=2)
+    h, w = canvas_shape
+    return int(h * ss * w * ss * 4 * 4 * _VECTOR_PEAK_OVER_BUFFER)
+
+
+def vector_worker_count(
+    n_tasks: int, per_layer_bytes: int, available_bytes: int, cpus: int
+) -> int:
+    """Worker processes for ``n_tasks`` vector layers: no more than the CPUs,
+    and no more than fit in ``_WORKER_MEMORY_SHARE`` of the free memory."""
+    by_memory = int(available_bytes * _WORKER_MEMORY_SHARE // max(per_layer_bytes, 1))
+    return max(1, min(n_tasks, cpus, by_memory))
 
 
 def _rasterize_vectors_worker_init(
@@ -3323,60 +3363,66 @@ def rasterize_vectors(
         and len(tasks) >= 4
         and os.environ.get("CLIP_TOOLS_NO_PARALLEL_VECTORS") != "1"
     )
+    ctx_args = (
+        canvas_shape,
+        brush_styles,
+        pattern_images,
+        dfs,
+        multiply_cascade_depths,
+        layer_offsets,
+    )
 
-    if not use_parallel:
-        for key, value in tasks:
-            depth = multiply_cascade_depths.get(key, 0)
-            offset = layer_offsets.get(key)
-            strokes = parse_layer_strokes(value, offset)
-            rendered, skipped = render_vector_line_stamp(
-                strokes,
-                canvas_shape,
-                brush_styles,
-                pattern_images,
-                dfs,
-                multiply_cascade_depth=depth,
-                layer_offset=offset,
-            )
-            if skipped:
-                poly = rasterize_polylines(skipped, canvas_shape, brush_styles)
-                if rendered is None:
-                    rendered = poly
-                else:
-                    src = poly.astype(np.float32) / 255.0
-                    dst = rendered.astype(np.float32) / 255.0
-                    src_a = src[..., 3:4]
-                    out_a = src_a + dst[..., 3:4] * (1.0 - src_a)
-                    safe = np.where(out_a > 1e-6, out_a, 1.0)
-                    out_rgb = (
-                        src[..., :3] * src_a
-                        + dst[..., :3] * dst[..., 3:4] * (1.0 - src_a)
-                    ) / safe
-                    rendered = (
-                        np.concatenate([out_rgb, out_a], axis=-1) * 255.0
-                    ).astype(np.uint8)
-            if rendered is None:
-                rendered = np.zeros(
-                    (canvas_shape[0], canvas_shape[1], 4), dtype=np.uint8
+    if use_parallel:
+        # Each worker holds a full-canvas supersampled float32 buffer per
+        # layer (about 1 GiB for a large page), so the pool is sized by
+        # free memory as well as by CPUs.
+        per_layer = vector_layer_peak_bytes(canvas_shape, brush_styles)
+        available = psutil.virtual_memory().available
+        cpus = os.cpu_count() or 1
+        workers = vector_worker_count(len(tasks), per_layer, available, cpus)
+        logger.info(
+            "vector layers: %d, workers: %d (cpus %d, available %.1f GiB, "
+            "about %.2f GiB per layer)",
+            len(tasks),
+            workers,
+            cpus,
+            available / GIB,
+            per_layer / GIB,
+        )
+        if workers > 1:
+            try:
+                # Workers share ``brush_styles`` / ``pattern_images`` / ``dfs``
+                # via the initializer so each task payload is just the
+                # per-vector bytes blob (cheap to pickle).
+                with ProcessPoolExecutor(
+                    max_workers=workers,
+                    initializer=_rasterize_vectors_worker_init,
+                    initargs=ctx_args,
+                ) as pool:
+                    try:
+                        for key, rendered in pool.map(_rasterize_one, tasks):
+                            clip_data[key] = rendered
+                    except BaseException:
+                        # Leaving the ``with`` would otherwise wait for every
+                        # queued layer, still short of memory.
+                        pool.shutdown(cancel_futures=True)
+                        raise
+                return
+            except (MemoryError, BrokenProcessPool) as e:
+                tasks = [(k, v) for k, v in tasks if isinstance(clip_data[k], bytes)]
+                logger.warning(
+                    "parallel vector rendering failed (%s: %s); rendering the "
+                    "remaining %d layers in this process",
+                    type(e).__name__,
+                    e,
+                    len(tasks),
                 )
-            clip_data[key] = rendered
-        return
 
-    # Parallel path. Workers share ``brush_styles`` / ``pattern_images``
-    # / ``dfs`` via the initializer so each task payload is just the
-    # per-vector bytes blob (cheap to pickle).
-    workers = min(len(tasks), os.cpu_count() or 1)
-    with ProcessPoolExecutor(
-        max_workers=workers,
-        initializer=_rasterize_vectors_worker_init,
-        initargs=(
-            canvas_shape,
-            brush_styles,
-            pattern_images,
-            dfs,
-            multiply_cascade_depths,
-            layer_offsets,
-        ),
-    ) as pool:
-        for key, rendered in pool.map(_rasterize_one, tasks):
+    # Serial path: the same per-layer function as the workers, run here.
+    _rasterize_vectors_worker_init(*ctx_args)
+    try:
+        for task in tasks:
+            key, rendered = _rasterize_one(task)
             clip_data[key] = rendered
+    finally:
+        _WORKER_CTX.clear()
