@@ -13,23 +13,24 @@ from typing import TYPE_CHECKING, Any, Callable, Optional, Tuple
 import numpy as np
 from PIL import Image
 
+from clip_tools._extensions import missing_extension_message
 from clip_tools.composite import utils as cu
 from clip_tools.composite.blend import BLEND_FUNC, normal
 from clip_tools.constants import LayerComposite, LayerFolderBit
 from clip_tools.structs.blob_parsers import parse_light_table_info
 
+# Required Cython kernels, like ``clip_tools.rendering``'s: a missing or
+# stale build fails here instead of silently using the numpy expressions
+# (which stay for the tests that compare both).
 try:
     from clip_tools.composite._composite_fast import (
         apply_source_normal as _apply_source_normal_fast,
         finalize_color as _finalize_color_fast,
     )
-except ImportError:  # pragma: no cover
-    # The Cython extension is optional at import time — ``_apply_source``
-    # and the ``color`` property fall back to the pure-numpy expressions
-    # when the compiled module is unavailable (fresh checkout without a
-    # build, PyPy, non-x86 arch without wheels, etc.).
-    _apply_source_normal_fast = None
-    _finalize_color_fast = None
+except ImportError as e:
+    raise ImportError(
+        missing_extension_message("clip_tools.composite._composite_fast", e)
+    ) from e
 
 if TYPE_CHECKING:
     from clip_tools.api.clip_layer import ClipLayer
