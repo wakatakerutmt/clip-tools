@@ -5,7 +5,7 @@ import pytest
 
 import clip_tools.rendering as R
 
-fast = pytest.importorskip("clip_tools._rendering_fast")
+import clip_tools._rendering_fast as fast  # noqa: E402  (required, see rendering.py)
 
 
 def random_patterns(rng):

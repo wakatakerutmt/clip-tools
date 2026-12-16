@@ -24,6 +24,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
 
+from clip_tools._extensions import missing_extension_message
 from clip_tools.brush_dynamics import (
     CurvePoint,
     MsvcRandom,
@@ -107,9 +108,11 @@ def _rasterize_one(args):
     return key, rendered
 
 
-# Optional Cython kernels. The compiled module is built by ``setup.py``
-# via ``cythonize``; when it's not present every call falls back to the
-# pure-numpy path so the renderer stays runnable from a plain checkout.
+# Cython kernels, built by ``setup.py`` via ``cythonize``. They are
+# required: a missing or stale build (one that predates a kernel or its
+# signature) fails here instead of silently running the much slower numpy
+# path, which once went unnoticed in a bundled app. The numpy paths stay
+# for the tests that compare both (they set these names to ``None``).
 #
 # * ``_stamp_discs_fast`` batches circular disc stamps (hard + soft).
 # * ``_composite_alpha_onto_fast`` runs the per-stroke Porter-Duff
@@ -128,14 +131,8 @@ try:
         stamp_discs_elliptical as _stamp_ellipses_fast,
         stamp_patterns as _stamp_patterns_fast,
     )
-except ImportError:
-    # Also taken by a stale build that predates ``stamp_patterns`` (and
-    # the matching ``stamp_discs_circular`` signature): numpy throughout.
-    _stamp_discs_fast = None
-    _stamp_ellipses_fast = None
-    _stamp_patterns_fast = None
-    _composite_alpha_onto_fast = None
-    _reduce_and_cast_fast = None
+except ImportError as e:
+    raise ImportError(missing_extension_message("clip_tools._rendering_fast", e)) from e
 
 
 # -----------------------------------------------------------------------------
