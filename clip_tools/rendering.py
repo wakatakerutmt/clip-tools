@@ -978,6 +978,19 @@ def composite_alpha_onto(
     buffer[..., 3] = out_a
 
 
+# CSP's "Erase" brush (CompositeMode 27): destination-out. A stroke
+# lays down no color and takes its alpha out of what the layer's
+# earlier strokes painted (#89).
+ERASE_COMPOSITE_MODE = 27
+
+
+def erase_alpha_onto(buffer: np.ndarray, stroke_alpha: np.ndarray) -> None:
+    """Destination-out: scale the buffer's alpha by ``1 - stroke_alpha``.
+    ``buffer`` holds straight RGB, so the color of a partly erased pixel
+    stays as it was."""
+    buffer[..., 3] *= 1.0 - np.minimum(stroke_alpha, 1.0)
+
+
 SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD = 0.1
 # When a soft-pen MULTIPLY stroke's layer sits under one or more
 # MULTIPLY blend groups, downstream per-layer MULTIPLY composites
@@ -2086,7 +2099,10 @@ def render_spray_stroke(
     # Composite the per-stroke Q15 alpha plane onto the canvas in one
     # alpha-over pass at stroke end (NOT per-stamp blending). This is the
     # key behavioural difference vs the line-stamp path's direct blit.
-    composite_q15_alpha_onto(buf, stroke_alpha_q15, color)
+    if brush.composite_mode == ERASE_COMPOSITE_MODE:
+        erase_alpha_onto(buf, stroke_alpha_q15.astype(np.float32) / 32768.0)
+    else:
+        composite_q15_alpha_onto(buf, stroke_alpha_q15, color)
 
 
 # Point flags of a stroke end that CSP has cut flat (vector eraser, line
@@ -2403,19 +2419,6 @@ def render_vector_line_stamp(
                 effector_curves,
                 layer_offset,
             )
-            continue
-
-        # CompositeMode 27 is CSP's "Erase" brush — it reduces dst alpha
-        # by the stamp's src alpha without laying down any color. Our
-        # renderer has no destination-out path yet; without this guard
-        # the brush falls through to standard OVER and paints its
-        # authoring color (typically a dark gray — brush 10951 in the
-        # Y4 LOSS/A2 nuri layer uses (43, 52, 51) with hardness=0.01)
-        # as a visible mark that CSP's own output never shows. Skipping
-        # matches CSP's behavior on a layer with nothing to erase; on a
-        # layer with paint beneath the stroke, a proper destination-out
-        # implementation still needs to land as a follow-up.
-        if brush.composite_mode == 27:
             continue
 
         stored_points = st.points
@@ -3106,10 +3109,11 @@ def render_vector_line_stamp(
                 stroke_alpha *= grain
         buf_region = buf[sy0 : sy0 + sh, sx0 : sx0 + sw]
         # ``brush.composite_mode`` selects the per-stroke blend
-        # formula. CSP exposes a dozen+ modes; so far only Normal (0)
-        # and Multiply (2) are observed on sen/nuri brushes in the
-        # fixture set, and only Multiply changes behavior from OVER.
-        if brush.composite_mode == 2:
+        # formula. CSP exposes a dozen+ modes; the fixture set uses
+        # Normal (0), Multiply (2) and Erase (27).
+        if brush.composite_mode == ERASE_COMPOSITE_MODE:
+            erase_alpha_onto(buf_region, stroke_alpha)
+        elif brush.composite_mode == 2:
             _soft_pen_multiply_or_fallback(
                 brush,
                 buf_region,
