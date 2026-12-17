@@ -24,6 +24,11 @@ def fix_bbox_coords(bbox: List[int]) -> List[int]:
     return bbox_fixed
 
 
+# Stroke header flag: CSP draws the stroke on from its last point back to
+# its first (a closed path).
+STROKE_CLOSED_FLAG = 0x100
+
+
 def parse_vector_binary(vb: bytes) -> List[VectorStroke]:
     """Parse a vector blob into a list of stroke records.
 
@@ -89,7 +94,9 @@ def parse_vector_binary(vb: bytes) -> List[VectorStroke]:
 
         data, pos = read_binary_spec(vb, uint2_spec, pos)
         num_control_points = data[0]
-        # data[1] is the per-stroke header id (observed values: 8321, 33).
+        # data[1] holds per-stroke flags (observed 0x2081 and 33); 0x100
+        # marks a closed path.
+        closed = bool(data[1] & STROKE_CLOSED_FLAG)
 
         # 4× u32 stroke bbox (left, top, right, bottom) — read but unused
         # for rendering.
@@ -195,6 +202,7 @@ def parse_vector_binary(vb: bytes) -> List[VectorStroke]:
                 brush_id=brush_id,
                 points=points,
                 random_seed=random_seed,
+                closed=closed,
             )
         )
 

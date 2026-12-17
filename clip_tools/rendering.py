@@ -1642,6 +1642,7 @@ def sample_curve_points(
     pts: List[VectorPoint],
     vtype: VectorType,
     aa_on: bool = True,
+    closed: bool = False,
 ) -> List[VectorSample]:
     """Walk a parsed stroke's points and return densely-interpolated samples.
 
@@ -1664,6 +1665,10 @@ def sample_curve_points(
         return out
 
     use_spline = vtype in (VectorType.STANDARD, VectorType.BEZIER)
+    if closed:
+        # One more segment, last point -> first, interpolated like the rest
+        # (a wrap-around spline window matched CSP no better than this).
+        pts = [*pts, pts[0]]
 
     for i in range(len(pts) - 1):
         p0, p1 = pts[i], pts[i + 1]
@@ -1783,7 +1788,9 @@ def render_spray_stroke(
     The ``BrushSprayBias`` 4-branch radius shaping is implemented in
     ``scatter_offset`` below.
     """
-    samples = sample_curve_points(st.points, st.vtype, aa_on=(brush.anti_alias != 0))
+    samples = sample_curve_points(
+        st.points, st.vtype, aa_on=(brush.anti_alias != 0), closed=st.closed
+    )
     if len(samples) < 2:
         return
 
@@ -2441,7 +2448,7 @@ def render_vector_line_stamp(
         use_analytic_disc = tex_mask is None
 
         samples = sample_curve_points(
-            st.points, st.vtype, aa_on=(brush.anti_alias != 0)
+            st.points, st.vtype, aa_on=(brush.anti_alias != 0), closed=st.closed
         )
         # The samples' sub-pixel shift; cut edges are in stored coordinates.
         cut_dx, cut_dy = (
@@ -2462,7 +2469,7 @@ def render_vector_line_stamp(
                     points, kept = stored_points, []
                 st = dataclasses.replace(st, points=points)
                 samples = sample_curve_points(
-                    st.points, st.vtype, aa_on=(brush.anti_alias != 0)
+                    st.points, st.vtype, aa_on=(brush.anti_alias != 0), closed=st.closed
                 )
             cut_edges = kept
         if not samples:

@@ -88,6 +88,9 @@ class VectorStroke:
     # paths feed this to the RNG so re-renders match the saved randomness;
     # size/flow effector chains run with random gating off and ignore it.
     random_seed: int = 0
+    # CSP's closed path: the stroke runs on from its last point back to
+    # its first (header flag ``STROKE_CLOSED_FLAG``).
+    closed: bool = False
 
 
 @dataclass
