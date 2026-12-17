@@ -1118,19 +1118,15 @@ def test_tilt_only_thickness_effector_squashes_the_tip(monkeypatch):
     assert rows_flat <= 0.5 * rows_round
 
 
-def test_erase_brush_composite_mode_27_is_skipped(monkeypatch):
+def test_erase_brush_lays_down_no_color(monkeypatch):
     # Regression (kakidashi-kun #96 Y4 LOSS/A2 nuri 眼下の黒):
     # CSP's CompositeMode 27 is the "Erase" brush — it reduces dst alpha
-    # by the stamp's src alpha without laying down any color. Our
-    # renderer has no destination-out path, so without a guard the brush
-    # falls through to standard OVER and paints its authoring color
-    # (brush 10951 in Y4 LOSS/A2 nuri uses (43, 52, 51) with very low
-    # hardness) as a visible dark mark CSP's own output never shows.
-    #
-    # Fix: skip rendering CompositeMode == 27 strokes entirely. On a
-    # layer with nothing to erase this matches CSP's behavior; a proper
-    # destination-out implementation is a follow-up for the case where
-    # the layer has paint beneath the stroke.
+    # by the stamp's src alpha without laying down any color. Drawn as
+    # standard OVER, it painted its authoring color (brush 10951 in Y4
+    # LOSS/A2 nuri uses (43, 52, 51) with very low hardness) as a visible
+    # dark mark CSP's own output never shows. On an empty layer the
+    # destination-out composite (#89, tests/test_erase_stroke.py) leaves
+    # nothing.
     import clip_tools.rendering as rendering
 
     erase_brush = _mk_shaped_brush(texture_pattern=0)
@@ -1140,9 +1136,8 @@ def test_erase_brush_composite_mode_27_is_skipped(monkeypatch):
     erase_brush.hardness = 0.01
     monkeypatch.setattr(rendering, "default_brush", lambda _bid: erase_brush)
     stroke = _mk_single_stamp_stroke(brush_size=8.0)
-    # The stroke's color is (200, 100, 50) — a very visible warm tone.
-    # Without the mode-27 guard this would paint that color onto the
-    # empty canvas as a dark orange mark.
+    # The stroke's color is (200, 100, 50) — a very visible warm tone
+    # that OVER would paint onto the empty canvas.
     rendered, skipped = rendering.render_vector_line_stamp(
         [stroke], (60, 100), None, {}, {}
     )
