@@ -88,6 +88,9 @@ class VectorStroke:
     # paths feed this to the RNG so re-renders match the saved randomness;
     # size/flow effector chains run with random gating off and ignore it.
     random_seed: int = 0
+    # CSP's closed path: the stroke runs on from its last point back to
+    # its first (header flag ``STROKE_CLOSED_FLAG``).
+    closed: bool = False
 
 
 @dataclass
@@ -105,7 +108,9 @@ class VectorSample:
     flow: float = 1.0
     stroke_opacity: float = 0.0
     flags: int = 0
-    segment: int = 0  # index of the control point the sample's segment starts at
+    # Index of the control point the sample's segment starts at. On a
+    # closed stroke, segment len(points) - 1 runs back to points[0].
+    segment: int = 0
 
     @property
     def lock_size(self) -> bool:

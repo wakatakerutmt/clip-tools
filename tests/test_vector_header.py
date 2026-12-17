@@ -33,10 +33,11 @@ def stroke_blob(
     half_size: float = 3.5,
     seed: int = 77,
     extra_u32: int = 0,
+    flags: int = 33,
 ) -> bytes:
     """Serialize one stroke in the on-disk layout described in vector.py."""
     out = struct.pack(">IIII", header_size, header_size - 16, CTRL_SIZE[vtype], 88)
-    out += struct.pack(">II", len(points), 33)
+    out += struct.pack(">II", len(points), flags)
     out += struct.pack(">iiii", 0, 0, 100, 100)
     out += struct.pack(">III", *color)
     out += struct.pack(">III", 0, 0, 0)
