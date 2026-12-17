@@ -240,6 +240,8 @@ def rasterize_polylines(
             flat.append((p.x, p.y))
             if p.curve is not None:
                 flat.append((p.curve[0], p.curve[1]))
+        if st.closed:
+            flat.append((st.points[0].x, st.points[0].y))
 
         r, g, b = st.color
         alpha = int(stroke_op * 255)

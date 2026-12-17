@@ -108,7 +108,9 @@ class VectorSample:
     flow: float = 1.0
     stroke_opacity: float = 0.0
     flags: int = 0
-    segment: int = 0  # index of the control point the sample's segment starts at
+    # Index of the control point the sample's segment starts at. On a
+    # closed stroke, segment len(points) - 1 runs back to points[0].
+    segment: int = 0
 
     @property
     def lock_size(self) -> bool:

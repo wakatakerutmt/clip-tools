@@ -716,6 +716,7 @@ def phased_stamp_samples(
     samples: List[VectorSample],
     points: List[VectorPoint],
     interval: float = HARD_DISC_STAMP_INTERVAL_PX,
+    closed: bool = False,
 ) -> List[Tuple[VectorSample, float]]:
     """Where CSP lays a hard disc stroke's stamps, with each stamp's tangent.
 
@@ -723,8 +724,9 @@ def phased_stamp_samples(
     of equal steps closest to ``interval`` and lays its first stamp that
     segment's stored phase (``pattern_cache_lo`` of the starting point, a
     fraction of the step) past the start. A phase of 0 reaches the
-    segment's end, which only the last segment keeps (it is the next
-    segment's first stamp otherwise).
+    segment's end, which only the last segment of an open stroke keeps
+    (it is the next segment's first stamp otherwise, and a closed stroke's
+    last segment ends on its first stamp).
 
     Stamping every path sample instead (``int(length)`` samples per
     segment) made the stamp density follow how far apart the control
@@ -736,7 +738,9 @@ def phased_stamp_samples(
     on the first point) seldom does.
     """
     out: List[Tuple[VectorSample, float]] = []
-    last_segment = len(points) - 2
+    # From the samples, not ``points``: a closed stroke has one segment more.
+    last_segment = samples[-1].segment if samples else -1
+    end_segment = -1 if closed else last_segment
     for seg, group in itertools.groupby(samples, key=lambda s: s.segment):
         run = list(group)
         if len(run) < 2:
@@ -760,7 +764,7 @@ def phased_stamp_samples(
         phase = min(max(phase, 0.0), 1.0) % 1.0
         # Stamps m = 0 … count - 1 fall inside the segment; phase 0 on the
         # last segment also reaches its end.
-        n = count + 1 if phase == 0.0 and seg == last_segment else count
+        n = count + 1 if phase == 0.0 and seg == end_segment else count
         pos = (phase + np.arange(n)) * step
         ks = np.clip(np.searchsorted(arc, pos, side="right") - 1, 0, len(run) - 2)
         for p, k in zip(pos.tolist(), ks.tolist()):
@@ -1658,6 +1662,11 @@ def sample_curve_points(
       3-/4-control samples). Until handle parsing is generalized for 5+
       control strokes, fall back to the STANDARD spline so paths still
       come out smooth.
+
+    ``closed`` (a stroke with the header flag ``STROKE_CLOSED_FLAG``) adds
+    one more segment, from the last point back to the first, unless they
+    already coincide. On a CURVE stroke that segment is straight: no
+    fixture has a closed CURVE stroke to show which handle CSP uses.
     """
     dx, dy = CLIP_SUBPIXEL_OFFSET_AA_ON if aa_on else CLIP_SUBPIXEL_OFFSET_AA_OFF
     out: List[VectorSample] = []
@@ -1665,10 +1674,9 @@ def sample_curve_points(
         return out
 
     use_spline = vtype in (VectorType.STANDARD, VectorType.BEZIER)
-    if closed:
-        # One more segment, last point -> first, interpolated like the rest
-        # (a wrap-around spline window matched CSP no better than this).
-        pts = [*pts, pts[0]]
+    if closed and (pts[-1].x, pts[-1].y) != (pts[0].x, pts[0].y):
+        # A wrap-around spline window matched CSP no better than this.
+        pts = [*pts, dataclasses.replace(pts[0], curve=None)]
 
     for i in range(len(pts) - 1):
         p0, p1 = pts[i], pts[i + 1]
@@ -2939,7 +2947,9 @@ def render_vector_line_stamp(
             return size
 
         if phased_hard:
-            for sample, tangent in phased_stamp_samples(samples, st.points):
+            for sample, tangent in phased_stamp_samples(
+                samples, st.points, closed=st.closed
+            ):
                 draw_stamp(sample, tangent)
         else:
             accum = 0.0

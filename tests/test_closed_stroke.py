@@ -73,3 +73,54 @@ def test_closed_stroke_renders_ink_across_the_gap(monkeypatch):
     gap = (slice(0, 25), 50, 3)
     assert render(monkeypatch, [open_])[gap].max() == 0
     assert render(monkeypatch, [closed])[gap].max() > 200
+
+
+def test_closing_segment_is_skipped_when_the_ends_already_meet():
+    pts = parse_vector_binary(stroke_blob(88, points=SQUARE + (SQUARE[0],)))[0].points
+    open_ = sample_curve_points(pts, VectorType.STANDARD, aa_on=False)
+    closed = sample_curve_points(pts, VectorType.STANDARD, aa_on=False, closed=True)
+    assert len(closed) == len(open_)
+
+
+def test_closing_segment_of_a_curve_stroke_is_straight():
+    # The first point's handle sits far off; the closing segment ignores it.
+    pts = parse_vector_binary(stroke_blob(88, VectorType.CURVE, points=SQUARE))[
+        0
+    ].points
+    pts[0] = dataclasses.replace(pts[0], curve=(500.0, 500.0))
+    closed = sample_curve_points(pts, VectorType.CURVE, aa_on=False, closed=True)
+    closing = [s for s in closed if s.segment == len(pts) - 1]
+    assert max(abs(s.x - 10.0) for s in closing) < 1.0
+
+
+def test_phased_stamps_of_a_closed_stroke_do_not_double_up():
+    from test_csp_stroke_model import points_at
+
+    import clip_tools.rendering as R
+
+    # An "L": (10,30) -> (30,30) -> (30,50), closed back to (10,30).
+    pts = points_at([10, 30], phases=[0.0, 0.0]) + [
+        dataclasses.replace(points_at([30], y=50.0)[0])
+    ]
+    samples = sample_curve_points(pts, VectorType.STANDARD, closed=True)
+    xy = [
+        (round(s.x, 6), round(s.y, 6))
+        for s, _ in R.phased_stamp_samples(samples, pts, closed=True)
+    ]
+    assert len(xy) == len(set(xy))
+
+
+def test_fallback_rasterizer_closes_the_stroke():
+    from clip_tools.structs.vector import rasterize_polylines
+    from test_erase_stroke import PEN, make_stroke
+
+    u = ((20.0, 10.0), (20.0, 50.0), (80.0, 50.0), (80.0, 10.0))
+    st = dataclasses.replace(make_stroke(PEN, u, 4.0), closed=True)
+    out = rasterize_polylines([st], (60, 100), None)
+    assert out[10, 50, 3] > 0
+    assert (
+        rasterize_polylines([dataclasses.replace(st, closed=False)], (60, 100), None)[
+            10, 50, 3
+        ]
+        == 0
+    )
