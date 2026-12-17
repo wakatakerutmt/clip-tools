@@ -942,6 +942,18 @@ def hard_disc_render_diameter(
     return float(np.interp(diameter_px, HARD_DISC_DIAMETERS, rendered))
 
 
+def sample_flow_factor(sample: VectorSample) -> float:
+    """The per-sample flow factor multiplied into the stamp's flow on top
+    of the flow-effector output, as ``sample_size_factor`` is for size.
+
+    CSP interpolates the per-control flow along each segment and scales
+    the ink by it: a 0.4 control fades the line toward it. Locked
+    (bit 13) controls already hold the evaluated flow, which replaces the
+    effector output instead.
+    """
+    return 1.0 if sample.lock_flow else sample.flow
+
+
 def sample_size_factor(sample: VectorSample) -> float:
     """The per-sample size factor multiplied into the stamp size *on top
     of* the size-effector output.
@@ -2152,6 +2164,32 @@ class CutEdge(NamedTuple):
         return (self.a[0] + self.b[0]) / 2, (self.a[1] + self.b[1]) / 2
 
 
+def is_cut_outline_point(c: VectorPoint) -> bool:
+    """Whether ``c``, the point next to a cut end, records the cut's
+    outline (see ``split_cut_ends``)."""
+    return bool(c.flags & CUT_OUTLINE_FLAG and c.stroke_opacity > 0)
+
+
+def fade_square_cut_ends(points: List[VectorPoint]) -> List[VectorPoint]:
+    """``points`` with flow 0 at each cut end that has no outline point.
+
+    CSP draws such a square cut end with no ink: the ink fades out over
+    the segment that reaches it, as if the end point stored flow 0. A
+    two-point piece cut square at both ends draws nothing, and a longer
+    piece between two such cuts stays faint (measured on synthetic
+    strokes exported by CSP).
+    """
+    if len(points) < 2:
+        return points
+    pts = points
+    for i, j, flag in ((0, 1, CUT_START_FLAG), (-1, -2, CUT_END_FLAG)):
+        if points[i].flags & flag and not is_cut_outline_point(points[j]):
+            if pts is points:
+                pts = list(points)
+            pts[i] = dataclasses.replace(points[i], flow=0.0)
+    return pts
+
+
 def split_cut_ends(
     points: List[VectorPoint], width: float
 ) -> Tuple[List[VectorPoint], List[CutEdge]]:
@@ -2171,7 +2209,8 @@ def split_cut_ends(
       offset corner. Each end point is the other corner of its cut, and
       the sliver keeps the side of its middle point.
     - No outline point: the end point lies on the centerline, and the
-      cut runs square across the drawn path there, ``width`` long.
+      cut runs square across the drawn path there, ``width`` long. Its
+      ink also fades out (``fade_square_cut_ends``).
 
     ``points`` itself is returned when the stroke has no cut end.
     """
@@ -2182,9 +2221,6 @@ def split_cut_ends(
     end = bool(points[-1].flags & CUT_END_FLAG)
     if not (start or end):
         return points, []
-
-    def outlined(c: VectorPoint) -> bool:
-        return bool(c.flags & CUT_OUTLINE_FLAG and c.stroke_opacity > 0)
 
     def offset_corner(c: VectorPoint) -> Tuple[float, float]:
         return (
@@ -2200,7 +2236,7 @@ def split_cut_ends(
     # Assumed: a 3-point stroke cut at both ends with an outlined middle is
     # always a sliver, as every one looked at in the fixtures was; one
     # outlined cut and one square cut on 3 points has not been seen.
-    if n == 3 and start and end and outlined(points[1]):
+    if n == 3 and start and end and is_cut_outline_point(points[1]):
         c = points[1]
         a = offset_corner(c)
         inside = (c.x, c.y)
@@ -2216,10 +2252,12 @@ def split_cut_ends(
             continue
         i, j = (0, 1) if at_start else (-1, -2)
         corner, c = points[i], points[j]
-        if outlined(c):
+        if is_cut_outline_point(c):
             e = CutEdge(offset_corner(c), (corner.x, corner.y), at_start)
             edges.append(e)
-            pts[i] = middle_point(c, e)
+            # The middle takes the corner's place, and its flow: ``c`` is
+            # the other end of a two-point stroke, faded if cut square.
+            pts[i] = dataclasses.replace(middle_point(c, e), flow=corner.flow)
             if at_start:
                 pts[j] = dataclasses.replace(c, curve=None)
             continue
@@ -2436,9 +2474,11 @@ def render_vector_line_stamp(
             )
             continue
 
-        stored_points = st.points
+        # The fade is set first so it survives ``drop_cut_middles`` and the
+        # fallback to the stored points below.
+        stored_points = fade_square_cut_ends(st.points)
         cut_points, cut_edges = split_cut_ends(stored_points, brush_size)
-        if cut_points is not stored_points:
+        if cut_points is not st.points:
             st = dataclasses.replace(st, points=cut_points)
 
         tex_masks: List[np.ndarray] = []
@@ -2736,6 +2776,7 @@ def render_vector_line_stamp(
                 size_mult = s.size
             if s.lock_flow:
                 flow_mult = s.flow
+            flow_mult *= sample_flow_factor(s)
             size = _compute_stamp_size(
                 brush, effective_size, size_mult, sample_size_factor(s), shaped_scale
             )
@@ -2762,7 +2803,11 @@ def render_vector_line_stamp(
                 # pressure does not scale the flow here: CSP renders the
                 # same peak at pressure 0.3 and 1.0 for these brushes.
                 alpha = _compute_stamp_alpha(per_stamp_alpha, flow_mult, 1.0)
+                # The per-sample flow lowers the ceiling as well as the
+                # rate: CSP's fade toward a low-flow point (a square cut
+                # end) measured closer to this than to either alone.
                 cap = stroke_opacity_ceiling(brush, stroke_op, cp, effector_curves)
+                cap *= sample_flow_factor(s)
                 if not grain_on_ceiling:
                     cap = min(1.0, cap)
                 stroke_stats["cap"] = max(stroke_stats["cap"], cap)

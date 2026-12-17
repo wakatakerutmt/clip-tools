@@ -17,7 +17,7 @@ import clip_tools.rendering as R
 from clip_tools.brush_dynamics import eval_curve_graph
 from clip_tools.constants import VectorType
 from clip_tools.structs.blob_parsers import BrushEffector, EffectorPressure
-from clip_tools.types import VectorPoint, VectorStroke
+from clip_tools.types import VectorPoint, VectorSample, VectorStroke
 
 IMPLICIT_FLOW = BrushEffector(flags=0x1)
 OPACITY_CURVE = BrushEffector(
@@ -995,7 +995,9 @@ def test_cut_edge_moves_with_the_stamp_offset():
 
 def test_cut_end_without_outline_is_square_at_its_end_point(monkeypatch):
     """With no outline point the stored end lies on the centerline; the
-    cut runs square across the stroke there instead of a round cap."""
+    cut runs square across the stroke there instead of a round cap, and
+    the ink fades out over the last segment toward it (CSP draws the end
+    as if it stored flow 0)."""
     pts = points_at([10, 60, 100])
     pts[-1] = dataclasses.replace(pts[-1], flags=0x20)
     a = render(
@@ -1006,7 +1008,8 @@ def test_cut_end_without_outline_is_square_at_its_end_point(monkeypatch):
     )
     cols = ink_columns(a)
     assert cols[101:].sum() < 0.5
-    assert cols[99] > 0.9 * cols[50]
+    assert cols[96] < 0.3 * cols[40]
+    assert 0.3 * cols[40] < cols[80] < 0.9 * cols[40]
 
 
 def sliver():
@@ -1064,8 +1067,9 @@ def test_square_cut_left_uncut_keeps_its_end_point(monkeypatch):
         curves=LINEAR,
     )
     lower = ink_columns(a[41:50])
-    assert np.all(lower[106:150] > 0.5 * lower[130])
-    assert lower[130] > 0
+    # The last segment fades toward the stored end, and still reaches it.
+    assert lower[108] < lower[130] < lower[155]
+    assert lower[104:108].sum() > 0
 
 
 def test_two_point_stroke_is_cut_square(monkeypatch):
@@ -1079,7 +1083,8 @@ def test_two_point_stroke_is_cut_square(monkeypatch):
     )
     cols = ink_columns(a)
     assert cols[101:].sum() < 0.5
-    assert cols[99] > 0.9 * cols[50]
+    # One segment: the fade toward the cut runs over the whole stroke.
+    assert cols[20] > cols[55] > cols[90] > 0
 
 
 def test_cut_side_is_judged_on_the_stored_path(monkeypatch):
@@ -1174,3 +1179,110 @@ def test_two_point_stroke_with_outlined_neighbour_is_cut_at_its_edge(monkeypatch
     )
     assert a[32:34, 13:30].min() > 0.5 * a.max()
     assert ink_columns(a)[:9].sum() < 0.5
+
+
+def test_square_cut_end_fades_to_flow_zero_but_outlined_cut_does_not():
+    square = points_at([10, 60, 100])
+    square[-1] = dataclasses.replace(square[-1], flags=0x20)
+    assert [p.flow for p in R.fade_square_cut_ends(square)] == [1.0, 1.0, 0.0]
+    outlined = points_at([10, 60, 100])
+    outlined[1] = dataclasses.replace(
+        outlined[1], flags=0x40, stroke_opacity=5.0, outline_dx=0.0, outline_dy=1.0
+    )
+    outlined[-1] = dataclasses.replace(outlined[-1], flags=0x20)
+    assert R.fade_square_cut_ends(outlined) is outlined
+
+
+def test_two_point_piece_cut_square_at_both_ends_draws_nothing(monkeypatch):
+    """CSP draws no ink for a two-point piece cut square at both ends."""
+    pts = points_at([10, 100])
+    pts[0] = dataclasses.replace(pts[0], flags=0x10)
+    pts[-1] = dataclasses.replace(pts[-1], flags=0x20)
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(pts, op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    assert a.sum() == 0
+
+
+def test_two_point_stroke_with_outlined_start_and_square_end_is_drawn(monkeypatch):
+    """[corner (cut start), outlined point that is also a square cut end]:
+    the end fades, but the stroke from the outlined edge's middle is drawn."""
+    h = float(np.hypot(30, 5))
+    pts = [
+        VectorPoint(x=10.0, y=25.0, pressure=1.0, flags=0x10),
+        VectorPoint(
+            x=40.0,
+            y=30.0,
+            pressure=1.0,
+            flags=0x63,
+            stroke_opacity=h,
+            outline_dx=-30 / h,
+            outline_dy=5 / h,
+        ),
+    ]
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(pts, op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    cols = ink_columns(a)
+    assert cols[14] > 0.5 * cols.max()
+    assert cols[38] < cols[14]
+
+
+def test_square_cut_fade_survives_the_fallback_to_stored_points(monkeypatch):
+    """When ``settle_cut_edges`` drops an outlined cut and too few points
+    are left, the stored points are drawn; the square cut at the other end
+    still fades."""
+    pts = points_at([10, 100])
+    pts[0] = dataclasses.replace(pts[0], flags=0x10)
+    pts[1] = dataclasses.replace(
+        pts[1], flags=0x40 | 0x20, stroke_opacity=5.0, outline_dx=0.0, outline_dy=1.0
+    )
+    monkeypatch.setattr(R, "settle_cut_edges", lambda edges, *a: [])
+    a = render(
+        monkeypatch,
+        accumulating_hard(),
+        stroke_of(pts, op=1.0, bsize=10.0),
+        curves=LINEAR,
+    )
+    cols = ink_columns(a)
+    assert cols[15] > 0
+    assert cols[90] < 0.5 * cols[15]
+
+
+def test_per_point_flow_fades_the_ink(monkeypatch):
+    """CSP scales the ink by each control's flow, interpolated along the
+    segment, so a 0.4 end leaves that end clearly lighter."""
+    pts = points_at([10, 100])
+    full = ink_columns(
+        render(
+            monkeypatch,
+            accumulating_hard(),
+            stroke_of(pts, op=1.0, bsize=10.0),
+            curves=LINEAR,
+        )
+    )
+    pts[-1] = dataclasses.replace(pts[-1], flow=0.4)
+    faded = ink_columns(
+        render(
+            monkeypatch,
+            accumulating_hard(),
+            stroke_of(pts, op=1.0, bsize=10.0),
+            curves=LINEAR,
+        )
+    )
+    assert faded[15] == pytest.approx(full[15], rel=0.1)
+    assert faded[95] < 0.7 * full[95]
+
+
+def test_locked_flow_is_not_applied_twice():
+    locked = VectorSample(x=0.0, y=0.0, pressure=1.0, flow=0.3, flags=0x2000)
+    assert R.sample_flow_factor(locked) == 1.0
+    assert (
+        R.sample_flow_factor(VectorSample(x=0.0, y=0.0, pressure=1.0, flow=0.3)) == 0.3
+    )
