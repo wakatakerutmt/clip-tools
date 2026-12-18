@@ -314,6 +314,9 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         # type. Both are workflow/export-targeting metadata, not render inputs.
         "OutputAttribute",
         "ComicStoryInfoType",
+        # 参照レイヤー flag (1 on reference layers, NULL elsewhere). It only
+        # tells fill tools which lines to look at, not a render input (#101).
+        "ReferLayer",
     }
 )
 

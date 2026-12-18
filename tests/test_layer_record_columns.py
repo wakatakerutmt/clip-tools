@@ -1,0 +1,27 @@
+"""LayerRecord.from_row and the Layer columns CSP adds over time."""
+
+from __future__ import annotations
+
+import pytest
+
+from clip_tools.types import LayerRecord
+
+
+def test_refer_layer_is_ignored(test000_clip):
+    """A layer set as a reference layer (参照レイヤー) still loads (#101).
+
+    ReferLayer is 1 on reference layers and NULL elsewhere. It only tells
+    fill tools which lines to look at, so it has no part in the composite.
+    test000.clip predates the column, so graft it onto a real row.
+    """
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["ReferLayer"] = 1
+    assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
+def test_unknown_column_still_raises(test000_clip):
+    """The ignore list stays narrow: a column nobody has seen still stops the load."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["NoSuchColumn"] = 1
+    with pytest.raises(ValueError, match="NoSuchColumn"):
+        LayerRecord.from_row(row)
