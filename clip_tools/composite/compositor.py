@@ -98,8 +98,8 @@ def composite(
     # clipped sibling draws only where the most recent non-clipped sibling
     # (the chain base) has alpha; a folder base clips by its composited
     # alpha (only in the shape checked against CSP: ``_clips_by_folder_alpha``).
-    # A NORMAL, fully opaque leaf base whose shown clipped layers are
-    # all NORMAL leaves is composited as CSP does (``apply_clipping_chain``).
+    # A NORMAL, fully opaque base (leaf or folder) whose shown clipped layers
+    # are all NORMAL leaves is composited as CSP does (``apply_clipping_chain``).
     # Otherwise each clipped layer is masked by the base's alpha and blended
     # over what is below. Without a chain base — clipped at the top of a
     # group, or after a hidden folder or one of an unchecked shape — drop
