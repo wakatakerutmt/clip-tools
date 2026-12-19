@@ -216,6 +216,7 @@ class Compositor:
 
         if color is None:
             return
+        warn_unsupported(layer)
 
         shape_mask, opacity_mask = self._get_mask(layer)
         # Clipping-chain mask from the caller (composite() iteration).
@@ -264,9 +265,11 @@ class Compositor:
         color, shape, alpha = self._get_object(base)
         if color is None:
             return False
+        warn_unsupported(base)
         for layer in shown:
             c, _, a = self._get_object(layer)
             if c is not None:
+                warn_unsupported(layer)
                 a = a * self._get_const(layer)[1]
                 color = color * (1.0 - a) + c * a
         self._apply_source(color, shape, alpha, LayerComposite.NORMAL, False)
@@ -506,6 +509,48 @@ class Compositor:
 # ---------------------------------------------------------------------------
 # clip-tools layer adapters
 # ---------------------------------------------------------------------------
+
+
+# ``extra`` key of the warning ``warn_unsupported`` logs: ``(layer id, layer
+# name, [feature, ...])``, for callers that collect the warnings (#103).
+UNSUPPORTED_LOG_KEY = "clip_tools_unsupported_layer"
+
+
+def unsupported_features(layer) -> list:
+    """CSP features ``layer`` uses that clip-tools does not draw (#103): layer
+    keyframes (#104) and layer effects (#105)."""
+    meta = getattr(layer, "metadata", None)
+    flags = (
+        ("layer keyframes", "timeline_layer_keyframe_enabled"),
+        ("layer effects", "layer_effect_attached"),
+    )
+    used = []
+    for name, attr in flags:
+        value = getattr(meta, attr, None)
+        if value is not None and not np.isnan(value) and value != 0:
+            used.append(name)
+    return used
+
+
+def warn_unsupported(layer) -> None:
+    """Log once per layer that ``layer``, which is being composited, uses features
+    clip-tools does not draw, so the result may differ from CSP."""
+    features = unsupported_features(layer)
+    if not features or getattr(layer, "unsupported_warned", False):
+        return
+    try:
+        layer.unsupported_warned = True
+    except AttributeError:  # an object that takes no attributes: warn each time
+        pass
+    name = getattr(layer, "name", None)
+    layer_id = getattr(layer, "layer_id", None)
+    logger.warning(
+        "Layer %r (id %s) uses %s, which clip-tools does not draw; it may differ from CSP",
+        name,
+        layer_id,
+        " and ".join(features),
+        extra={UNSUPPORTED_LOG_KEY: (layer_id, name, features)},
+    )
 
 
 def _is_group(layer) -> bool:
