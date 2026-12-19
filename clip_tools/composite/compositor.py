@@ -511,8 +511,8 @@ class Compositor:
 # ---------------------------------------------------------------------------
 
 
-# ``extra`` key of the warning ``warn_unsupported`` logs: ``(layer name,
-# [feature, ...])``, for callers that collect the warnings (#103).
+# ``extra`` key of the warning ``warn_unsupported`` logs: ``(layer id, layer
+# name, [feature, ...])``, for callers that collect the warnings (#103).
 UNSUPPORTED_LOG_KEY = "clip_tools_unsupported_layer"
 
 
@@ -543,12 +543,13 @@ def warn_unsupported(layer) -> None:
     except AttributeError:  # an object that takes no attributes: warn each time
         pass
     name = getattr(layer, "name", None)
+    layer_id = getattr(layer, "layer_id", None)
     logger.warning(
         "Layer %r (id %s) uses %s, which clip-tools does not draw; it may differ from CSP",
         name,
-        getattr(layer, "layer_id", None),
+        layer_id,
         " and ".join(features),
-        extra={UNSUPPORTED_LOG_KEY: (name, features)},
+        extra={UNSUPPORTED_LOG_KEY: (layer_id, name, features)},
     )
 
 
