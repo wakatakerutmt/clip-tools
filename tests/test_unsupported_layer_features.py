@@ -13,7 +13,11 @@ import types
 import numpy as np
 import pytest
 
-from clip_tools.composite.compositor import Compositor, unsupported_features
+from clip_tools.composite.compositor import (
+    UNSUPPORTED_LOG_KEY,
+    Compositor,
+    unsupported_features,
+)
 from clip_tools.types import LayerRecord
 
 KEYFRAME_COLUMNS = {
@@ -58,43 +62,77 @@ def test_layer_effect_attached_is_read(test000_clip):
     assert plain.layer_effect_attached is None
 
 
-def _layer(keyframes=None, effect=None, visible=True):
+def make_layer(keyframes=None, effect=None, visible=True, layer_id=7, alpha=255):
     meta = types.SimpleNamespace(
         timeline_layer_keyframe_enabled=keyframes,
         layer_effect_attached=effect,
         layer_folder=0,
+        layer_composite=0,
     )
     rgba = np.zeros((1, 1, 4), np.uint8)
+    rgba[..., 3] = alpha
     return types.SimpleNamespace(
-        layer_id=7,
+        layer_id=layer_id,
         name="L",
         visible=visible,
         metadata=meta,
-        _raster={7: types.SimpleNamespace(type="raster", image=rgba)},
+        _raster={layer_id: types.SimpleNamespace(type="raster", image=rgba)},
         _canvas_size=(1, 1),
         bbox=(0, 0, 1, 1),
     )
 
 
 def test_unsupported_features_names_what_the_layer_uses():
-    assert unsupported_features(_layer()) == []
-    assert unsupported_features(_layer(keyframes=0.0, effect=0.0)) == []
-    assert unsupported_features(_layer(keyframes=1.0)) == ["layer keyframes"]
-    assert unsupported_features(_layer(effect=1.0)) == ["layer effects"]
+    assert unsupported_features(make_layer()) == []
+    assert unsupported_features(make_layer(keyframes=0.0, effect=float("nan"))) == []
+    assert unsupported_features(make_layer(keyframes=1.0)) == ["layer keyframes"]
+    assert unsupported_features(make_layer(effect=2.0)) == [
+        "layer effects"
+    ]  # any non-zero
     assert unsupported_features(types.SimpleNamespace()) == []
 
 
-def test_compositing_such_a_layer_warns(caplog, monkeypatch):
+def warnings_of(caplog):
+    return [r for r in caplog.records if hasattr(r, UNSUPPORTED_LOG_KEY)]
+
+
+def test_compositing_such_a_layer_warns_once(caplog, monkeypatch):
+    comp = Compositor((0, 0, 1, 1), None, None, isolated=True)
+    monkeypatch.setattr(comp, "_get_mask", lambda layer: (1.0, 1.0))
+    monkeypatch.setattr(comp, "_get_const", lambda layer: (1.0, 1.0))
+    monkeypatch.setattr(comp, "_apply_source", lambda *a: None)
+    both = make_layer(keyframes=1.0, effect=1.0)
+    with caplog.at_level(logging.WARNING, logger="clip_tools.composite.compositor"):
+        comp.apply(make_layer())
+        comp.apply(make_layer(keyframes=1.0, visible=False))  # not composited
+        assert not warnings_of(caplog)
+        comp.apply(both)
+        comp.apply(both)  # the same layer again (another row or cel)
+    (record,) = warnings_of(caplog)
+    assert getattr(record, UNSUPPORTED_LOG_KEY) == (
+        "L",
+        ["layer keyframes", "layer effects"],
+    )
+    assert "'L' (id 7)" in record.getMessage()
+
+
+def test_a_layer_drawing_nothing_does_not_warn(caplog, monkeypatch):
     comp = Compositor((0, 0, 1, 1), None, None, isolated=True)
     monkeypatch.setattr(comp, "_get_object", lambda layer: (None, None, None))
     with caplog.at_level(logging.WARNING, logger="clip_tools.composite.compositor"):
-        comp.apply(_layer())
-        assert not caplog.records
-        comp.apply(_layer(keyframes=1.0, visible=False))  # not composited: no warning
-        assert not caplog.records
-        comp.apply(_layer(keyframes=1.0, effect=1.0))
-    assert len(caplog.records) == 1
-    message = caplog.records[0].getMessage()
-    assert (
-        "layer keyframes" in message and "layer effects" in message and "'L'" in message
-    )
+        comp.apply(make_layer(keyframes=1.0))
+    assert not warnings_of(caplog)
+
+
+def test_layers_of_a_clipping_chain_warn(caplog, monkeypatch):
+    # the chain path draws base and clipped layers without apply() (#103 review)
+    comp = Compositor((0, 0, 1, 1), None, None, isolated=True)
+    monkeypatch.setattr(comp, "_apply_source", lambda *a: None)
+    base = make_layer(effect=1.0, layer_id=1)
+    clipped = make_layer(keyframes=1.0, layer_id=2)
+    with caplog.at_level(logging.WARNING, logger="clip_tools.composite.compositor"):
+        assert comp.apply_clipping_chain(base, [clipped])
+    assert [getattr(r, UNSUPPORTED_LOG_KEY)[1] for r in warnings_of(caplog)] == [
+        ["layer effects"],
+        ["layer keyframes"],
+    ]
