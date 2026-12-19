@@ -1733,6 +1733,32 @@ def test_clipping_group_group_base_clips_by_its_composited_alpha():
     )
 
 
+def test_clipping_group_light_table_reference_base_drops_the_clipped_layer():
+    """A light-table reference cel (a nested cel folder CSP shows tinted)
+    is not a clipping base in CSP's export: the clipped layer is dropped
+    (#107)."""
+    from clip_tools.composite.compositor import composite
+
+    grp = group_base_with_clipped_red()
+    base = grp._children[0]
+    base.name = "11"
+    base.parent = types.SimpleNamespace(name="9")
+    base.metadata.layer_folder = 17
+    base.metadata.light_table_info = (
+        b"\x01\x01\x01\x08typename\x06\x00"
+        b"\x01\x0blinklayerid\x06\x01$9cf8ee5e8a-9f4a-fab7-311f-6ce38cec6f"
+    )
+    base._canvas_record = types.SimpleNamespace(
+        onion_skin_use_color=1, onion_skin_behind_color=(0, 255, 0)
+    )
+    color, _shape, alpha = composite(grp)
+    assert alpha[15, 15, 0] > 0.9
+    assert color[15, 15, 1] > 0.9 and color[15, 15, 0] < 0.1, color[
+        15, 15
+    ]  # tint, no red
+    assert alpha[5, 5, 0] == 0.0
+
+
 def test_clipping_group_hidden_group_base_drops_the_clipped_layer():
     """A hidden folder base draws nothing, so the clipped layer has no
     shape to clip to and is dropped rather than painted unmasked (#54)."""

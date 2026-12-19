@@ -96,14 +96,14 @@ def composite(
     target = group._children if (_is_group(group) and not as_layer) else [group]
     # CSP clipping-group (「下のレイヤーでクリッピング」, layer_clip=1): a
     # clipped sibling draws only where the most recent non-clipped sibling
-    # (the chain base) has alpha; a folder base clips by its composited alpha. A NORMAL, fully opaque leaf base
-    # whose shown clipped layers are all NORMAL leaves is composited as CSP
-    # does (``apply_clipping_chain``).
+    # (the chain base) has alpha; a folder base clips by its composited
+    # alpha. A NORMAL, fully opaque leaf base whose shown clipped layers are
+    # all NORMAL leaves is composited as CSP does (``apply_clipping_chain``).
     # Otherwise each clipped layer is masked by the base's alpha and blended
     # over what is below. Without a chain base — clipped at the top of a
-    # group, or after a hidden folder — drop the clipped layer rather than
-    # paint it unmasked (which leaks its full source across the canvas; see
-    # Issue #54).
+    # group, or after a hidden folder or a light-table reference cel — drop
+    # the clipped layer rather than paint it unmasked (which leaks its full
+    # source across the canvas; see Issue #54).
     clip_mask_source: Optional[np.ndarray] = None
     i = 0
     while i < len(target):
@@ -124,9 +124,15 @@ def composite(
             extra_shape_mask=clip_mask_source if is_clipped else None,
         )
         if not is_clipped:
-            clip_mask_source = (
-                drawn if drawn is not None else compositor._own_alpha(layer)
-            )
+            if _is_group(layer) and _onion_skin_tint(layer) is not None:
+                # A light-table reference cel is shown tinted, apart from the
+                # drawing: CSP draws nothing clipped onto it (checked against
+                # CSP's export, #107).
+                clip_mask_source = None
+            else:
+                clip_mask_source = (
+                    drawn if drawn is not None else compositor._own_alpha(layer)
+                )
     return compositor.finish()
 
 
