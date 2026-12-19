@@ -330,9 +330,8 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         "TimeLineRenderExtentRight",
         "TimeLineRenderExtentBottom",
         "TimeLineOriginalLayerOpacity",
-        # Layer effects (#105): the settings of each effect, and how CSP renders
-        # them. `LayerEffectAttached` itself is a LayerRecord field.
-        "LayerEffectInfo",
+        # Layer effects (#105): how CSP renders them. `LayerEffectAttached` and
+        # `LayerEffectInfo` (the settings) are LayerRecord fields.
         "EffectLayerRenderType",
         "EffectRenderType",
         "EffectReferAreaType",
@@ -423,6 +422,7 @@ _LAYER_RECORD_FIELD_TO_COLUMN = {
     "timeline_layer_keyframe_enabled": "TimeLineLayerKeyFrameEnabled",
     "timeline_render_fix_aspect_ratio": "TimeLineRenderFixAspectRatio",
     "layer_effect_attached": "LayerEffectAttached",
+    "layer_effect_info": "LayerEffectInfo",
     "material_content_type": "MaterialContentType",
     "ruler_range": "RulerRange",
     "guide_move": "GuideMove",
@@ -548,8 +548,10 @@ class LayerRecord:
     animation_cel_current_uuid: Optional[str] = None
     timeline_layer_keyframe_enabled: Optional[float] = None
     timeline_render_fix_aspect_ratio: Optional[float] = None
-    # 1 when the layer has layer effects (#105), which clip-tools does not draw
+    # 1 when the layer has layer effects (#105). clip-tools draws only フチ
+    # (``parse_layer_effect_info``), and warns about the others
     layer_effect_attached: Optional[float] = None
+    layer_effect_info: Optional[bytes] = None
 
     # --- Misc ---
     material_content_type: Optional[float] = None
@@ -722,6 +724,7 @@ class LayerRecord:
             timeline_layer_keyframe_enabled=opt_float("TimeLineLayerKeyFrameEnabled"),
             timeline_render_fix_aspect_ratio=opt_float("TimeLineRenderFixAspectRatio"),
             layer_effect_attached=opt_float("LayerEffectAttached"),
+            layer_effect_info=opt_bytes("LayerEffectInfo"),
             material_content_type=opt_float("MaterialContentType"),
             ruler_range=opt_float("RulerRange"),
             guide_move=opt_float("GuideMove"),

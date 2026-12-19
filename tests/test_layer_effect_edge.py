@@ -1,0 +1,191 @@
+"""CSP's フチ (border) layer effect (#105).
+
+``LayerEffectInfo`` holds the effect settings. clip-tools draws フチ on leaf
+layers under the layer's own pixels, and still warns about the other effects.
+"""
+
+from __future__ import annotations
+
+import struct
+import types
+
+import numpy as np
+import pytest
+
+from clip_tools.composite.compositor import (
+    Compositor,
+    _edge_coverage,
+    unsupported_features,
+)
+from clip_tools.structs.blob_parsers import EdgeEffect, parse_layer_effect_info
+
+FULL = 0xFFFFFFFF
+
+
+def _name(s: str) -> bytes:
+    return struct.pack(">I", len(s)) + s.encode("utf-16-be")
+
+
+def _sized(on: int, rest: bytes = b"") -> bytes:
+    body = struct.pack(">I", on) + rest
+    return struct.pack(">I", 4 + len(body)) + body
+
+
+def effect_blob(
+    edge_on=1,
+    width=3.0,
+    rgb=(FULL, 0x85448544, 0x85448544),
+    tone_on=0,
+    line_on=0,
+    version=2,
+    extra=b"",
+    trailer=b"\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\xc8",
+):
+    """A ``LayerEffectInfo`` laid out as CSP writes it (version 2)."""
+    body = (
+        _name("EffectEdge")
+        + struct.pack(">IdIII", edge_on, width, *rgb)
+        + _name("EffectTone")
+        + struct.pack(">I", tone_on)
+        + bytes(72)
+        + _name("EffectTextureMap")
+        + _sized(0, b"\x00\x00\x00\x1e\x80\x80\x80\x80")
+        + _name("EffectApplyOpacity")
+        + _sized(1)
+        + _name("EffectToneAreaColor")
+        + _sized(0x6F, b"\x00\x00\x00\xd7\x00\x00\x00\xf1")
+        + _name("EffectTonePosterize")
+        + _sized(0, bytes(20))
+        + _name("EffectWaterEdge")
+        + _sized(0, bytes(36))
+        + _name("EffectLine")
+        + _sized(line_on, bytes(108))
+        + extra
+        + trailer
+    )
+    return struct.pack(">II", 8 + len(body), version) + body
+
+
+def test_parse_reads_the_edge_width_and_colour():
+    effects = parse_layer_effect_info(effect_blob())
+    assert effects.others == ()
+    assert effects.edge.width == 3.0
+    r, g, b = effects.edge.color
+    assert r == 1.0 and round(g * 255) == 133 and round(b * 255) == 133
+
+
+def test_parse_lists_other_effects_that_are_on():
+    assert parse_layer_effect_info(effect_blob(edge_on=0)).edge is None
+    effects = parse_layer_effect_info(effect_blob(tone_on=1, line_on=1))
+    assert effects.others == ("EffectTone", "EffectLine")
+
+
+@pytest.mark.parametrize(
+    "blob",
+    [
+        None,
+        b"",
+        effect_blob(version=3),
+        effect_blob(extra=_name("EffectGlow") + _sized(1)),  # an effect not known
+        effect_blob()[:-40],  # cut short: the total length does not match
+        effect_blob(width=float("nan")),
+        effect_blob(width=float("inf")),
+        effect_blob(width=-3.0),
+    ],
+)
+def test_parse_rejects_what_it_does_not_know(blob):
+    assert parse_layer_effect_info(blob) is None
+
+
+def test_edge_coverage_reaches_width_plus_reach():
+    alpha = np.zeros((1, 20), np.float32)
+    alpha[0, 5] = 1.0
+    cover = _edge_coverage(alpha, 3.0)
+    # the drawn pixel and 3 px on each side are covered; the 4th at half
+    assert cover[0, 2:9].tolist() == [1.0] * 7
+    assert cover[0, 1] == pytest.approx(0.5)
+    assert cover[0, 9] == pytest.approx(0.5)
+    assert cover[0, 0] == 0.0 and cover[0, 10:].max() == 0.0
+    assert _edge_coverage(np.zeros((3, 3), np.float32), 3.0).max() == 0.0
+
+
+def make_layer(blob, rgba, folder=0):
+    meta = types.SimpleNamespace(
+        timeline_layer_keyframe_enabled=None,
+        layer_effect_attached=1.0,
+        layer_effect_info=blob,
+        layer_folder=folder,
+        layer_composite=0,
+        layer_color_type_index=None,
+    )
+    h, w = rgba.shape[:2]
+    return types.SimpleNamespace(
+        layer_id=9,
+        name="L",
+        visible=True,
+        metadata=meta,
+        _raster={9: types.SimpleNamespace(type="raster", image=rgba)},
+        _canvas_size=(h, w),
+        bbox=(0, 0, w, h),
+    )
+
+
+def red_dot(h=1, w=20, x=5):
+    rgba = np.zeros((h, w, 4), np.uint8)
+    rgba[0, x] = (255, 0, 0, 255)
+    return rgba
+
+
+def test_the_edge_is_drawn_under_the_layer():
+    comp = Compositor((0, 0, 20, 1), None, None, isolated=True)
+    color, shape, alpha = comp._get_object(make_layer(effect_blob(), red_dot()))
+    assert color[0, 5].tolist() == [1.0, 0.0, 0.0]  # the layer itself stays on top
+    assert alpha[0, 3, 0] == 1.0  # a border pixel
+    assert color[0, 3].tolist() == pytest.approx([1.0, 133 / 255, 133 / 255], abs=1e-3)
+    assert alpha[0, 15, 0] == 0.0
+    assert shape.tolist() == alpha.tolist()
+
+
+def test_the_edge_reaches_into_a_viewport_from_outside_it():
+    # the drawn pixel is left of the viewport; its border still shows inside
+    comp = Compositor((7, 0, 20, 1), None, None, isolated=True)
+    _, _, alpha = comp._get_object(make_layer(effect_blob(), red_dot(x=5)))
+    assert alpha[0, :4, 0].tolist() == [1.0, 1.0, 0.5, 0.0]  # x = 7, 8, 9, 10
+
+
+def test_no_edge_without_effect_info_or_when_it_is_off():
+    comp = Compositor((0, 0, 20, 1), None, None, isolated=True)
+    for blob in (None, effect_blob(edge_on=0)):
+        _, _, alpha = comp._get_object(make_layer(blob, red_dot()))
+        assert alpha[0, :, 0].sum() == 1.0
+
+
+def test_only_effects_not_drawn_are_reported():
+    dot = red_dot()
+    assert unsupported_features(make_layer(effect_blob(), dot)) == []
+    assert unsupported_features(make_layer(effect_blob(edge_on=0), dot)) == []
+    for blob in (effect_blob(tone_on=1), effect_blob(version=3), None):
+        assert unsupported_features(make_layer(blob, dot)) == ["layer effects"]
+    # a folder's border has not been checked against CSP: still reported
+    folder = make_layer(effect_blob(), dot, folder=1)
+    assert unsupported_features(folder) == ["layer effects"]
+
+
+def test_a_border_reaches_the_canvas_from_pixels_drawn_off_it():
+    # the raster starts 2 px left of the canvas; its only pixel is off-canvas
+    layer = make_layer(effect_blob(), red_dot(w=10, x=0))
+    layer._canvas_size = (1, 10)
+    layer.bbox = (-2, 0, 8, 1)
+    comp = Compositor((0, 0, 10, 1), None, None, isolated=True)
+    _, _, alpha = comp._get_object(layer)
+    assert alpha[0, :4, 0].tolist() == [1.0, 1.0, 0.5, 0.0]  # 2, 3, 4 px away
+
+
+def test_a_border_spreads_past_a_raster_cropped_to_its_pixels():
+    # CSP stores a layer's raster cropped to what is drawn: here 1 x 1 at x = 5
+    layer = make_layer(effect_blob(), red_dot(w=1, x=0))
+    layer._canvas_size = (1, 12)
+    layer.bbox = (5, 0, 6, 1)
+    comp = Compositor((0, 0, 12, 1), None, None, isolated=True)
+    _, _, alpha = comp._get_object(layer)
+    assert alpha[0, :, 0].tolist() == [0.0, 0.5] + [1.0] * 7 + [0.5, 0.0, 0.0]

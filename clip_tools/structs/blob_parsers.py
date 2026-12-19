@@ -559,3 +559,87 @@ def parse_light_table_info(blob: Optional[bytes]) -> Optional[LightTableInfo]:
             info.extra[key] = value
         off = new_off
     return info
+
+
+# ---------------------------------------------------------------------------
+# LayerEffectInfo (#105)
+# ---------------------------------------------------------------------------
+#
+# ``Layer.LayerEffectInfo`` holds the settings of CSP's layer effects (フチ,
+# トーン, テクスチャ, 水彩境界, 線の抽出). Layout, big-endian: ``u32 total
+# length, u32 version (2)``, then records ``u32 name length, UTF-16BE name,
+# payload``. ``EffectEdge`` and ``EffectTone`` have fixed-size payloads; every
+# later record starts with its own size (the size field included). The first
+# u32 of each effect's payload is its on/off flag. The records are followed by
+# a 12-byte trailer of unknown meaning, which has no name. Only one layout
+# (version 2) has been seen, so anything else is rejected.
+
+_EFFECT_FIXED_SIZE = {"EffectEdge": 24, "EffectTone": 76}
+# effects clip-tools does not draw: named here so a layer using one keeps the warning
+_EFFECT_NOT_DRAWN = ("EffectTone", "EffectTextureMap", "EffectWaterEdge", "EffectLine")
+# settings of other effects, not effects themselves
+_EFFECT_SETTINGS = ("EffectApplyOpacity", "EffectToneAreaColor", "EffectTonePosterize")
+
+
+@dataclass(frozen=True)
+class EdgeEffect:
+    """CSP's フチ effect: a border of ``width`` px in ``color`` (RGB, 0-1)."""
+
+    width: float
+    color: Tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class LayerEffects:
+    """The layer effects that are on: ``edge`` (or None) and the names of the
+    other effects, which clip-tools does not draw."""
+
+    edge: Optional[EdgeEffect]
+    others: Tuple[str, ...]
+
+
+def parse_layer_effect_info(blob: Optional[bytes]) -> Optional[LayerEffects]:
+    """Decode ``LayerRecord.layer_effect_info``; None when empty or when the
+    layout is not the one known (another version, an unknown record, a size
+    that does not fit)."""
+    if not blob or len(blob) < 8:
+        return None
+    total, version = struct.unpack_from(">II", blob, 0)
+    if total != len(blob) or version != 2:
+        return None
+    off, edge, others = 8, None, []
+    while off < len(blob):
+        if off + 4 > len(blob):
+            return None
+        (n,) = struct.unpack_from(">I", blob, off)
+        name_end = off + 4 + 2 * n
+        name = blob[off + 4 : name_end].decode("utf-16-be", errors="replace")
+        if name_end > len(blob) or not name.startswith("Effect"):
+            break  # the trailer
+        off = name_end
+        if name in _EFFECT_FIXED_SIZE:
+            size = _EFFECT_FIXED_SIZE[name]
+            payload = blob[off : off + size]
+        else:
+            if off + 4 > len(blob):
+                return None
+            (size,) = struct.unpack_from(">I", blob, off)
+            if size < 8:
+                return None
+            payload = blob[off + 4 : off + size]
+        if off + size > len(blob):
+            return None
+        off += size
+        if name == "EffectEdge":
+            on, width, r, g, b = struct.unpack(">IdIII", payload)
+            if on and not (0.0 < width < 1000.0):  # NaN, inf, or not a width
+                return None
+            if on:
+                full = float(0xFFFFFFFF)
+                edge = EdgeEffect(width, (r / full, g / full, b / full))
+        elif name in _EFFECT_NOT_DRAWN:
+            if struct.unpack_from(">I", payload, 0)[0]:
+                others.append(name)
+        elif name not in _EFFECT_SETTINGS:
+            return None
+    return LayerEffects(edge, tuple(others))

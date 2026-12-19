@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Callable, Optional, Tuple
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -17,7 +18,11 @@ from clip_tools._extensions import missing_extension_message
 from clip_tools.composite import utils as cu
 from clip_tools.composite.blend import BLEND_FUNC, normal
 from clip_tools.constants import LayerComposite, LayerFolderBit
-from clip_tools.structs.blob_parsers import parse_light_table_info
+from clip_tools.structs.blob_parsers import (
+    EdgeEffect,
+    parse_layer_effect_info,
+    parse_light_table_info,
+)
 
 # Required Cython kernels, like ``clip_tools.rendering``'s: a missing or
 # stale build fails here instead of silently using the numpy expressions
@@ -301,6 +306,7 @@ class Compositor:
     ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[np.ndarray]]:
         """Produce (color, shape, alpha) from a leaf layer."""
         raster = _leaf_raster(layer)
+        edge = edge_cover = None
         if raster is None:
             # Fall back to solid-color fill layers (CSP's "用紙" / paper layer
             # exposed via draw_color_enable / draw_color_main_* fields).
@@ -310,12 +316,18 @@ class Compositor:
             rgba = _crop_to_viewport(solid, self._viewport)
         else:
             rgba = _place_raster_on_canvas(raster, layer._canvas_size, layer.bbox[:2])
+            edge = _edge_effect(layer)
+            if edge is not None:
+                edge_cover = _edge_cover_on_canvas(raster, layer, edge.width)
+                edge_cover = _crop_to_viewport(edge_cover, self._viewport)
             rgba = _crop_to_viewport(rgba, self._viewport)
         color = rgba[..., :3].astype(np.float32, copy=False)
         alpha = rgba[..., 3:4].astype(np.float32, copy=False)
-        shape = alpha.copy()  # Leaves: shape == alpha before opacity.
         if raster is not None:
             color = apply_layer_color(layer, color)
+        if edge is not None:
+            color, alpha = _under_edge(color, alpha, edge_cover, edge.color)
+        shape = alpha.copy()  # Leaves: shape == alpha before opacity.
         # The light-table tint goes on nested cel folders only
         # (``_get_group``): CSP does not tint a leaf (#107).
         return color, shape, alpha
@@ -523,20 +535,89 @@ class Compositor:
 UNSUPPORTED_LOG_KEY = "clip_tools_unsupported_layer"
 
 
+def _flag_on(meta, attr: str) -> bool:
+    value = getattr(meta, attr, None)
+    return value is not None and not np.isnan(value) and value != 0
+
+
 def unsupported_features(layer) -> list:
     """CSP features ``layer`` uses that clip-tools does not draw (#103): layer
-    keyframes (#104) and layer effects (#105)."""
+    keyframes (#104) and layer effects (#105) other than a leaf's フチ."""
     meta = getattr(layer, "metadata", None)
-    flags = (
-        ("layer keyframes", "timeline_layer_keyframe_enabled"),
-        ("layer effects", "layer_effect_attached"),
-    )
     used = []
-    for name, attr in flags:
-        value = getattr(meta, attr, None)
-        if value is not None and not np.isnan(value) and value != 0:
-            used.append(name)
+    if _flag_on(meta, "timeline_layer_keyframe_enabled"):
+        used.append("layer keyframes")
+    if _flag_on(meta, "layer_effect_attached"):
+        effects = parse_layer_effect_info(getattr(meta, "layer_effect_info", None))
+        if (
+            effects is None
+            or effects.others
+            or (effects.edge is not None and _is_group(layer))
+        ):
+            used.append("layer effects")
     return used
+
+
+def _edge_effect(layer) -> Optional[EdgeEffect]:
+    """The フチ (border) effect of leaf ``layer`` when it is on (#105)."""
+    meta = layer.metadata
+    if not _flag_on(meta, "layer_effect_attached"):
+        return None
+    effects = parse_layer_effect_info(getattr(meta, "layer_effect_info", None))
+    return None if effects is None else effects.edge
+
+
+# Coverage of CSP's フチ is ``width + _EDGE_REACH - distance`` (clipped to 0-1),
+# the distance from the nearest drawn pixel: width 3.0 covers 3 px fully and
+# the 4th at half. Fitted on CSP's flattened export (#105, mean difference
+# 0.40 -> 0.004 / 255); only width 3.0 has been checked.
+_EDGE_REACH = 1.5
+
+
+def _edge_coverage(alpha: np.ndarray, width: float) -> np.ndarray:
+    """Coverage (0-1) of a フチ of ``width`` px around the drawn pixels
+    (alpha >= 0.5) of ``alpha`` (H, W); 1 on the drawn pixels themselves."""
+    inside = alpha >= 0.5
+    cover = np.zeros(alpha.shape, dtype=np.float32)
+    if not inside.any():
+        return cover
+    margin = int(np.ceil(width + _EDGE_REACH)) + 1
+    ys, xs = np.nonzero(inside)
+    y0, y1 = max(0, ys.min() - margin), min(alpha.shape[0], ys.max() + margin + 1)
+    x0, x1 = max(0, xs.min() - margin), min(alpha.shape[1], xs.max() + margin + 1)
+    outside = (~inside[y0:y1, x0:x1]).astype(np.uint8)
+    dist = cv2.distanceTransform(outside, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    cover[y0:y1, x0:x1] = np.clip(width + _EDGE_REACH - dist, 0.0, 1.0)
+    return cover
+
+
+def _edge_cover_on_canvas(raster: np.ndarray, layer, width: float) -> np.ndarray:
+    """フチ coverage of ``raster`` placed on the canvas as (H, W, 1).
+
+    Computed on the whole raster, padded by the border's reach, before it is
+    cropped: a border reaches into the canvas (and the viewport) from pixels
+    drawn outside them."""
+    alpha = raster[..., 3].astype(np.float32)
+    if raster.dtype == np.uint8:
+        alpha /= 255.0
+    pad = int(np.ceil(width + _EDGE_REACH)) + 1
+    cover = _edge_coverage(np.pad(alpha, pad), width)
+    x, y = layer.bbox[:2]
+    placed = _place_raster_on_canvas(
+        np.repeat(cover[..., None], 4, axis=2), layer._canvas_size, (x - pad, y - pad)
+    )
+    return placed[..., :1]
+
+
+def _under_edge(color, alpha, cover, edge_color):
+    """``color``/``alpha`` drawn over a フチ of ``edge_color`` with ``cover``:
+    CSP draws the border under the layer's own pixels."""
+    rgb = np.asarray(edge_color, dtype=np.float32)
+    edge_alpha = cover * (1.0 - alpha)
+    out_alpha = alpha + edge_alpha
+    safe = np.where(out_alpha > 0, out_alpha, 1.0)
+    out_color = (color * alpha + rgb * edge_alpha) / safe
+    return out_color.astype(np.float32), out_alpha.astype(np.float32)
 
 
 def warn_unsupported(layer) -> None:
