@@ -110,6 +110,7 @@ def test_compositing_such_a_layer_warns_once(caplog, monkeypatch):
         comp.apply(both)  # the same layer again (another row or cel)
     (record,) = warnings_of(caplog)
     assert getattr(record, UNSUPPORTED_LOG_KEY) == (
+        7,
         "L",
         ["layer keyframes", "layer effects"],
     )
@@ -132,7 +133,7 @@ def test_layers_of_a_clipping_chain_warn(caplog, monkeypatch):
     clipped = make_layer(keyframes=1.0, layer_id=2)
     with caplog.at_level(logging.WARNING, logger="clip_tools.composite.compositor"):
         assert comp.apply_clipping_chain(base, [clipped])
-    assert [getattr(r, UNSUPPORTED_LOG_KEY)[1] for r in warnings_of(caplog)] == [
+    assert [getattr(r, UNSUPPORTED_LOG_KEY)[2] for r in warnings_of(caplog)] == [
         ["layer effects"],
         ["layer keyframes"],
     ]
