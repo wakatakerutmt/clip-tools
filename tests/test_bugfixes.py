@@ -1780,6 +1780,35 @@ def test_clipping_group_light_table_reference_base_drops_the_clipped_layer(
     assert alpha[5, 5, 0] == 0.0
 
 
+def test_clipping_group_group_base_recolours_source_atop():
+    """A NORMAL, fully opaque folder base is composited source-atop with its
+    clipped layers, as a leaf base is: a semi-transparent
+    black line inside the folder under an opaque red clipped layer is pure
+    red at the line's alpha (#107)."""
+    from clip_tools.composite.compositor import composite
+
+    canvas = (40, 40)
+    line = _mk_leaf_shim(
+        image=_mk_rect(canvas, 10, 10, 20, 20, (0, 0, 0, 153)),
+        bbox_xy=(0, 0),
+        canvas_hw=canvas,
+        layer_id=1,
+    )
+    folder = _mk_group_shim(children=[line], canvas_hw=canvas, layer_id=100)
+    red = _mk_leaf_shim(
+        image=_mk_rect(canvas, 0, 0, 40, 40, (255, 0, 0, 255)),
+        bbox_xy=(0, 0),
+        canvas_hw=canvas,
+        layer_id=2,
+        layer_clip=1,
+    )
+    grp = _mk_group_shim(children=[folder, red], canvas_hw=canvas, layer_id=10)
+    color, _shape, alpha = composite(grp)
+    assert abs(alpha[15, 15, 0] - 0.6) < 0.01, alpha[15, 15, 0]
+    assert color[15, 15, 0] > 0.99 and color[15, 15, 1] < 0.01, color[15, 15]
+    assert alpha[5, 5, 0] == 0.0
+
+
 def test_clipping_group_hidden_group_base_drops_the_clipped_layer():
     """A hidden folder base draws nothing, so the clipped layer has no
     shape to clip to and is dropped rather than painted unmasked (#54)."""

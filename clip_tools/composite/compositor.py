@@ -246,7 +246,7 @@ class Compositor:
         return source_alpha
 
     def apply_clipping_chain(self, base, clipped) -> bool:
-        """Composite a leaf ``base`` with the leaves ``clipped`` onto it.
+        """Composite ``base`` with the leaves ``clipped`` onto it.
 
         CSP draws a clipping chain source-atop: each clipped layer covers the
         base's colour by its own alpha, and the chain keeps the base's alpha.
@@ -256,15 +256,16 @@ class Compositor:
         lines came out darker.
 
         Only what has been checked against CSP's export takes this path: a
-        shown NORMAL leaf base at full opacity, and shown clipped layers that
-        are all NORMAL leaves. Otherwise (including a chain mixing NORMAL and
+        shown NORMAL base at full opacity (a leaf, or a folder by its
+        composited colour and alpha, #107), and shown clipped layers that are
+        all NORMAL leaves. Otherwise (including a chain mixing NORMAL and
         other blend modes) it returns False and draws nothing, and the caller
         uses the masked over-blend.
         """
         shown = [c for c in clipped if self.is_shown(c)]
         if (
             not shown
-            or _is_group(base)
+            or (_is_group(base) and not _clips_by_folder_alpha(self, base))
             or not self.is_shown(base)
             or _blend_mode(base) != LayerComposite.NORMAL
             or self._get_const(base)[1] < 1.0
@@ -273,7 +274,10 @@ class Compositor:
             )
         ):
             return False
-        color, shape, alpha = self._get_object(base)
+        if _is_group(base):
+            color, shape, alpha = self._get_group(base, False)
+        else:
+            color, shape, alpha = self._get_object(base)
         if color is None:
             return False
         warn_unsupported(base)
@@ -720,7 +724,7 @@ def _onion_skin_tint(layer) -> Optional[Tuple[float, float, float]]:
       (non-empty ``link_layer_id``)
     - the canvas has ``OnionSkinUseColor=1`` (feature left on by the user)
     - layer is a *nested cel reference* (see ``_is_nested_cel_reference``):
-      a cel whose parent is also a cel. Top-level cels carry
+      a cel folder whose parent is also a cel. Top-level cels carry
       ``light_table_info`` too, but as config about their own references
       rather than content to be tinted — CSP does not tint those.
 
