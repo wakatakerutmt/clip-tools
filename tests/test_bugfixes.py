@@ -1733,6 +1733,22 @@ def test_clipping_group_group_base_clips_by_its_composited_alpha():
     )
 
 
+def test_clipping_group_pass_through_group_base_drops_the_clipped_layer():
+    """A pass-through folder's composited alpha includes the backdrop, so it
+    is not used as a clipping base: the clipped layer is dropped (#107)."""
+    from clip_tools.composite.compositor import composite
+    from clip_tools.constants import LayerComposite
+
+    grp = group_base_with_clipped_red()
+    grp._children[0].metadata.layer_composite = int(LayerComposite.PASS_THROUGH)
+    color, _shape, alpha = composite(grp)
+    assert alpha[15, 15, 0] > 0.9
+    assert color[15, 15, 2] > 0.9 and color[15, 15, 0] < 0.1, color[
+        15, 15
+    ]  # blue, no red
+    assert alpha[5, 5, 0] == 0.0
+
+
 def test_clipping_group_light_table_reference_base_drops_the_clipped_layer():
     """A light-table reference cel (a nested cel folder CSP shows tinted)
     is not a clipping base in CSP's export: the clipped layer is dropped

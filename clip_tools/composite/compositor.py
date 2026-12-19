@@ -101,8 +101,8 @@ def composite(
     # all NORMAL leaves is composited as CSP does (``apply_clipping_chain``).
     # Otherwise each clipped layer is masked by the base's alpha and blended
     # over what is below. Without a chain base — clipped at the top of a
-    # group, or after a hidden folder or a light-table reference cel — drop
-    # the clipped layer rather than paint it unmasked (which leaks its full
+    # group, or after a hidden or pass-through folder or a light-table
+    # reference cel — drop the clipped layer rather than paint it unmasked (which leaks its full
     # source across the canvas; see Issue #54).
     clip_mask_source: Optional[np.ndarray] = None
     i = 0
@@ -124,8 +124,13 @@ def composite(
             extra_shape_mask=clip_mask_source if is_clipped else None,
         )
         if not is_clipped:
-            if _is_group(layer) and _onion_skin_tint(layer) is not None:
-                # A light-table reference cel is shown tinted, apart from the
+            if _is_group(layer) and (
+                _blend_mode(layer) == LayerComposite.PASS_THROUGH
+                or _onion_skin_tint(layer) is not None
+            ):
+                # A pass-through folder's composited alpha includes what is
+                # below it, and CSP's clipping onto one is not checked yet. A
+                # light-table reference cel is shown tinted, apart from the
                 # drawing: CSP draws nothing clipped onto it (checked against
                 # CSP's export, #107).
                 clip_mask_source = None
