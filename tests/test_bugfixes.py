@@ -1696,14 +1696,10 @@ def test_clipping_group_two_clipped_siblings_share_same_base():
     )
 
 
-def test_clipping_group_group_base_falls_back_to_drop():
-    """POC gap: when the chain base is a GROUP (not a leaf), the clipped
-    sibling drops (safer fallback). Pins this behaviour so a future proper
-    group-as-base implementation doesn't silently regress elsewhere."""
-    from clip_tools.composite.compositor import composite
-
+def group_base_with_clipped_red(*, visible=True):
+    """A folder holding a blue 10x10 rect, and a full-canvas red layer
+    clipped onto the folder."""
     canvas = (40, 40)
-    # A tiny group containing a single leaf as its "visible content".
     inner_leaf = _mk_leaf_shim(
         image=_mk_rect(canvas, 10, 10, 20, 20, (0, 0, 255, 255)),
         bbox_xy=(0, 0),
@@ -1711,9 +1707,7 @@ def test_clipping_group_group_base_falls_back_to_drop():
         layer_id=1,
     )
     group_base = _mk_group_shim(
-        children=[inner_leaf],
-        canvas_hw=canvas,
-        layer_id=100,
+        children=[inner_leaf], canvas_hw=canvas, layer_id=100, visible=visible
     )
     clipped = _mk_leaf_shim(
         image=_mk_rect(canvas, 0, 0, 40, 40, (255, 0, 0, 255)),
@@ -1722,22 +1716,106 @@ def test_clipping_group_group_base_falls_back_to_drop():
         layer_id=2,
         layer_clip=1,
     )
-    grp = _mk_group_shim(
-        children=[group_base, clipped],
-        canvas_hw=canvas,
-        layer_id=10,
+    return _mk_group_shim(children=[group_base, clipped], canvas_hw=canvas, layer_id=10)
+
+
+def test_clipping_group_group_base_clips_by_its_composited_alpha():
+    """CSP clips a layer onto a folder by the folder's composited alpha
+    (checked against CSP's export, #107): the clipped red covers the
+    folder's blue rect and nothing outside it."""
+    from clip_tools.composite.compositor import composite
+
+    color, _shape, alpha = composite(group_base_with_clipped_red())
+    assert alpha[15, 15, 0] > 0.9
+    assert color[15, 15, 0] > 0.9 and color[15, 15, 2] < 0.1, color[15, 15]
+    assert alpha[5, 5, 0] == 0.0, (
+        f"outside the folder: transparent; got {alpha[5, 5, 0]}"
     )
 
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("layer_composite", 30), ("layer_opacity", 128)],  # 30 = PASS_THROUGH
+)
+def test_clipping_group_unchecked_group_base_drops_the_clipped_layer(field, value):
+    """Only a NORMAL, fully opaque folder is a clipping base (the shape
+    checked against CSP's export, #107); on any other folder the clipped
+    layer is dropped, as before."""
+    from clip_tools.composite.compositor import composite
+
+    grp = group_base_with_clipped_red()
+    setattr(grp._children[0].metadata, field, value)
     color, _shape, alpha = composite(grp)
-    # The group's content (blue rect) is visible as the group composited.
-    assert alpha[15, 15, 0] > 0.9, "group's inner leaf should composite normally"
-    assert color[15, 15, 2] > 0.9, f"group inner is blue; got {color[15, 15]}"
-    # Clipped was dropped (group-as-base POC gap): no red over the blue.
-    assert color[15, 15, 0] < 0.1, (
-        f"clipped red must drop (group-as-base is POC gap); got red={color[15, 15, 0]}"
+    assert alpha[15, 15, 0] > 0.4
+    assert color[15, 15, 2] > 0.9 and color[15, 15, 0] < 0.1, color[
+        15, 15
+    ]  # blue, no red
+    assert alpha[5, 5, 0] == 0.0
+
+
+@pytest.mark.parametrize("use_color", [1, 0])
+def test_clipping_group_light_table_reference_base_drops_the_clipped_layer(
+    use_color,
+):
+    """A light-table reference cel (a nested cel folder CSP shows tinted)
+    is not a clipping base in CSP's export: the clipped layer is dropped
+    (#107)."""
+    from clip_tools.composite.compositor import composite
+
+    grp = group_base_with_clipped_red()
+    base = grp._children[0]
+    base.name = "11"
+    base.parent = types.SimpleNamespace(name="9")
+    base.metadata.layer_folder = 17
+    base.metadata.light_table_info = (
+        b"\x01\x01\x01\x08typename\x06\x00"
+        b"\x01\x0blinklayerid\x06\x01$9cf8ee5e8a-9f4a-fab7-311f-6ce38cec6f"
     )
-    # Outside the inner leaf: nothing (clipped dropped, group empty here).
-    assert alpha[5, 5, 0] == 0.0, f"outside group: transparent; got {alpha[5, 5, 0]}"
+    base._canvas_record = types.SimpleNamespace(
+        onion_skin_use_color=use_color, onion_skin_behind_color=(0, 255, 0)
+    )
+    color, _shape, alpha = composite(grp)
+    assert alpha[15, 15, 0] > 0.9
+    assert color[15, 15, 0] < 0.1, color[15, 15]  # no red, tinted or not
+    assert alpha[5, 5, 0] == 0.0
+
+
+def test_clipping_group_group_base_recolours_source_atop():
+    """A NORMAL, fully opaque folder base is composited source-atop with its
+    clipped layers, as a leaf base is: a semi-transparent
+    black line inside the folder under an opaque red clipped layer is pure
+    red at the line's alpha (#107)."""
+    from clip_tools.composite.compositor import composite
+
+    canvas = (40, 40)
+    line = _mk_leaf_shim(
+        image=_mk_rect(canvas, 10, 10, 20, 20, (0, 0, 0, 153)),
+        bbox_xy=(0, 0),
+        canvas_hw=canvas,
+        layer_id=1,
+    )
+    folder = _mk_group_shim(children=[line], canvas_hw=canvas, layer_id=100)
+    red = _mk_leaf_shim(
+        image=_mk_rect(canvas, 0, 0, 40, 40, (255, 0, 0, 255)),
+        bbox_xy=(0, 0),
+        canvas_hw=canvas,
+        layer_id=2,
+        layer_clip=1,
+    )
+    grp = _mk_group_shim(children=[folder, red], canvas_hw=canvas, layer_id=10)
+    color, _shape, alpha = composite(grp)
+    assert abs(alpha[15, 15, 0] - 0.6) < 0.01, alpha[15, 15, 0]
+    assert color[15, 15, 0] > 0.99 and color[15, 15, 1] < 0.01, color[15, 15]
+    assert alpha[5, 5, 0] == 0.0
+
+
+def test_clipping_group_hidden_group_base_drops_the_clipped_layer():
+    """A hidden folder base draws nothing, so the clipped layer has no
+    shape to clip to and is dropped rather than painted unmasked (#54)."""
+    from clip_tools.composite.compositor import composite
+
+    _color, _shape, alpha = composite(group_base_with_clipped_red(visible=False))
+    assert float(alpha.max()) == 0.0
 
 
 def semi_transparent_line_with_recoloured_copy(clipped_alpha):
@@ -2113,6 +2191,21 @@ def test_parse_light_table_info_full_blob():
     assert info.rotation == 0.0
 
 
+def test_parse_light_table_info_one_byte_short():
+    """CSP stores a short that fits in one byte with a 1-byte length (the
+    light table of a layer at opacity 51 has ``opacity`` = ``13 01 33``)."""
+    from clip_tools.structs.blob_parsers import parse_light_table_info
+
+    blob = (
+        b"\x01\x01\x01\x08typename\x06\x00"
+        b"\x01\x07opacity\x13\x01\x33"
+        b"\x01\x0blinklayerid\x06\x01$9cf8ee5e8a-9f4a-fab7-311f-6ce38cec6f"
+    )
+    info = parse_light_table_info(blob)
+    assert info.opacity == 51
+    assert info.link_layer_id == "9cf8ee5e8a-9f4a-fab7-311f-6ce38cec6f"
+
+
 def test_canvas_record_onion_skin_normalizes_uint32_to_byte():
     """Canvas.OnionSkin*Color* columns are uint32 (0..0xFFFFFFFF); the
     record normalizes them to 0..255 bytes. Checks an observed real-file
@@ -2168,23 +2261,33 @@ def test_onion_skin_tint_fires_only_for_nested_cel_reference():
         b"\x01\x0blinklayerid\x06\x01$9cf8ee5e8a-9f4a-fab7-311f-6ce38cec6f"
     )
 
-    # Nested cel (parent is also a cel): tint fires.
+    # Nested cel folder (parent is also a cel): tint fires.
     parent_cel = types.SimpleNamespace(name="9")
     nested = types.SimpleNamespace(
         name="11",
         parent=parent_cel,
-        metadata=types.SimpleNamespace(light_table_info=lti_blob),
+        metadata=types.SimpleNamespace(light_table_info=lti_blob, layer_folder=17),
         _canvas_record=canvas,
     )
     tint = _onion_skin_tint(nested)
     assert tint == (1.0, 0.0, 0.0)
+
+    # A raster layer named like a cel inside a cel (a drawing copied in to
+    # trace over): CSP does not tint it (#107).
+    nested_raster = types.SimpleNamespace(
+        name="2",
+        parent=parent_cel,
+        metadata=types.SimpleNamespace(light_table_info=lti_blob, layer_folder=0),
+        _canvas_record=canvas,
+    )
+    assert _onion_skin_tint(nested_raster) is None
 
     # Top-level cel (parent is letter group "A"): no tint.
     letter_group = types.SimpleNamespace(name="A")
     top_cel = types.SimpleNamespace(
         name="9",
         parent=letter_group,
-        metadata=types.SimpleNamespace(light_table_info=lti_blob),
+        metadata=types.SimpleNamespace(light_table_info=lti_blob, layer_folder=17),
         _canvas_record=canvas,
     )
     assert _onion_skin_tint(top_cel) is None
@@ -2193,7 +2296,7 @@ def test_onion_skin_tint_fires_only_for_nested_cel_reference():
     no_lti = types.SimpleNamespace(
         name="11",
         parent=parent_cel,
-        metadata=types.SimpleNamespace(light_table_info=None),
+        metadata=types.SimpleNamespace(light_table_info=None, layer_folder=17),
         _canvas_record=canvas,
     )
     assert _onion_skin_tint(no_lti) is None
@@ -2207,7 +2310,9 @@ def test_onion_skin_tint_fires_only_for_nested_cel_reference():
         unlinked = types.SimpleNamespace(
             name="11",
             parent=parent_cel,
-            metadata=types.SimpleNamespace(light_table_info=unlinked_blob),
+            metadata=types.SimpleNamespace(
+                light_table_info=unlinked_blob, layer_folder=17
+            ),
             _canvas_record=canvas,
         )
         assert _onion_skin_tint(unlinked) is None
@@ -2220,7 +2325,7 @@ def test_onion_skin_tint_fires_only_for_nested_cel_reference():
     disabled = types.SimpleNamespace(
         name="11",
         parent=parent_cel,
-        metadata=types.SimpleNamespace(light_table_info=lti_blob),
+        metadata=types.SimpleNamespace(light_table_info=lti_blob, layer_folder=17),
         _canvas_record=canvas_off,
     )
     assert _onion_skin_tint(disabled) is None

@@ -395,7 +395,7 @@ def parse_comp_layer_info(blob: Optional[bytes]) -> Optional[CompLayerInfo]:
 #   type_tag (u8):
 #     0x06  string  — u8 outer length (0=empty); else u8 inner_len + bytes
 #     0x11  bool    — u8 val_len (always 1), 1 byte
-#     0x13  short   — u8 val_len (always 2), u16 BE
+#     0x13  short   — u8 val_len (1 or 2: small values are stored in 1 byte), BE
 #     0x15  double  — u8 val_len (always 8), f64 BE
 #   value
 #
@@ -509,8 +509,8 @@ def _lti_parse_field(blob: bytes, off: int):
         return None
     if type_tag == _LTI_TYPE_BOOL and val_len >= 1:
         return (key, bool(blob[off]), off + val_len)
-    if type_tag == _LTI_TYPE_SHORT and val_len == 2:
-        return (key, struct.unpack(">H", blob[off : off + 2])[0], off + val_len)
+    if type_tag == _LTI_TYPE_SHORT and val_len in (1, 2):
+        return (key, int.from_bytes(blob[off : off + val_len], "big"), off + val_len)
     if type_tag == _LTI_TYPE_DOUBLE and val_len == 8:
         return (key, struct.unpack(">d", blob[off : off + 8])[0], off + val_len)
     if type_tag == _LTI_TYPE_STRING:
