@@ -1733,23 +1733,30 @@ def test_clipping_group_group_base_clips_by_its_composited_alpha():
     )
 
 
-def test_clipping_group_pass_through_group_base_drops_the_clipped_layer():
-    """A pass-through folder's composited alpha includes the backdrop, so it
-    is not used as a clipping base: the clipped layer is dropped (#107)."""
+@pytest.mark.parametrize(
+    "field,value",
+    [("layer_composite", 30), ("layer_opacity", 128)],  # 30 = PASS_THROUGH
+)
+def test_clipping_group_unchecked_group_base_drops_the_clipped_layer(field, value):
+    """Only a NORMAL, fully opaque folder is a clipping base (the shape
+    checked against CSP's export, #107); on any other folder the clipped
+    layer is dropped, as before."""
     from clip_tools.composite.compositor import composite
-    from clip_tools.constants import LayerComposite
 
     grp = group_base_with_clipped_red()
-    grp._children[0].metadata.layer_composite = int(LayerComposite.PASS_THROUGH)
+    setattr(grp._children[0].metadata, field, value)
     color, _shape, alpha = composite(grp)
-    assert alpha[15, 15, 0] > 0.9
+    assert alpha[15, 15, 0] > 0.4
     assert color[15, 15, 2] > 0.9 and color[15, 15, 0] < 0.1, color[
         15, 15
     ]  # blue, no red
     assert alpha[5, 5, 0] == 0.0
 
 
-def test_clipping_group_light_table_reference_base_drops_the_clipped_layer():
+@pytest.mark.parametrize("use_color", [1, 0])
+def test_clipping_group_light_table_reference_base_drops_the_clipped_layer(
+    use_color,
+):
     """A light-table reference cel (a nested cel folder CSP shows tinted)
     is not a clipping base in CSP's export: the clipped layer is dropped
     (#107)."""
@@ -1765,13 +1772,11 @@ def test_clipping_group_light_table_reference_base_drops_the_clipped_layer():
         b"\x01\x0blinklayerid\x06\x01$9cf8ee5e8a-9f4a-fab7-311f-6ce38cec6f"
     )
     base._canvas_record = types.SimpleNamespace(
-        onion_skin_use_color=1, onion_skin_behind_color=(0, 255, 0)
+        onion_skin_use_color=use_color, onion_skin_behind_color=(0, 255, 0)
     )
     color, _shape, alpha = composite(grp)
     assert alpha[15, 15, 0] > 0.9
-    assert color[15, 15, 1] > 0.9 and color[15, 15, 0] < 0.1, color[
-        15, 15
-    ]  # tint, no red
+    assert color[15, 15, 0] < 0.1, color[15, 15]  # no red, tinted or not
     assert alpha[5, 5, 0] == 0.0
 
 

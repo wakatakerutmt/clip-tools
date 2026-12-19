@@ -97,12 +97,13 @@ def composite(
     # CSP clipping-group (「下のレイヤーでクリッピング」, layer_clip=1): a
     # clipped sibling draws only where the most recent non-clipped sibling
     # (the chain base) has alpha; a folder base clips by its composited
-    # alpha. A NORMAL, fully opaque leaf base whose shown clipped layers are
+    # alpha (only in the shape checked against CSP: ``_clips_by_folder_alpha``).
+    # A NORMAL, fully opaque leaf base whose shown clipped layers are
     # all NORMAL leaves is composited as CSP does (``apply_clipping_chain``).
     # Otherwise each clipped layer is masked by the base's alpha and blended
     # over what is below. Without a chain base — clipped at the top of a
-    # group, or after a hidden or pass-through folder or a light-table
-    # reference cel — drop the clipped layer rather than paint it unmasked (which leaks its full
+    # group, or after a hidden folder or one of an unchecked shape — drop
+    # the clipped layer rather than paint it unmasked (which leaks its full
     # source across the canvas; see Issue #54).
     clip_mask_source: Optional[np.ndarray] = None
     i = 0
@@ -124,15 +125,7 @@ def composite(
             extra_shape_mask=clip_mask_source if is_clipped else None,
         )
         if not is_clipped:
-            if _is_group(layer) and (
-                _blend_mode(layer) == LayerComposite.PASS_THROUGH
-                or _onion_skin_tint(layer) is not None
-            ):
-                # A pass-through folder's composited alpha includes what is
-                # below it, and CSP's clipping onto one is not checked yet. A
-                # light-table reference cel is shown tinted, apart from the
-                # drawing: CSP draws nothing clipped onto it (checked against
-                # CSP's export, #107).
+            if _is_group(layer) and not _clips_by_folder_alpha(compositor, layer):
                 clip_mask_source = None
             else:
                 clip_mask_source = (
@@ -319,16 +312,8 @@ class Compositor:
         shape = alpha.copy()  # Leaves: shape == alpha before opacity.
         if raster is not None:
             color = apply_layer_color(layer, color)
-        # Apply CSP light-table / onion-skin tint when both conditions hold:
-        # the layer is marked as a light-table reference (has
-        # `light_table_info` metadata) and the canvas has tinting enabled
-        # (`OnionSkinUseColor=1`). Issue #61 — CSP's PSD export bakes this
-        # tint into the raster, so clip-tools must apply it to match.
-        tint = _onion_skin_tint(layer)
-        if tint is not None:
-            color = np.broadcast_to(
-                np.asarray(tint, dtype=np.float32), color.shape
-            ).copy()
+        # The light-table tint goes on nested cel folders only
+        # (``_get_group``): CSP does not tint a leaf (#107).
         return color, shape, alpha
 
     def _get_group(
@@ -697,6 +682,34 @@ def _is_nested_cel_reference(layer) -> bool:
     return True
 
 
+def _is_light_table_reference(layer) -> bool:
+    """True for a nested cel folder registered to a light table: it carries
+    ``light_table_info`` that links to a reference layer. CSP also writes a
+    light_table_info record on ordinary cels that are not registered to any
+    light table: it then has no ``linklayerid``, so a non-empty blob is not
+    enough."""
+    lti_bytes = getattr(getattr(layer, "metadata", None), "light_table_info", None)
+    if not lti_bytes:
+        return False
+    info = parse_light_table_info(lti_bytes)
+    if info is None or not info.link_layer_id:
+        return False
+    return _is_nested_cel_reference(layer)
+
+
+def _clips_by_folder_alpha(compositor, folder) -> bool:
+    """Whether the layers clipped onto ``folder`` are masked by its
+    composited alpha. Only the shape checked against CSP's export (#107): a
+    NORMAL, fully opaque folder. A light-table reference cel is shown apart
+    from the drawing and CSP draws nothing clipped onto it. Otherwise the
+    clipped layers are dropped, as before."""
+    return (
+        _blend_mode(folder) == LayerComposite.NORMAL
+        and compositor._get_const(folder) == (1.0, 1.0)
+        and not _is_light_table_reference(folder)
+    )
+
+
 def _onion_skin_tint(layer) -> Optional[Tuple[float, float, float]]:
     """Return the CSP onion-skin/light-table tint color for ``layer`` as
     float32 RGB (0..1), or ``None`` if no tint applies.
@@ -717,21 +730,12 @@ def _onion_skin_tint(layer) -> Optional[Tuple[float, float, float]]:
     references and the only one the Issue #61 regression exercises — is
     used as the default (Issue #61 Phase A).
     """
-    lti_bytes = getattr(getattr(layer, "metadata", None), "light_table_info", None)
-    if not lti_bytes:
-        return None
-    # CSP also writes a light_table_info record on ordinary cels that are
-    # not registered to any light table: it then has no ``linklayerid``.
-    # Those cels are not tinted, so a non-empty blob is not enough.
-    info = parse_light_table_info(lti_bytes)
-    if info is None or not info.link_layer_id:
+    if not _is_light_table_reference(layer):
         return None
     canvas = getattr(layer, "_canvas_record", None)
     if canvas is None:
         return None
     if int(getattr(canvas, "onion_skin_use_color", 0) or 0) != 1:
-        return None
-    if not _is_nested_cel_reference(layer):
         return None
     rgb = getattr(canvas, "onion_skin_behind_color", None)
     if not rgb or len(rgb) != 3:
