@@ -95,15 +95,15 @@ def composite(
     )
     target = group._children if (_is_group(group) and not as_layer) else [group]
     # CSP clipping-group (「下のレイヤーでクリッピング」, layer_clip=1): a
-    # clipped sibling draws only where the most recent non-clipped leaf
-    # sibling (the chain base) has alpha. A NORMAL, fully opaque leaf base
+    # clipped sibling draws only where the most recent non-clipped sibling
+    # (the chain base) has alpha; a folder base clips by its composited alpha. A NORMAL, fully opaque leaf base
     # whose shown clipped layers are all NORMAL leaves is composited as CSP
     # does (``apply_clipping_chain``).
     # Otherwise each clipped layer is masked by the base's alpha and blended
-    # over what is below. Without a leaf chain base — clipped at the top of a
-    # group, or after a group sibling — drop the clipped layer rather than
+    # over what is below. Without a chain base — clipped at the top of a
+    # group, or after a hidden folder — drop the clipped layer rather than
     # paint it unmasked (which leaks its full source across the canvas; see
-    # Issue #54 and the mon_01_252 A9/A10 regression).
+    # Issue #54).
     clip_mask_source: Optional[np.ndarray] = None
     i = 0
     while i < len(target):
@@ -119,13 +119,13 @@ def composite(
         i += 1
         if is_clipped and clip_mask_source is None:
             continue
-        compositor.apply(
+        drawn = compositor.apply(
             layer,
             extra_shape_mask=clip_mask_source if is_clipped else None,
         )
         if not is_clipped:
             clip_mask_source = (
-                None if _is_group(layer) else compositor._own_alpha(layer)
+                drawn if drawn is not None else compositor._own_alpha(layer)
             )
     return compositor.finish()
 
@@ -203,9 +203,14 @@ class Compositor:
             self._alpha = alpha.copy()
 
     # ---- Public: apply one child ---------------------------------------
-    def apply(self, layer, extra_shape_mask: Optional[np.ndarray] = None) -> None:
+    def apply(
+        self, layer, extra_shape_mask: Optional[np.ndarray] = None
+    ) -> Optional[np.ndarray]:
+        """Composite ``layer`` and return its own source alpha (a folder's
+        composited alpha), before masks and opacity: the clipping-chain mask
+        for the clipped siblings above it. None when nothing was drawn."""
         if not self.is_shown(layer):
-            return
+            return None
 
         knockout = False  # clip-tools has no knockout tag yet; always False.
 
@@ -215,8 +220,9 @@ class Compositor:
             color, shape, alpha = self._get_object(layer)
 
         if color is None:
-            return
+            return None
         warn_unsupported(layer)
+        source_alpha = alpha
 
         shape_mask, opacity_mask = self._get_mask(layer)
         # Clipping-chain mask from the caller (composite() iteration).
@@ -233,6 +239,7 @@ class Compositor:
             _blend_mode(layer),
             knockout,
         )
+        return source_alpha
 
     def apply_clipping_chain(self, base, clipped) -> bool:
         """Composite a leaf ``base`` with the leaves ``clipped`` onto it.
@@ -659,9 +666,14 @@ def _is_nested_cel_reference(layer) -> bool:
     `light_table_info` too, but as *metadata about their own references*,
     not as content to be tinted. Those render normally.
 
-    Heuristic: both this layer and its parent have cel-style names
-    (match ``_CEL_NAME_PREFIX`` = starts with a digit).
+    Heuristic: this layer is a folder, and both it and its parent have
+    cel-style names (match ``_CEL_NAME_PREFIX`` = starts with a digit). A
+    raster layer named like a cel inside a cel (a drawing copied in at a low
+    opacity to trace over) is part of the cel's own drawing: CSP does not tint
+    it (checked against CSP's export, #107).
     """
+    if not _is_group(layer):
+        return False
     name = getattr(layer, "name", None)
     if not name or not _CEL_NAME_PREFIX.match(name):
         return False
