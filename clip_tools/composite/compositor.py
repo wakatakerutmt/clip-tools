@@ -206,6 +206,13 @@ class Compositor:
     def apply(self, layer, extra_shape_mask: Optional[np.ndarray] = None) -> None:
         if not self.is_shown(layer):
             return
+        features = unsupported_features(layer)
+        if features:
+            logger.warning(
+                "Layer %r uses %s, which clip-tools does not draw; it may differ from CSP",
+                getattr(layer, "name", None),
+                " and ".join(features),
+            )
 
         knockout = False  # clip-tools has no knockout tag yet; always False.
 
@@ -506,6 +513,19 @@ class Compositor:
 # ---------------------------------------------------------------------------
 # clip-tools layer adapters
 # ---------------------------------------------------------------------------
+
+
+def unsupported_features(layer) -> list:
+    """CSP features ``layer`` uses that clip-tools does not draw (#103): layer
+    keyframes (#104) and layer effects (#105)."""
+    meta = getattr(layer, "metadata", None)
+    flags = (
+        ("layer keyframes", "timeline_layer_keyframe_enabled"),
+        ("layer effects", "layer_effect_attached"),
+    )
+    return [
+        name for name, attr in flags if float(getattr(meta, attr, None) or 0.0) == 1.0
+    ]
 
 
 def _is_group(layer) -> bool:

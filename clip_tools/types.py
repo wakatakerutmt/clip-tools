@@ -314,6 +314,31 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         # type. Both are workflow/export-targeting metadata, not render inputs.
         "OutputAttribute",
         "ComicStoryInfoType",
+        # Data of features clip-tools cannot draw yet. The compositor warns when
+        # a layer using them is composited (`unsupported_features`, #103).
+        # Layer keyframes (#104): the image, bounds and opacity before the
+        # keyframes move the layer.
+        "TimeLineOriginalMipmap",
+        "TimeLineRenderOriginalLeft",
+        "TimeLineRenderOriginalTop",
+        "TimeLineRenderOriginalRight",
+        "TimeLineRenderOriginalBottom",
+        "TimeLineRenderOriginalOffsetX",
+        "TimeLineRenderOriginalOffsetY",
+        "TimeLineRenderExtentLeft",
+        "TimeLineRenderExtentTop",
+        "TimeLineRenderExtentRight",
+        "TimeLineRenderExtentBottom",
+        "TimeLineOriginalLayerOpacity",
+        # Layer effects (#105): the settings of each effect, and how CSP renders
+        # them. `LayerEffectAttached` itself is a LayerRecord field.
+        "LayerEffectInfo",
+        "EffectLayerRenderType",
+        "EffectRenderType",
+        "EffectReferAreaType",
+        "EffectSetUpdateRectType",
+        "EffectOffscreenFixType",
+        "EffectOffscreenMoveType",
         # 参照レイヤー flag (1 on reference layers, NULL elsewhere). It only
         # tells fill tools which lines to look at, not a render input (#101).
         "ReferLayer",
@@ -397,6 +422,7 @@ _LAYER_RECORD_FIELD_TO_COLUMN = {
     "animation_cel_current_uuid": "AnimationCelCurrentUuid",
     "timeline_layer_keyframe_enabled": "TimeLineLayerKeyFrameEnabled",
     "timeline_render_fix_aspect_ratio": "TimeLineRenderFixAspectRatio",
+    "layer_effect_attached": "LayerEffectAttached",
     "material_content_type": "MaterialContentType",
     "ruler_range": "RulerRange",
     "guide_move": "GuideMove",
@@ -522,6 +548,8 @@ class LayerRecord:
     animation_cel_current_uuid: Optional[str] = None
     timeline_layer_keyframe_enabled: Optional[float] = None
     timeline_render_fix_aspect_ratio: Optional[float] = None
+    # 1 when the layer has layer effects (#105), which clip-tools does not draw
+    layer_effect_attached: Optional[float] = None
 
     # --- Misc ---
     material_content_type: Optional[float] = None
@@ -693,6 +721,7 @@ class LayerRecord:
             animation_cel_current_uuid=opt_str("AnimationCelCurrentUuid"),
             timeline_layer_keyframe_enabled=opt_float("TimeLineLayerKeyFrameEnabled"),
             timeline_render_fix_aspect_ratio=opt_float("TimeLineRenderFixAspectRatio"),
+            layer_effect_attached=opt_float("LayerEffectAttached"),
             material_content_type=opt_float("MaterialContentType"),
             ruler_range=opt_float("RulerRange"),
             guide_move=opt_float("GuideMove"),
