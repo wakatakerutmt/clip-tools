@@ -109,11 +109,32 @@ def test_edge_coverage_reaches_width_plus_reach():
     assert _edge_coverage(np.zeros((3, 3), np.float32), 3.0).max() == 0.0
 
 
-def make_layer(blob, rgba, folder=0):
+def test_new_render_coverage_fades_from_every_pixel_with_alpha():
+    """A newer CSP (``LayerEffectEdgeNewRender`` = 1, #112) measures from every
+    pixel with any alpha, reaches further from opaque ones, and fades out over
+    1 / 0.6 px: coverage is ``0.6 * (width + 0.9 + 0.9 * alpha - distance)``."""
+    # the opaque pixel comes first by rows, the faint one first by columns
+    alpha = np.zeros((3, 30), np.float32)
+    alpha[0, 20] = 1.0
+    alpha[2, 5] = 0.1  # ignored by the older border (alpha < 0.5)
+    cover = _edge_coverage(alpha, 2.0, new_render=True)
+    assert cover[0, 18:23].tolist() == [1.0] * 5  # 0.6 * (3.8 - 2) > 1
+    assert cover[0, 17] == pytest.approx(0.6 * 0.8)  # 3 px from the opaque pixel
+    assert cover[0, 16] == 0.0
+    assert cover[2, 4:7].tolist() == [1.0] * 3  # 0.6 * (2.99 - 1) > 1
+    assert cover[2, 3] == pytest.approx(0.6 * 0.99)
+    assert cover[2, 2] == 0.0
+    assert _edge_coverage(alpha, 2.0)[2, :12].max() == 0.0
+    # a diagonal neighbour: the exact distance sqrt(5), not the 5x5 mask's 2.197
+    assert cover[2, 19] == pytest.approx(0.6 * (3.8 - np.sqrt(5)), abs=1e-5)
+
+
+def make_layer(blob, rgba, folder=0, new_render=None):
     meta = types.SimpleNamespace(
         timeline_layer_keyframe_enabled=None,
         layer_effect_attached=1.0,
         layer_effect_info=blob,
+        layer_effect_edge_new_render=new_render,
         layer_folder=folder,
         layer_composite=0,
         layer_color_type_index=None,
@@ -189,3 +210,13 @@ def test_a_border_spreads_past_a_raster_cropped_to_its_pixels():
     comp = Compositor((0, 0, 12, 1), None, None, isolated=True)
     _, _, alpha = comp._get_object(layer)
     assert alpha[0, :, 0].tolist() == [0.0, 0.5] + [1.0] * 7 + [0.5, 0.0, 0.0]
+
+
+def test_the_new_render_flag_picks_the_newer_border():
+    comp = Compositor((0, 0, 20, 1), None, None, isolated=True)
+    faint = red_dot()
+    faint[0, 5, 3] = 100  # alpha < 0.5: the older border ignores the pixel
+    old = comp._get_object(make_layer(effect_blob(), faint))[2][0, :, 0]
+    new = comp._get_object(make_layer(effect_blob(), faint, new_render=1.0))[2][0, :, 0]
+    assert old[4] == 0.0
+    assert new[4] == 1.0

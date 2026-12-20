@@ -25,3 +25,10 @@ def test_unknown_column_still_raises(test000_clip):
     row["NoSuchColumn"] = 1
     with pytest.raises(ValueError, match="NoSuchColumn"):
         LayerRecord.from_row(row)
+
+
+def test_layer_effect_edge_new_render_is_read(test000_clip):
+    """A newer CSP marks the フチ it draws the newer way (#112)."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["LayerEffectEdgeNewRender"] = 1
+    assert LayerRecord.from_row(row).layer_effect_edge_new_render == 1.0
