@@ -46,7 +46,15 @@ EFFECT_COLUMNS = {
 }
 
 
-@pytest.mark.parametrize("columns", [KEYFRAME_COLUMNS, EFFECT_COLUMNS])
+# an audio layer (#113): the sound sits in the file's object bank
+AUDIO_COLUMNS = {
+    "AudioLayer": 1,
+    "BankItemUuid": "2f6c1b52-0000-4000-8000-000000000000",
+    "FirstLayerObject": 4,
+}
+
+
+@pytest.mark.parametrize("columns", [KEYFRAME_COLUMNS, EFFECT_COLUMNS, AUDIO_COLUMNS])
 def test_a_layer_with_the_columns_loads(test000_clip, columns):
     row = list(test000_clip)[0]._record.iloc[0].copy()
     for name, value in columns.items():
@@ -62,10 +70,13 @@ def test_layer_effect_attached_is_read(test000_clip):
     assert plain.layer_effect_attached is None
 
 
-def make_layer(keyframes=None, effect=None, visible=True, layer_id=7, alpha=255):
+def make_layer(
+    keyframes=None, effect=None, visible=True, layer_id=7, alpha=255, audio=None
+):
     meta = types.SimpleNamespace(
         timeline_layer_keyframe_enabled=keyframes,
         layer_effect_attached=effect,
+        audio_layer=audio,
         layer_folder=0,
         layer_composite=0,
     )
@@ -90,6 +101,20 @@ def test_unsupported_features_names_what_the_layer_uses():
         "layer effects"
     ]  # any non-zero
     assert unsupported_features(types.SimpleNamespace()) == []
+
+
+def test_an_audio_layers_keyframes_are_not_reported():
+    """Keyframes on an audio layer (#113) change its sound, not the picture."""
+    assert unsupported_features(make_layer(keyframes=1.0, audio=1.0)) == []
+    assert unsupported_features(make_layer(keyframes=1.0, audio=0.0)) == [
+        "layer keyframes"
+    ]
+
+
+def test_audio_layer_is_read(test000_clip):
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["AudioLayer"] = 1
+    assert LayerRecord.from_row(row).audio_layer == 1.0
 
 
 def warnings_of(caplog):
