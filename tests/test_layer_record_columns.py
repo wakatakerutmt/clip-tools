@@ -63,3 +63,10 @@ def test_layer_mask_extent_is_ignored(test000_clip):
     for side, value in zip(("Left", "Top", "Right", "Bottom"), (990, 726, 1460, 1299)):
         row[f"TimeLineMaskExtent{side}"] = value
     assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
+def test_ruler_index_is_ignored(test000_clip):
+    """A layer with a ruler (定規) attached points at the ruler's shape (#149)."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["RulerVectorIndex"] = 264
+    assert LayerRecord.from_row(row).layer_name == row["LayerName"]
