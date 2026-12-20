@@ -353,6 +353,12 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         "TimeLineRenderExtentRight",
         "TimeLineRenderExtentBottom",
         "TimeLineOriginalLayerOpacity",
+        # Layer masks (#120): the box the mask covers (#134). Only the mask's
+        # drawing could use it, and masks are not drawn.
+        "TimeLineMaskExtentLeft",
+        "TimeLineMaskExtentTop",
+        "TimeLineMaskExtentRight",
+        "TimeLineMaskExtentBottom",
         # Layer effects (#105): how CSP renders them. `LayerEffectAttached` and
         # `LayerEffectInfo` (the settings) are LayerRecord fields.
         "EffectLayerRenderType",
