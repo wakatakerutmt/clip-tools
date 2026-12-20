@@ -12,6 +12,7 @@ import types
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from clip_tools.api.clip_layer import ClipLayer
 from clip_tools.composite.compositor import _leaf_raster
@@ -242,3 +243,130 @@ def test_a_missing_text_string_reads_as_nan_without_failing(caplog):
     add_text_layers(raster, df, CANVAS)
     assert 7 not in raster and 8 in raster
     assert "Could not draw" not in caplog.text
+
+
+def length_prefixed_records(*items: bytes) -> bytes:
+    return b"".join(struct.pack("<I", len(i)) + i for i in items)
+
+
+def test_every_text_block_is_drawn(caplog):
+    """The blocks after the first, each in its own box, are drawn too (#135)."""
+    df = pd.DataFrame(
+        {
+            "MainId": [7],
+            "TextLayerAttributes": [_blob(bbox=(10, 10, 60, 40))],
+            "TextLayerString": ["あ".encode()],
+            "TextLayerStringArray": [
+                length_prefixed_records("い".encode(), "う".encode())
+            ],
+            "TextLayerAttributesArray": [
+                length_prefixed_records(
+                    _blob(bbox=(80, 10, 130, 40)), _blob(bbox=(140, 70, 190, 100))
+                )
+            ],
+        }
+    )
+    raster = {}
+    add_text_layers(raster, df, CANVAS)
+    alpha = raster[7].image[..., 3]
+    for x0, y0, x1, y1 in [(10, 10, 60, 40), (80, 10, 130, 40), (140, 70, 190, 100)]:
+        assert alpha[y0:y1, x0:x1].any()
+    assert not alpha[50:65].any()  # nothing between the boxes
+    assert "several text blocks" not in caplog.text
+
+
+def test_length_prefixed_splits_records():
+    from clip_tools.structs.text_attributes import split_length_prefixed
+
+    records = length_prefixed_records(b"ab", b"", b"cde")
+    assert split_length_prefixed(records) == [b"ab", b"", b"cde"]
+    with pytest.raises(ValueError):
+        split_length_prefixed(records[:-1])
+    with pytest.raises(ValueError):
+        split_length_prefixed(records + b"\x00\x00")
+
+
+def test_an_unreadable_block_leaves_the_others(caplog):
+    """A block after the first that cannot be read is left out with a warning;
+    the first block is still drawn."""
+    df = pd.DataFrame(
+        {
+            "MainId": [7],
+            "TextLayerAttributes": [_blob(bbox=(10, 10, 60, 40))],
+            "TextLayerString": ["あ".encode()],
+            "TextLayerStringArray": [
+                length_prefixed_records("い".encode(), "う".encode())
+            ],
+            "TextLayerAttributesArray": [
+                length_prefixed_records(b"broken", _blob(bbox=(140, 70, 190, 100)))
+            ],
+        }
+    )
+    raster = {}
+    add_text_layers(raster, df, CANVAS)
+    alpha = raster[7].image[..., 3]
+    assert alpha[10:40, 10:60].any() and alpha[70:100, 140:190].any()
+    assert "could not read a text block" in caplog.text
+
+
+def test_a_block_that_is_not_utf8_leaves_the_others(caplog):
+    df = pd.DataFrame(
+        {
+            "MainId": [7],
+            "TextLayerAttributes": [_blob(bbox=(10, 10, 60, 40))],
+            "TextLayerString": ["あ".encode()],
+            "TextLayerStringArray": [length_prefixed_records(b"\xff\xfe")],
+            "TextLayerAttributesArray": [
+                length_prefixed_records(_blob(bbox=(80, 10, 130, 40)))
+            ],
+        }
+    )
+    raster = {}
+    add_text_layers(raster, df, CANVAS)
+    assert raster[7].image[10:40, 10:60, 3].any()
+    assert "could not read a text block" in caplog.text
+
+
+def test_a_lone_block_list_warns(caplog):
+    df = pd.DataFrame(
+        {
+            "MainId": [7],
+            "TextLayerAttributes": [_blob(bbox=(10, 10, 60, 40))],
+            "TextLayerString": ["あ".encode()],
+            "TextLayerStringArray": [length_prefixed_records("い".encode())],
+            "TextLayerAttributesArray": [None],
+        }
+    )
+    raster = {}
+    add_text_layers(raster, df, CANVAS)
+    assert raster[7].image[10:40, 10:60, 3].any()
+    assert "1 texts and 0 settings" in caplog.text
+
+
+def test_unequal_block_lists_warn(caplog):
+    df = pd.DataFrame(
+        {
+            "MainId": [7],
+            "TextLayerAttributes": [_blob(bbox=(10, 10, 60, 40))],
+            "TextLayerString": ["あ".encode()],
+            "TextLayerStringArray": [
+                length_prefixed_records("い".encode(), "う".encode())
+            ],
+            "TextLayerAttributesArray": [
+                length_prefixed_records(_blob(bbox=(80, 10, 130, 40)))
+            ],
+        }
+    )
+    raster = {}
+    add_text_layers(raster, df, CANVAS)
+    assert raster[7].image[10:40, 80:130, 3].any()
+    assert "2 texts and 1 settings" in caplog.text
+
+
+def test_over_keeps_what_the_top_does_not_cover():
+    from clip_tools.text_render import over
+
+    top = np.zeros((1, 2, 4), np.uint8)
+    top[0, 0] = (255, 0, 0, 255)
+    bottom = np.full((1, 2, 4), (0, 0, 255, 255), np.uint8)
+    assert over(top, bottom).tolist() == [[[255, 0, 0, 255], [0, 0, 255, 255]]]

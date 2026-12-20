@@ -18,10 +18,15 @@ What was checked against CSP (text layers that do keep a raster, and CSP
   name Arial Black there and a mincho as the default).
 - A trailing line break does not add a line to the box.
 
+A layer can hold several text blocks, each with its own box (#135): the
+first in ``TextLayerString`` / ``TextLayerAttributes``, the others in
+``TextLayerStringArray`` / ``TextLayerAttributesArray``, as records of a
+u32 little-endian length and that many bytes. Each block is drawn as above
+and laid over the ones before it.
+
 Not handled (no sample yet): rotated or skewed boxes are drawn level in
-their bounding box, several text blocks in one layer draw only the first,
-and only the first font style's font, weight and colour are used. Each of
-these logs a warning.
+their bounding box, and only the first font style's font, weight and colour
+are used. Each of these logs a warning.
 
 Glyph shapes follow whichever font is installed. The CSP font is used when
 the system has it (the Japanese Windows fonts on the machines that export);
@@ -45,7 +50,11 @@ from PIL import Image, ImageDraw, ImageFont
 import pandas as pd
 
 from clip_tools.constants import TextAlignmentType, TextStylingType, TextWindowType
-from clip_tools.structs.text_attributes import TextAttributes, process_text_attributes
+from clip_tools.structs.text_attributes import (
+    TextAttributes,
+    process_text_attributes,
+    split_length_prefixed,
+)
 from clip_tools.types import LayerEntry
 
 logger = logging.getLogger(__name__)
@@ -336,6 +345,57 @@ def render_text(
     return canvas
 
 
+def text_blocks(row, layer_label) -> List[Tuple[str, TextAttributes]]:
+    """(text, attributes) of each text block of a text layer row (#135). A
+    block after the first that cannot be read is left out with a warning."""
+    text = cell(row, "TextLayerString", b"")
+    if isinstance(text, bytes):
+        text = text.decode("utf-8")
+    blocks = [(text, process_text_attributes(row["TextLayerAttributes"]))]
+    strings = cell(row, "TextLayerStringArray")
+    attributes = cell(row, "TextLayerAttributesArray")
+    if strings is None and attributes is None:
+        return blocks
+    try:
+        texts = split_length_prefixed(strings or b"")
+        settings = split_length_prefixed(attributes or b"")
+    except ValueError:
+        logger.warning("Text layer %s: could not split its text blocks", layer_label)
+        return blocks
+    if len(texts) != len(settings):
+        logger.warning(
+            "Text layer %s has %d texts and %d settings for its other blocks",
+            layer_label,
+            len(texts),
+            len(settings),
+        )
+    for t, a in zip(texts, settings):
+        try:
+            blocks.append((t.decode("utf-8"), process_text_attributes(a)))
+        except Exception:
+            logger.warning(
+                "Text layer %s: could not read a text block", layer_label, exc_info=True
+            )
+    return blocks
+
+
+def over(top: np.ndarray, bottom: np.ndarray) -> np.ndarray:
+    """RGBA uint8 ``top`` laid over ``bottom`` (straight alpha), in place in
+    ``bottom``; only the box where ``top`` has ink is blended."""
+    ys, xs = np.nonzero(top[..., 3])
+    if len(ys) == 0:
+        return bottom
+    box = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+    t, b = top[box], bottom[box]
+    ta = t[..., 3:].astype(np.float32) / 255
+    ba = b[..., 3:].astype(np.float32) / 255
+    alpha = ta + ba * (1 - ta)
+    rgb = (t[..., :3] * ta + b[..., :3] * ba * (1 - ta)) / np.maximum(alpha, 1e-6)
+    out = np.concatenate([rgb, alpha * 255], axis=2)
+    bottom[box] = np.clip(np.round(out), 0, 255).astype(np.uint8)
+    return bottom
+
+
 def cell(row, column, default=None):
     value = row.get(column)
     if value is None or (not isinstance(value, (bytes, str)) and pd.isna(value)):
@@ -358,20 +418,16 @@ def add_text_layers(raster, layer_df, canvas_size, touched_layer_ids=None) -> No
         if lid in raster or (touched is not None and lid not in touched):
             continue
         try:
-            attrs = process_text_attributes(row["TextLayerAttributes"])
-            text = cell(row, "TextLayerString", b"")
-            if isinstance(text, bytes):
-                text = text.decode("utf-8")
-            if cell(row, "TextLayerStringArray") is not None:
-                logger.warning(
-                    "Text layer %s has several text blocks; drawing the first", lid
-                )
-            warn_unsupported(attrs, lid)
             offset = (
                 int(cell(row, "LayerOffsetX", 0)),
                 int(cell(row, "LayerOffsetY", 0)),
             )
-            image = render_text(text, attrs, canvas_size, offset)
+            image = None
+            for text, attrs in text_blocks(row, lid):
+                warn_unsupported(attrs, lid)
+                drawn = render_text(text, attrs, canvas_size, offset)
+                if drawn is not None:
+                    image = drawn if image is None else over(drawn, image)
         except Exception:
             logger.warning("Could not draw text layer %s", lid, exc_info=True)
             continue

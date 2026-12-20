@@ -543,3 +543,19 @@ def process_text_layer_add_attributes(blob: bytes) -> TextAttributes:
             f"body bytes available={len(blob) - 4}"
         )
     return process_text_attributes(blob[4:])
+
+
+def split_length_prefixed(blob: bytes) -> List[bytes]:
+    """The records of a text layer's ``TextLayerStringArray`` /
+    ``TextLayerAttributesArray`` (#135): each a u32 little-endian length, then
+    that many bytes. Bytes that do not make whole records raise ValueError."""
+    out, pos = [], 0
+    while pos + 4 <= len(blob):
+        (n,) = struct.unpack_from("<I", blob, pos)
+        if pos + 4 + n > len(blob):
+            raise ValueError(f"text block record of {n} bytes runs past the end")
+        out.append(blob[pos + 4 : pos + 4 + n])
+        pos += 4 + n
+    if pos != len(blob):
+        raise ValueError(f"{len(blob) - pos} bytes after the last text block record")
+    return out
