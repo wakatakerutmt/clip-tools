@@ -123,3 +123,19 @@ def test_selection_layer_columns_are_ignored(test000_clip):
     row["SelectAreaLayerInfo"] = 1
     row["SelectAreaQuickMask"] = 0
     assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
+@pytest.mark.parametrize(
+    "layer_type, shown", [(513, False), (515, False), (1, True), (512, True)]
+)
+def test_a_selection_layer_is_not_drawn(layer_type, shown):
+    """CSP never exports a selection layer, even when it is shown (#150); its
+    masked form (bit 1 set) neither. Other layers are drawn as before."""
+    from types import SimpleNamespace
+
+    from clip_tools.composite.compositor import Compositor
+
+    layer = SimpleNamespace(
+        visible=True, metadata=SimpleNamespace(layer_type=layer_type)
+    )
+    assert Compositor((0, 0, 1, 1), None, None, isolated=True).is_shown(layer) is shown
