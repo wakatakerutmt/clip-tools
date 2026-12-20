@@ -181,6 +181,10 @@ def parse_font_style_block(blob: bytes, pos: int) -> Tuple[FontStyleBlock, int]:
     pos += 4
 
     unconsumed: Optional[bytes] = None
+    if pos > body_end:
+        raise ValueError(
+            f"Text font style record runs {pos - body_end} bytes past its end"
+        )
     if pos != body_end:
         unconsumed = bytes(blob[pos:body_end])
         pos = body_end
