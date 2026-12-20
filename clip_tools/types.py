@@ -19,11 +19,17 @@ class LayerEntry:
     offset, when set, is the canvas position of the image's top-left, which
     may be fractional; otherwise the layer's ``bbox`` places it. Set for a
     layer that its keyframes move (clip_tools.layer_keyframes).
+
+    original is set when the image is an image material's image at its
+    original size (ResizableOriginalMipmap): the compositor places it by the
+    material's ResizableImageInfo (#115). The image CSP drew on the canvas
+    (LayerRenderMipmap) is already placed (#121).
     """
 
     type: str
     image: np.ndarray
     offset: Optional[Tuple[float, float]] = None
+    original: bool = False
 
 
 @dataclass

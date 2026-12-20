@@ -744,11 +744,15 @@ def image_material_transform(layer) -> Optional[np.ndarray]:
     layer's offset. Maps pixel centres, while the info maps the image's
     corners. None when the image is not moved or resized (it is placed as
     before), or when the info cannot be used: unreadable, collapsed to a line
-    or a point, or for an image of another size than the stored one."""
+    or a point, or for an image of another size than the stored one, and for
+    the image CSP drew on the canvas, which is already placed (#121)."""
     meta = layer.metadata
     blob = getattr(meta, "resizable_image_info", None)
     if blob is None:
         return None
+    entry = layer._raster.get(layer.layer_id)
+    if not getattr(entry, "original", False):
+        return None  # the image CSP drew is already placed (#121)
     raster = _leaf_raster(layer)
     if raster is None:
         return None
