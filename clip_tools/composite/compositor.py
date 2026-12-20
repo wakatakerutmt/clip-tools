@@ -546,7 +546,8 @@ def _flag_on(meta, attr: str) -> bool:
 def unsupported_features(layer) -> list:
     """CSP features ``layer`` uses that clip-tools does not draw (#103): layer
     keyframes (#104) other than a move, and layer effects (#105) other than a
-    leaf's フチ. An audio layer's keyframes (#113) change only its sound."""
+    leaf's フチ, and the preview colour (#114). An audio layer's keyframes
+    (#113) change only its sound."""
     meta = getattr(layer, "metadata", None)
     if _flag_on(meta, "audio_layer"):
         return []
@@ -564,6 +565,8 @@ def unsupported_features(layer) -> list:
             or (effects.edge is not None and _is_group(layer))
         ):
             used.append("layer effects")
+    if _flag_on(meta, "use_preview_color_type"):
+        used.append("preview color")
     return used
 
 
