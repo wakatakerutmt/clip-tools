@@ -167,6 +167,9 @@ CANVAS_IGNORED_COLUMNS = frozenset(
         "BrushStyleReadProtect070",
         # Comic-story metadata mirrored from Project — not used for rendering.
         "ComicStoryLayerCreated",
+        # Whether the page-number (ノンブル) layer was made (#148). The layer,
+        # if any, is drawn like any other; this flag does not draw it.
+        "ComicNombreLayerCreated",
         "ComicStoryStoryName",
         "ComicStoryUseStoryIndex",
         "ComicStoryStoryIndex",
