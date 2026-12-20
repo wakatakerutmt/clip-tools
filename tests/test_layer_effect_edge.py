@@ -220,3 +220,12 @@ def test_the_new_render_flag_picks_the_newer_border():
     new = comp._get_object(make_layer(effect_blob(), faint, new_render=1.0))[2][0, :, 0]
     assert old[4] == 0.0
     assert new[4] == 1.0
+
+
+def test_a_newer_csp_longer_trailer_reads_the_same():
+    """A layer marked LayerEffectHas1_0_19 (#133) ends in a 20-byte trailer
+    (seen: 0 0 1 1 200 ... as below); the records before it read as before."""
+    newer = effect_blob(
+        trailer=bytes.fromhex("0000000100000001000000c80000000100000001")
+    )
+    assert parse_layer_effect_info(newer) == parse_layer_effect_info(effect_blob())

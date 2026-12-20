@@ -304,8 +304,10 @@ class BrushStyle:
 # raises in `from_row`, so a new CSP version that adds a column gets caught
 # at parse time.
 # Which versions of the 3D data a 3D layer holds (#116): Has1_0_6 ... Has1_0_20
-# so far, one more per CSP version, so matched by name.
-VERSION_FLAG_COLUMN = re.compile(r"Has1_0_\d+")
+# so far, one more per CSP version, so matched by name. A newer CSP marks the
+# version of a layer's effect settings the same way (LayerEffectHas1_0_19,
+# #133); the settings still read as before (see parse_layer_effect_info).
+VERSION_FLAG_COLUMN = re.compile(r"(LayerEffect)?Has1_0_\d+")
 
 LAYER_RECORD_IGNORED_COLUMNS = frozenset(
     {

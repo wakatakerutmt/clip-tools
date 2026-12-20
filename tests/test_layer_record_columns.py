@@ -39,3 +39,19 @@ def test_text_layer_version_is_ignored(test000_clip):
     row = list(test000_clip)[0]._record.iloc[0].copy()
     row["TextLayerVersion"] = 16814081
     assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
+def test_layer_effect_version_flags_are_ignored(test000_clip):
+    """A newer CSP marks the version of a layer's effect settings (#133), one
+    column per version like the 3D layer's Has1_0_<n>."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["LayerEffectHas1_0_19"] = 1
+    row["LayerEffectHas1_0_25"] = 1  # a later version: matched by name
+    assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
+def test_names_like_a_version_flag_still_raise(test000_clip):
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["LayerEffectHas2"] = 1
+    with pytest.raises(ValueError, match="LayerEffectHas2"):
+        LayerRecord.from_row(row)
