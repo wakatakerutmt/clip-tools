@@ -546,8 +546,10 @@ def _flag_on(meta, attr: str) -> bool:
 def unsupported_features(layer) -> list:
     """CSP features ``layer`` uses that clip-tools does not draw (#103): layer
     keyframes (#104) other than a move, and layer effects (#105) other than a
-    leaf's フチ."""
+    leaf's フチ. An audio layer's keyframes (#113) change only its sound."""
     meta = getattr(layer, "metadata", None)
+    if _flag_on(meta, "audio_layer"):
+        return []
     used = []
     if (
         _flag_on(meta, "timeline_layer_keyframe_enabled")

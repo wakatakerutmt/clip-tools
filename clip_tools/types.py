@@ -346,6 +346,10 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         # 参照レイヤー flag (1 on reference layers, NULL elsewhere). It only
         # tells fill tools which lines to look at, not a render input (#101).
         "ReferLayer",
+        # Where a layer's data sits in the file's object bank: the sound of an
+        # audio layer (#113). Not a render input.
+        "BankItemUuid",
+        "FirstLayerObject",
     }
 )
 
@@ -429,6 +433,7 @@ _LAYER_RECORD_FIELD_TO_COLUMN = {
     "layer_effect_attached": "LayerEffectAttached",
     "layer_effect_info": "LayerEffectInfo",
     "layer_effect_edge_new_render": "LayerEffectEdgeNewRender",
+    "audio_layer": "AudioLayer",
     "material_content_type": "MaterialContentType",
     "ruler_range": "RulerRange",
     "guide_move": "GuideMove",
@@ -561,6 +566,8 @@ class LayerRecord:
     # 1 when a newer CSP draws the フチ (#112), which ``_edge_coverage`` draws
     # its own way
     layer_effect_edge_new_render: Optional[float] = None
+    # 1 on an audio layer (#113): a sound on the timeline, with nothing to draw
+    audio_layer: Optional[float] = None
 
     # --- Misc ---
     material_content_type: Optional[float] = None
@@ -735,6 +742,7 @@ class LayerRecord:
             layer_effect_attached=opt_float("LayerEffectAttached"),
             layer_effect_info=opt_bytes("LayerEffectInfo"),
             layer_effect_edge_new_render=opt_float("LayerEffectEdgeNewRender"),
+            audio_layer=opt_float("AudioLayer"),
             material_content_type=opt_float("MaterialContentType"),
             ruler_range=opt_float("RulerRange"),
             guide_move=opt_float("GuideMove"),
