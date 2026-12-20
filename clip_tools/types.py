@@ -327,10 +327,8 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         # drawing and is not in CSP's export: processing.drop_rulers leaves its
         # shape out, and the layer's own pixels still draw.
         "RulerVectorIndex",
-        # A selection layer (選択範囲レイヤー, LayerType 513) keeps a saved
-        # selection (#150). CSP tints it on screen but never exports it; the
-        # compositor does not draw it (Compositor.is_shown).
-        "SelectAreaLayerInfo",
+        # A selection layer's quick-mask state (#150); the layer itself is
+        # marked by SelectAreaLayerInfo (LayerRecord.select_area_layer_info).
         "SelectAreaQuickMask",
         # Newer CSP columns surfaced during end-to-end verification against
         # real CSP EX .clip files. None of these influence the final composite
@@ -487,6 +485,7 @@ _LAYER_RECORD_FIELD_TO_COLUMN = {
     "layer_effect_info": "LayerEffectInfo",
     "layer_effect_edge_new_render": "LayerEffectEdgeNewRender",
     "audio_layer": "AudioLayer",
+    "select_area_layer_info": "SelectAreaLayerInfo",
     "use_preview_color_type": "UsePreviewColorType",
     "manager_3d_od": "Manager3DOd",
     "material_content_type": "MaterialContentType",
@@ -623,6 +622,9 @@ class LayerRecord:
     layer_effect_edge_new_render: Optional[float] = None
     # 1 on an audio layer (#113): a sound on the timeline, with nothing to draw
     audio_layer: Optional[float] = None
+    # 1 on a selection layer (選択範囲レイヤー, #150): a saved selection, which
+    # CSP never exports; the compositor does not draw it (Compositor.is_shown)
+    select_area_layer_info: Optional[float] = None
     # 1 when the layer's preview colour is on (#114), which clip-tools does
     # not draw: the compositor warns (``unsupported_features``)
     use_preview_color_type: Optional[float] = None
@@ -804,6 +806,7 @@ class LayerRecord:
             layer_effect_info=opt_bytes("LayerEffectInfo"),
             layer_effect_edge_new_render=opt_float("LayerEffectEdgeNewRender"),
             audio_layer=opt_float("AudioLayer"),
+            select_area_layer_info=opt_float("SelectAreaLayerInfo"),
             use_preview_color_type=opt_float("UsePreviewColorType"),
             manager_3d_od=opt_float("Manager3DOd"),
             material_content_type=opt_float("MaterialContentType"),

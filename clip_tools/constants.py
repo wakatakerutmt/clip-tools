@@ -85,7 +85,6 @@ class LayerKind(enum.IntEnum):
     RASTER_MASKED = 3
     DUMMY = 256  # root folder
     CAMERA_2D = 512  # 2D camera frame (no pixels; carries Camera2D* columns)
-    SELECTION = 513  # selection layer (選択範囲レイヤー): CSP never exports it
     PAPER = 1584  # paper layer (one per canvas)
     FILTER = 4096  # adjustment / filter layer
     FILTER_MASKED = 4098

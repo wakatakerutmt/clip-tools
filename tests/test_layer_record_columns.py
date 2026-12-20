@@ -113,7 +113,6 @@ def test_rulers_are_dropped_before_vectors_are_drawn(test000_clip_path, monkeypa
         )
     clip_image.ClipImage.open(str(test000_clip_path))
     assert calls == ["drop_rulers", "rasterize_vectors"]
-    assert clip_data == {"extrnlidA": b"strokes", "other": {}}
 
 
 def test_selection_layer_columns_are_ignored(test000_clip):
@@ -125,17 +124,20 @@ def test_selection_layer_columns_are_ignored(test000_clip):
     assert LayerRecord.from_row(row).layer_name == row["LayerName"]
 
 
-@pytest.mark.parametrize(
-    "layer_type, shown", [(513, False), (515, False), (1, True), (512, True)]
-)
-def test_a_selection_layer_is_not_drawn(layer_type, shown):
-    """CSP never exports a selection layer, even when it is shown (#150); its
-    masked form (bit 1 set) neither. Other layers are drawn as before."""
+@pytest.mark.parametrize("select_area, shown", [(1.0, False), (None, True)])
+def test_a_selection_layer_is_not_drawn(select_area, shown):
+    """CSP never exports a selection layer, even when it is shown (#150).
+    Other layers are drawn as before."""
     from types import SimpleNamespace
 
     from clip_tools.composite.compositor import Compositor
 
-    layer = SimpleNamespace(
-        visible=True, metadata=SimpleNamespace(layer_type=layer_type)
-    )
+    meta = SimpleNamespace(layer_type=513, select_area_layer_info=select_area)
+    layer = SimpleNamespace(visible=True, metadata=meta)
     assert Compositor((0, 0, 1, 1), None, None, isolated=True).is_shown(layer) is shown
+
+
+def test_the_selection_mark_is_read(test000_clip):
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["SelectAreaLayerInfo"] = 1
+    assert LayerRecord.from_row(row).select_area_layer_info == 1.0

@@ -304,10 +304,7 @@ class Compositor:
             return False
         # A selection layer keeps a saved selection: CSP tints it on screen
         # but never exports it, even when shown (#150).
-        layer_type = int(
-            getattr(getattr(layer, "metadata", None), "layer_type", 0) or 0
-        )
-        if layer_type & ~2 == LayerKind.SELECTION:
+        if _flag_on(getattr(layer, "metadata", None), "select_area_layer_info"):
             return False
         return bool(getattr(layer, "visible", True) or self._force)
 
