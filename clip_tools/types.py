@@ -327,6 +327,11 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         # drawing and is not in CSP's export: processing.drop_rulers leaves its
         # shape out, and the layer's own pixels still draw.
         "RulerVectorIndex",
+        # A selection layer (選択範囲レイヤー, LayerType 513) keeps a saved
+        # selection (#150). CSP tints it on screen but never exports it, and
+        # clip-tools does not load its pixels, so it draws nothing either way.
+        "SelectAreaLayerInfo",
+        "SelectAreaQuickMask",
         # Newer CSP columns surfaced during end-to-end verification against
         # real CSP EX .clip files. None of these influence the final composite
         # (resize baseline cache, external-link bookkeeping, crop frame UI

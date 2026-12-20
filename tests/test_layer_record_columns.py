@@ -113,3 +113,13 @@ def test_rulers_are_dropped_before_vectors_are_drawn(test000_clip_path, monkeypa
         )
     clip_image.ClipImage.open(str(test000_clip_path))
     assert calls == ["drop_rulers", "rasterize_vectors"]
+    assert clip_data == {"extrnlidA": b"strokes", "other": {}}
+
+
+def test_selection_layer_columns_are_ignored(test000_clip):
+    """A selection layer (選択範囲レイヤー) marks itself with two columns (#150)."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["LayerType"] = 513
+    row["SelectAreaLayerInfo"] = 1
+    row["SelectAreaQuickMask"] = 0
+    assert LayerRecord.from_row(row).layer_name == row["LayerName"]
