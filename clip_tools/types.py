@@ -317,6 +317,10 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         # Added when CSP started saving a per-text-layer "auto-rename when text
         # changes" toggle. Pure UI state, has no effect on composite output.
         "TextLayerNameAutoChangeEnabled",
+        # Version of the text layer data, written by newer CSP (16814081 seen,
+        # #132). The attributes read the same with it, and CSP's export does
+        # not change when it is cleared.
+        "TextLayerVersion",
         # Newer CSP columns surfaced during end-to-end verification against
         # real CSP EX .clip files. None of these influence the final composite
         # (resize baseline cache, external-link bookkeeping, crop frame UI

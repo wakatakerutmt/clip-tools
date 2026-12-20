@@ -32,3 +32,10 @@ def test_layer_effect_edge_new_render_is_read(test000_clip):
     row = list(test000_clip)[0]._record.iloc[0].copy()
     row["LayerEffectEdgeNewRender"] = 1
     assert LayerRecord.from_row(row).layer_effect_edge_new_render == 1.0
+
+
+def test_text_layer_version_is_ignored(test000_clip):
+    """A text layer saved by a newer CSP carries TextLayerVersion (#132)."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["TextLayerVersion"] = 16814081
+    assert LayerRecord.from_row(row).layer_name == row["LayerName"]
