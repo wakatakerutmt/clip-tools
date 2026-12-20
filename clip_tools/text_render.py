@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import logging
 import os
-import struct
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -51,7 +50,11 @@ from PIL import Image, ImageDraw, ImageFont
 import pandas as pd
 
 from clip_tools.constants import TextAlignmentType, TextStylingType, TextWindowType
-from clip_tools.structs.text_attributes import TextAttributes, process_text_attributes
+from clip_tools.structs.text_attributes import (
+    TextAttributes,
+    process_text_attributes,
+    split_length_prefixed,
+)
 from clip_tools.types import LayerEntry
 
 logger = logging.getLogger(__name__)
@@ -342,41 +345,57 @@ def render_text(
     return canvas
 
 
-def length_prefixed(blob: bytes) -> List[bytes]:
-    """The records of ``blob``: each a u32 little-endian length, then that
-    many bytes."""
-    out, pos = [], 0
-    while pos + 4 <= len(blob):
-        (n,) = struct.unpack_from("<I", blob, pos)
-        out.append(blob[pos + 4 : pos + 4 + n])
-        pos += 4 + n
-    return out
-
-
-def text_blocks(row) -> List[Tuple[str, TextAttributes]]:
-    """(text, attributes) of each text block of a text layer row (#135)."""
+def text_blocks(row, layer_label) -> List[Tuple[str, TextAttributes]]:
+    """(text, attributes) of each text block of a text layer row (#135). A
+    block after the first that cannot be read is left out with a warning."""
     text = cell(row, "TextLayerString", b"")
-    blocks = [(text, row["TextLayerAttributes"])]
+    blocks = [(text, process_text_attributes(row["TextLayerAttributes"]))]
     strings = cell(row, "TextLayerStringArray")
     attributes = cell(row, "TextLayerAttributesArray")
     if strings is not None and attributes is not None:
-        blocks += zip(length_prefixed(strings), length_prefixed(attributes))
-    return [
-        (t.decode("utf-8") if isinstance(t, bytes) else t, process_text_attributes(a))
-        for t, a in blocks
-    ]
+        try:
+            texts = split_length_prefixed(strings)
+            settings = split_length_prefixed(attributes)
+        except ValueError:
+            logger.warning(
+                "Text layer %s: could not split its text blocks", layer_label
+            )
+            texts, settings = [], []
+        if len(texts) != len(settings):
+            logger.warning(
+                "Text layer %s has %d texts and %d settings for its other blocks",
+                layer_label,
+                len(texts),
+                len(settings),
+            )
+        more = zip(texts, settings)
+        for t, a in more:
+            try:
+                blocks.append((t, process_text_attributes(a)))
+            except Exception:
+                logger.warning(
+                    "Text layer %s: could not read a text block",
+                    layer_label,
+                    exc_info=True,
+                )
+    return [(t.decode("utf-8") if isinstance(t, bytes) else t, a) for t, a in blocks]
 
 
 def over(top: np.ndarray, bottom: np.ndarray) -> np.ndarray:
-    """RGBA uint8 ``top`` laid over ``bottom`` (straight alpha)."""
-    ta = top[..., 3:].astype(np.float32) / 255
-    ba = bottom[..., 3:].astype(np.float32) / 255
+    """RGBA uint8 ``top`` laid over ``bottom`` (straight alpha), in place in
+    ``bottom``; only the box where ``top`` has ink is blended."""
+    ys, xs = np.nonzero(top[..., 3])
+    if len(ys) == 0:
+        return bottom
+    box = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+    t, b = top[box], bottom[box]
+    ta = t[..., 3:].astype(np.float32) / 255
+    ba = b[..., 3:].astype(np.float32) / 255
     alpha = ta + ba * (1 - ta)
-    rgb = (top[..., :3] * ta + bottom[..., :3] * ba * (1 - ta)) / np.maximum(
-        alpha, 1e-6
-    )
+    rgb = (t[..., :3] * ta + b[..., :3] * ba * (1 - ta)) / np.maximum(alpha, 1e-6)
     out = np.concatenate([rgb, alpha * 255], axis=2)
-    return np.clip(np.round(out), 0, 255).astype(np.uint8)
+    bottom[box] = np.clip(np.round(out), 0, 255).astype(np.uint8)
+    return bottom
 
 
 def cell(row, column, default=None):
@@ -406,7 +425,7 @@ def add_text_layers(raster, layer_df, canvas_size, touched_layer_ids=None) -> No
                 int(cell(row, "LayerOffsetY", 0)),
             )
             image = None
-            for text, attrs in text_blocks(row):
+            for text, attrs in text_blocks(row, lid):
                 warn_unsupported(attrs, lid)
                 drawn = render_text(text, attrs, canvas_size, offset)
                 if drawn is not None:
