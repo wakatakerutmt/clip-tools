@@ -54,7 +54,23 @@ AUDIO_COLUMNS = {
 }
 
 
-@pytest.mark.parametrize("columns", [KEYFRAME_COLUMNS, EFFECT_COLUMNS, AUDIO_COLUMNS])
+# the preview colour (#114), off as on every layer seen so far
+PREVIEW_COLOR_COLUMNS = {
+    "UsePreviewColorType": 0,
+    "PreviewColorTypeIndex": 0,
+    "PreviewColorTypeBlackChecked": 1,
+    "PreviewColorTypeWhiteChecked": 1,
+    "PreviewColorTypeColorToAlpha": 0,
+    "PreviewColorTypeApplyOpacity": 1,
+    "PreviewColorTypeThresholdImage": 128,
+    "PreviewColorTypeThresholdAlpha": 128,
+    "PreviewColorTypeApplyOpacityNewRender": 1,
+}
+
+
+@pytest.mark.parametrize(
+    "columns", [KEYFRAME_COLUMNS, EFFECT_COLUMNS, AUDIO_COLUMNS, PREVIEW_COLOR_COLUMNS]
+)
 def test_a_layer_with_the_columns_loads(test000_clip, columns):
     row = list(test000_clip)[0]._record.iloc[0].copy()
     for name, value in columns.items():
@@ -71,12 +87,19 @@ def test_layer_effect_attached_is_read(test000_clip):
 
 
 def make_layer(
-    keyframes=None, effect=None, visible=True, layer_id=7, alpha=255, audio=None
+    keyframes=None,
+    effect=None,
+    visible=True,
+    layer_id=7,
+    alpha=255,
+    audio=None,
+    preview_color=None,
 ):
     meta = types.SimpleNamespace(
         timeline_layer_keyframe_enabled=keyframes,
         layer_effect_attached=effect,
         audio_layer=audio,
+        use_preview_color_type=preview_color,
         layer_folder=0,
         layer_composite=0,
     )
@@ -109,6 +132,18 @@ def test_an_audio_layers_keyframes_are_not_reported():
     assert unsupported_features(make_layer(keyframes=1.0, audio=0.0)) == [
         "layer keyframes"
     ]
+
+
+def test_the_preview_colour_is_reported_only_when_on():
+    """clip-tools does not draw a layer's preview colour (#114)."""
+    assert unsupported_features(make_layer(preview_color=0.0)) == []
+    assert unsupported_features(make_layer(preview_color=1.0)) == ["preview color"]
+
+
+def test_use_preview_color_type_is_read(test000_clip):
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["UsePreviewColorType"] = 1
+    assert LayerRecord.from_row(row).use_preview_color_type == 1.0
 
 
 def test_audio_layer_is_read(test000_clip):

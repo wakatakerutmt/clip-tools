@@ -350,6 +350,16 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         # audio layer (#113). Not a render input.
         "BankItemUuid",
         "FirstLayerObject",
+        # Settings of a layer's preview colour (#114), which clip-tools does not
+        # draw: `UsePreviewColorType` (a LayerRecord field) says whether it is on.
+        "PreviewColorTypeIndex",
+        "PreviewColorTypeBlackChecked",
+        "PreviewColorTypeWhiteChecked",
+        "PreviewColorTypeColorToAlpha",
+        "PreviewColorTypeApplyOpacity",
+        "PreviewColorTypeThresholdImage",
+        "PreviewColorTypeThresholdAlpha",
+        "PreviewColorTypeApplyOpacityNewRender",
     }
 )
 
@@ -434,6 +444,7 @@ _LAYER_RECORD_FIELD_TO_COLUMN = {
     "layer_effect_info": "LayerEffectInfo",
     "layer_effect_edge_new_render": "LayerEffectEdgeNewRender",
     "audio_layer": "AudioLayer",
+    "use_preview_color_type": "UsePreviewColorType",
     "material_content_type": "MaterialContentType",
     "ruler_range": "RulerRange",
     "guide_move": "GuideMove",
@@ -568,6 +579,9 @@ class LayerRecord:
     layer_effect_edge_new_render: Optional[float] = None
     # 1 on an audio layer (#113): a sound on the timeline, with nothing to draw
     audio_layer: Optional[float] = None
+    # 1 when the layer's preview colour is on (#114), which clip-tools does
+    # not draw: the compositor warns (``unsupported_features``)
+    use_preview_color_type: Optional[float] = None
 
     # --- Misc ---
     material_content_type: Optional[float] = None
@@ -743,6 +757,7 @@ class LayerRecord:
             layer_effect_info=opt_bytes("LayerEffectInfo"),
             layer_effect_edge_new_render=opt_float("LayerEffectEdgeNewRender"),
             audio_layer=opt_float("AudioLayer"),
+            use_preview_color_type=opt_float("UsePreviewColorType"),
             material_content_type=opt_float("MaterialContentType"),
             ruler_range=opt_float("RulerRange"),
             guide_move=opt_float("GuideMove"),
