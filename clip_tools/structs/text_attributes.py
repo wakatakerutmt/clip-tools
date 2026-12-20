@@ -414,6 +414,10 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
     - 59 skew_angle_1, 60 skew_angle_2
     - 63 box_size, 64 quad_verts
 
+    A section of length 0 (a text with no style runs) holds neither count; the
+    font-style one is then followed by the u32 26 alone, kept as ``mystery_a``
+    (#143).
+
     Other tags are exposed as raw bytes via ``tlv_records``; see
     ``unknowns.md`` for the still-unidentified set.
     """
@@ -427,11 +431,22 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
 
     fs_section_len = uint_le.unpack_from(attributes, pos)[0]
     pos += 4
-    num_font_styles = uint_le.unpack_from(attributes, pos)[0]
-    pos += 4
-    fs_section_end = pos + fs_section_len
-    mystery_a = uint_le.unpack_from(attributes, pos)[0]
-    pos += 4
+    if fs_section_len:
+        num_font_styles = uint_le.unpack_from(attributes, pos)[0]
+        pos += 4
+        fs_section_end = pos + fs_section_len
+        mystery_a = uint_le.unpack_from(attributes, pos)[0]
+        pos += 4
+    else:
+        # A text with no style runs has an empty section with no count; the u32 after
+        # it is the chunk section's tag (26), which the count above also steps over.
+        num_font_styles = 0
+        mystery_a = uint_le.unpack_from(attributes, pos)[0]
+        if mystery_a != 26:
+            raise ValueError(
+                f"Empty font style section followed by {mystery_a}, not 26"
+            )
+        pos = fs_section_end = pos + 4
 
     font_styles: List[FontStyleBlock] = []
     for _ in range(num_font_styles):
@@ -446,10 +461,12 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
     chunks_section_len = uint_le.unpack_from(attributes, pos)[0]
     pos += 4
     chunks_section_end = pos + chunks_section_len
-    num_chunks = uint_le.unpack_from(attributes, pos)[0]
-    pos += 4
-    mystery_a_mirror = uint_le.unpack_from(attributes, pos)[0]
-    pos += 4
+    num_chunks = mystery_a_mirror = 0
+    if chunks_section_len:
+        num_chunks = uint_le.unpack_from(attributes, pos)[0]
+        pos += 4
+        mystery_a_mirror = uint_le.unpack_from(attributes, pos)[0]
+        pos += 4
 
     chunks: List[TextChunkBlock] = []
     for i in range(num_chunks):
