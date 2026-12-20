@@ -81,7 +81,7 @@ def test_text_color_is_read_unsigned():
     assert attrs.text_bbox == (20, 30, 120, 60)
 
 
-def test_a_text_without_style_runs_is_read(caplog):
+def test_a_text_without_style_runs_is_read():
     # Both sections empty: no counts, just the chunk section's tag (26) between them,
     # as CSP saves a plain cut number. The counts used to be read from the next bytes.
     blob = struct.pack("<IIII", 11, 0, 26, 0) + _tlv(17, b"") + _blob()[28:]
@@ -91,6 +91,12 @@ def test_a_text_without_style_runs_is_read(caplog):
     assert attrs.text_bbox == (20, 30, 120, 60)
     alpha = render_text("200", attrs, CANVAS)[..., 3]
     assert (alpha > 64).sum() > 50
+
+
+def test_an_empty_style_section_not_followed_by_its_tag_raises():
+    blob = struct.pack("<IIII", 11, 0, 27, 0) + _tlv(17, b"") + _blob()[28:]
+    with pytest.raises(ValueError, match="not 26"):
+        process_text_attributes(blob)
 
 
 def test_render_text_fills_the_box_in_the_text_colour():

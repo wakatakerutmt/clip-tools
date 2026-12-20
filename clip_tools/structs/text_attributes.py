@@ -396,9 +396,6 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
         u32 mystery_a (mirror)
         ChunkBlock × num_chunks
 
-    A section of length 0 (a text with no style runs) holds neither count; the
-    font-style one is then followed by the u32 26 alone (#143).
-
         TLV stream (until end of blob):
             u32 tag, u32 length, byte[length] value
 
@@ -416,6 +413,10 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
     - 47 secondary_font, 57 font_aliases
     - 59 skew_angle_1, 60 skew_angle_2
     - 63 box_size, 64 quad_verts
+
+    A section of length 0 (a text with no style runs) holds neither count; the
+    font-style one is then followed by the u32 26 alone, kept as ``mystery_a``
+    (#143).
 
     Other tags are exposed as raw bytes via ``tlv_records``; see
     ``unknowns.md`` for the still-unidentified set.
@@ -439,7 +440,12 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
     else:
         # A text with no style runs has an empty section with no count; the u32 after
         # it is the chunk section's tag (26), which the count above also steps over.
-        num_font_styles = mystery_a = 0
+        num_font_styles = 0
+        mystery_a = uint_le.unpack_from(attributes, pos)[0]
+        if mystery_a != 26:
+            raise ValueError(
+                f"Empty font style section followed by {mystery_a}, not 26"
+            )
         pos = fs_section_end = pos + 4
 
     font_styles: List[FontStyleBlock] = []
