@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
+import re
+
 import numpy as np
 
 from clip_tools.structs.blob_parsers import BrushEffector, parse_brush_effector
@@ -295,6 +297,10 @@ class BrushStyle:
 # don't model yet. Anything outside this set + the LayerRecord field set
 # raises in `from_row`, so a new CSP version that adds a column gets caught
 # at parse time.
+# Which versions of the 3D data a 3D layer holds (#116): Has1_0_6 ... Has1_0_20
+# so far, one more per CSP version, so matched by name.
+VERSION_FLAG_COLUMN = re.compile(r"Has1_0_\d+")
+
 LAYER_RECORD_IGNORED_COLUMNS = frozenset(
     {
         # Text-layer payloads (string runs + per-run attributes). The text is
@@ -363,6 +369,13 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         # On image material layers (1 or 3 seen, #115). Their export matched
         # CSP's with the column set, so it is not a render input.
         "ResizableBlackIndex",
+        # 3D layers (3D models, デッサン人形, #116): which object is selected
+        # and which versions of the 3D data the file holds. `Manager3DOd` (a
+        # LayerRecord field) points at the 3D scene itself.
+        "EnableSelectLayerObject",
+        "CurrentLayerObjectUUID",
+        "Flag3DOdRelease",
+        "HasNewDessindoll",
     }
 )
 
@@ -448,6 +461,7 @@ _LAYER_RECORD_FIELD_TO_COLUMN = {
     "layer_effect_edge_new_render": "LayerEffectEdgeNewRender",
     "audio_layer": "AudioLayer",
     "use_preview_color_type": "UsePreviewColorType",
+    "manager_3d_od": "Manager3DOd",
     "material_content_type": "MaterialContentType",
     "ruler_range": "RulerRange",
     "guide_move": "GuideMove",
@@ -585,6 +599,9 @@ class LayerRecord:
     # 1 when the layer's preview colour is on (#114), which clip-tools does
     # not draw: the compositor warns (``unsupported_features``)
     use_preview_color_type: Optional[float] = None
+    # Set on a 3D layer (#116): the 3D scene CSP renders when it exports. The
+    # file holds no image of it, so clip-tools cannot draw it and warns
+    manager_3d_od: Optional[float] = None
 
     # --- Misc ---
     material_content_type: Optional[float] = None
@@ -606,7 +623,7 @@ class LayerRecord:
         """
         unknown = []
         for col in row.index:
-            if col in LAYER_RECORD_KNOWN_COLUMNS:
+            if col in LAYER_RECORD_KNOWN_COLUMNS or VERSION_FLAG_COLUMN.fullmatch(col):
                 continue
             v = row[col]
             if v is None:
@@ -761,6 +778,7 @@ class LayerRecord:
             layer_effect_edge_new_render=opt_float("LayerEffectEdgeNewRender"),
             audio_layer=opt_float("AudioLayer"),
             use_preview_color_type=opt_float("UsePreviewColorType"),
+            manager_3d_od=opt_float("Manager3DOd"),
             material_content_type=opt_float("MaterialContentType"),
             ruler_range=opt_float("RulerRange"),
             guide_move=opt_float("GuideMove"),

@@ -68,8 +68,30 @@ PREVIEW_COLOR_COLUMNS = {
 }
 
 
+# a 3D layer (#116): its scene, the selected object and the data versions
+THREE_D_COLUMNS = {
+    "Manager3DOd": 2,
+    "EnableSelectLayerObject": 1,
+    "CurrentLayerObjectUUID": "6d1f0c3a-0000-4000-8000-000000000000",
+    "Flag3DOdRelease": 1,
+    "HasNewDessindoll": 1,
+    "Has1_0_6": 1,
+    "Has1_0_20": 1,
+    "Has1_0_21": 1,  # a later CSP version: matched by name
+    "BankItemUuid": "2f6c1b52-0000-4000-8000-000000000000",
+    "FirstLayerObject": 3,
+}
+
+
 @pytest.mark.parametrize(
-    "columns", [KEYFRAME_COLUMNS, EFFECT_COLUMNS, AUDIO_COLUMNS, PREVIEW_COLOR_COLUMNS]
+    "columns",
+    [
+        KEYFRAME_COLUMNS,
+        EFFECT_COLUMNS,
+        AUDIO_COLUMNS,
+        PREVIEW_COLOR_COLUMNS,
+        THREE_D_COLUMNS,
+    ],
 )
 def test_a_layer_with_the_columns_loads(test000_clip, columns):
     row = list(test000_clip)[0]._record.iloc[0].copy()
@@ -94,12 +116,14 @@ def make_layer(
     alpha=255,
     audio=None,
     preview_color=None,
+    scene_3d=None,
 ):
     meta = types.SimpleNamespace(
         timeline_layer_keyframe_enabled=keyframes,
         layer_effect_attached=effect,
         audio_layer=audio,
         use_preview_color_type=preview_color,
+        manager_3d_od=scene_3d,
         layer_folder=0,
         layer_composite=0,
     )
@@ -141,6 +165,47 @@ def test_the_preview_colour_is_reported_only_when_on():
     """clip-tools does not draw a layer's preview colour (#114)."""
     assert unsupported_features(make_layer(preview_color=0.0)) == []
     assert unsupported_features(make_layer(preview_color=1.0)) == ["preview color"]
+
+
+def test_a_3d_layer_is_reported():
+    """CSP renders a 3D layer from its scene when it exports; the file holds
+    no image of it (#116)."""
+    assert unsupported_features(make_layer(scene_3d=2.0)) == ["3D layer"]
+
+
+def test_a_3d_layer_warns_although_nothing_is_drawn(caplog):
+    layer = make_layer(scene_3d=2.0)
+    layer._raster = {}  # no image of the 3D scene in the file
+    comp = Compositor((0, 0, 1, 1), None, None, isolated=True)
+    with caplog.at_level(logging.WARNING):
+        comp.apply(layer)
+    assert [getattr(r, UNSUPPORTED_LOG_KEY)[2] for r in warnings_of(caplog)] == [
+        ["3D layer"]
+    ]
+    empty = make_layer(keyframes=1.0)
+    empty._raster = {}
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        comp.apply(empty)
+    assert warnings_of(caplog) == []  # nothing drawn: nothing to warn about
+
+
+def test_a_3d_layer_clipped_onto_a_base_warns(caplog):
+    base = make_layer(layer_id=1)
+    layer = make_layer(scene_3d=2.0, layer_id=2)
+    layer._raster = {}
+    comp = Compositor((0, 0, 1, 1), None, None, isolated=True)
+    with caplog.at_level(logging.WARNING):
+        comp.apply_clipping_chain(base, [layer])
+    assert ["3D layer"] in [
+        getattr(r, UNSUPPORTED_LOG_KEY)[2] for r in warnings_of(caplog)
+    ]
+
+
+def test_manager_3d_od_is_read(test000_clip):
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["Manager3DOd"] = 2
+    assert LayerRecord.from_row(row).manager_3d_od == 2.0
 
 
 def test_use_preview_color_type_is_read(test000_clip):

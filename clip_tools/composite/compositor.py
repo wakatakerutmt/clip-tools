@@ -316,6 +316,9 @@ class Compositor:
             # exposed via draw_color_enable / draw_color_main_* fields).
             solid = _solid_fill_rgba(layer)
             if solid is None:
+                # CSP draws a 3D layer from its scene; the file holds no image
+                if getattr(layer.metadata, "manager_3d_od", None) is not None:
+                    warn_unsupported(layer)
                 return None, None, None
             rgba = _crop_to_viewport(solid, self._viewport)
         elif (offset := keyframe_offset(layer)) is not None:
@@ -554,8 +557,8 @@ def unsupported_features(layer) -> list:
     """CSP features ``layer`` uses that clip-tools does not draw (#103): layer
     keyframes (#104) other than a move, layer effects (#105) other than a
     leaf's フチ (not drawn on a moved or resized image material, #115), and
-    the preview colour (#114). An audio layer's keyframes (#113) change only
-    its sound."""
+    the preview colour (#114), and 3D layers (#116). An audio layer's
+    keyframes (#113) change only its sound."""
     meta = getattr(layer, "metadata", None)
     used = []
     if (
@@ -577,6 +580,8 @@ def unsupported_features(layer) -> list:
             used.append("layer effects")
     if _flag_on(meta, "use_preview_color_type"):
         used.append("preview color")
+    if getattr(meta, "manager_3d_od", None) is not None:
+        used.append("3D layer")
     return used
 
 
