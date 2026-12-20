@@ -32,10 +32,6 @@ def process_layer_blocks(
         buffer = np.zeros(
             (num_rows * block_height, num_cols * block_width), dtype=np.uint8
         )
-    elif num_channels == 1:
-        buffer = np.zeros(
-            (num_rows * block_height, num_cols * block_width, 2), dtype=np.uint8
-        )
     else:
         buffer = np.zeros(
             (num_rows * block_height, num_cols * block_width, 4), dtype=np.uint8
@@ -48,16 +44,14 @@ def process_layer_blocks(
             shape = [block_height, block_width]
             main_img = np.frombuffer(block_data, dtype=dt).reshape(shape)  # .copy()
         elif num_channels == 1:
-            # Brush?
-            shape = [block_height * 2, block_width]
-            # TODO: Check why this is... only seems to happen for brushes
-            # Likely seems to have to do with the fact that CLIP can support 2 brushes
-            # For now, only take 1 brush
-            temp_img = np.frombuffer(block_data, dtype=dt).reshape(shape)  # .copy()
-            main_img = np.zeros((block_height, block_width, 2), dtype=np.uint8)
-            main_img[..., 0] = temp_img[0:block_height, :]
-            main_img[..., 1] = temp_img[block_height:, :]
-            main_img[..., 1] = 255
+            # Gray with alpha (a gray layer, a brush pattern): the alpha
+            # plane, then the gray plane. Kept as RGBA like a colour layer
+            planes = np.frombuffer(block_data, dtype=dt).reshape(
+                2, block_height, block_width
+            )
+            main_img = np.empty((block_height, block_width, 4), dtype=np.uint8)
+            main_img[..., :3] = planes[1, ..., None]
+            main_img[..., 3] = planes[0]
         else:
             # RGBA: decode via the shared codec (inverse of encode_pixel_block).
             main_img = decode_pixel_block(block_data, block_width, block_height)
