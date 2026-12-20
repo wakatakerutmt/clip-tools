@@ -311,9 +311,8 @@ VERSION_FLAG_COLUMN = re.compile(r"(LayerEffect)?Has1_0_\d+")
 
 LAYER_RECORD_IGNORED_COLUMNS = frozenset(
     {
-        # Text-layer payloads (string runs + per-run attributes). The text is
-        # already baked into the layer's rendered offscreen, which is what we
-        # composite — so we don't model these arrays.
+        # The text blocks after the first of a text layer: clip_tools.text_render
+        # reads them from the layer table itself (#135).
         "TextLayerStringArray",
         "TextLayerAttributesArray",
         # Added when CSP started saving a per-text-layer "auto-rename when text

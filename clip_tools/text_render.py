@@ -18,10 +18,15 @@ What was checked against CSP (text layers that do keep a raster, and CSP
   name Arial Black there and a mincho as the default).
 - A trailing line break does not add a line to the box.
 
+A layer can hold several text blocks, each with its own box (#135): the
+first in ``TextLayerString`` / ``TextLayerAttributes``, the others in
+``TextLayerStringArray`` / ``TextLayerAttributesArray``, as records of a
+u32 little-endian length and that many bytes. Each block is drawn as above
+and laid over the ones before it.
+
 Not handled (no sample yet): rotated or skewed boxes are drawn level in
-their bounding box, several text blocks in one layer draw only the first,
-and only the first font style's font, weight and colour are used. Each of
-these logs a warning.
+their bounding box, and only the first font style's font, weight and colour
+are used. Each of these logs a warning.
 
 Glyph shapes follow whichever font is installed. The CSP font is used when
 the system has it (the Japanese Windows fonts on the machines that export);
@@ -34,6 +39,7 @@ from __future__ import annotations
 
 import logging
 import os
+import struct
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -336,6 +342,43 @@ def render_text(
     return canvas
 
 
+def length_prefixed(blob: bytes) -> List[bytes]:
+    """The records of ``blob``: each a u32 little-endian length, then that
+    many bytes."""
+    out, pos = [], 0
+    while pos + 4 <= len(blob):
+        (n,) = struct.unpack_from("<I", blob, pos)
+        out.append(blob[pos + 4 : pos + 4 + n])
+        pos += 4 + n
+    return out
+
+
+def text_blocks(row) -> List[Tuple[str, TextAttributes]]:
+    """(text, attributes) of each text block of a text layer row (#135)."""
+    text = cell(row, "TextLayerString", b"")
+    blocks = [(text, row["TextLayerAttributes"])]
+    strings = cell(row, "TextLayerStringArray")
+    attributes = cell(row, "TextLayerAttributesArray")
+    if strings is not None and attributes is not None:
+        blocks += zip(length_prefixed(strings), length_prefixed(attributes))
+    return [
+        (t.decode("utf-8") if isinstance(t, bytes) else t, process_text_attributes(a))
+        for t, a in blocks
+    ]
+
+
+def over(top: np.ndarray, bottom: np.ndarray) -> np.ndarray:
+    """RGBA uint8 ``top`` laid over ``bottom`` (straight alpha)."""
+    ta = top[..., 3:].astype(np.float32) / 255
+    ba = bottom[..., 3:].astype(np.float32) / 255
+    alpha = ta + ba * (1 - ta)
+    rgb = (top[..., :3] * ta + bottom[..., :3] * ba * (1 - ta)) / np.maximum(
+        alpha, 1e-6
+    )
+    out = np.concatenate([rgb, alpha * 255], axis=2)
+    return np.clip(np.round(out), 0, 255).astype(np.uint8)
+
+
 def cell(row, column, default=None):
     value = row.get(column)
     if value is None or (not isinstance(value, (bytes, str)) and pd.isna(value)):
@@ -358,20 +401,16 @@ def add_text_layers(raster, layer_df, canvas_size, touched_layer_ids=None) -> No
         if lid in raster or (touched is not None and lid not in touched):
             continue
         try:
-            attrs = process_text_attributes(row["TextLayerAttributes"])
-            text = cell(row, "TextLayerString", b"")
-            if isinstance(text, bytes):
-                text = text.decode("utf-8")
-            if cell(row, "TextLayerStringArray") is not None:
-                logger.warning(
-                    "Text layer %s has several text blocks; drawing the first", lid
-                )
-            warn_unsupported(attrs, lid)
             offset = (
                 int(cell(row, "LayerOffsetX", 0)),
                 int(cell(row, "LayerOffsetY", 0)),
             )
-            image = render_text(text, attrs, canvas_size, offset)
+            image = None
+            for text, attrs in text_blocks(row):
+                warn_unsupported(attrs, lid)
+                drawn = render_text(text, attrs, canvas_size, offset)
+                if drawn is not None:
+                    image = drawn if image is None else over(drawn, image)
         except Exception:
             logger.warning("Could not draw text layer %s", lid, exc_info=True)
             continue

@@ -242,3 +242,52 @@ def test_a_missing_text_string_reads_as_nan_without_failing(caplog):
     add_text_layers(raster, df, CANVAS)
     assert 7 not in raster and 8 in raster
     assert "Could not draw" not in caplog.text
+
+
+def length_prefixed_records(*items: bytes) -> bytes:
+    return b"".join(struct.pack("<I", len(i)) + i for i in items)
+
+
+def test_every_text_block_is_drawn(caplog):
+    """The blocks after the first, each in its own box, are drawn too (#135)."""
+    df = pd.DataFrame(
+        {
+            "MainId": [7],
+            "TextLayerAttributes": [_blob(bbox=(10, 10, 60, 40))],
+            "TextLayerString": ["あ".encode()],
+            "TextLayerStringArray": [
+                length_prefixed_records("い".encode(), "う".encode())
+            ],
+            "TextLayerAttributesArray": [
+                length_prefixed_records(
+                    _blob(bbox=(80, 10, 130, 40)), _blob(bbox=(140, 70, 190, 100))
+                )
+            ],
+        }
+    )
+    raster = {}
+    add_text_layers(raster, df, CANVAS)
+    alpha = raster[7].image[..., 3]
+    for x0, y0, x1, y1 in [(10, 10, 60, 40), (80, 10, 130, 40), (140, 70, 190, 100)]:
+        assert alpha[y0:y1, x0:x1].any()
+    assert not alpha[50:65].any()  # nothing between the boxes
+    assert "several text blocks" not in caplog.text
+
+
+def test_length_prefixed_splits_records():
+    from clip_tools.text_render import length_prefixed
+
+    assert length_prefixed(length_prefixed_records(b"ab", b"", b"cde")) == [
+        b"ab",
+        b"",
+        b"cde",
+    ]
+
+
+def test_over_keeps_what_the_top_does_not_cover():
+    from clip_tools.text_render import over
+
+    top = np.zeros((1, 2, 4), np.uint8)
+    top[0, 0] = (255, 0, 0, 255)
+    bottom = np.full((1, 2, 4), (0, 0, 255, 255), np.uint8)
+    assert over(top, bottom).tolist() == [[[255, 0, 0, 255], [0, 0, 255, 255]]]
