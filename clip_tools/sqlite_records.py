@@ -241,6 +241,11 @@ CANVAS_IGNORED_COLUMNS = frozenset(
         "CanvasUseColorAdjustment",
         "CanvasColorAdjustmentToneCurve",
         "CanvasColorAdjustmentLevel",
+        # The time-lapse (a recording of the drawing) the canvas keeps: which
+        # recording and its video codec (#131). CSP's export does not change
+        # when they are cleared.
+        "TimeLapseManagerIndex",
+        "TimeLapseCodec",
     }
 )
 
