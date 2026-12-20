@@ -18,6 +18,7 @@ from clip_tools.composite.compositor import (
     Compositor,
     unsupported_features,
 )
+from clip_tools.constants import LayerKind
 from clip_tools.types import LayerRecord
 
 KEYFRAME_COLUMNS = {
@@ -117,6 +118,7 @@ def make_layer(
     audio=None,
     preview_color=None,
     scene_3d=None,
+    layer_type=0,
 ):
     meta = types.SimpleNamespace(
         timeline_layer_keyframe_enabled=keyframes,
@@ -124,6 +126,7 @@ def make_layer(
         audio_layer=audio,
         use_preview_color_type=preview_color,
         manager_3d_od=scene_3d,
+        layer_type=layer_type,
         layer_folder=0,
         layer_composite=0,
     )
@@ -212,6 +215,16 @@ def test_use_preview_color_type_is_read(test000_clip):
     row = list(test000_clip)[0]._record.iloc[0].copy()
     row["UsePreviewColorType"] = 1
     assert LayerRecord.from_row(row).use_preview_color_type == 1.0
+
+
+def test_a_2d_cameras_keyframes_are_not_reported():
+    """They move the camera frame, not the drawing (#118)."""
+    camera = make_layer(keyframes=1.0, layer_type=LayerKind.CAMERA_2D)
+    assert unsupported_features(camera) == []
+    masked = make_layer(keyframes=1.0, layer_type=LayerKind.CAMERA_2D | 2)
+    assert unsupported_features(masked) == []
+    folder = make_layer(keyframes=1.0, layer_type=LayerKind.OTHER)
+    assert unsupported_features(folder) == ["layer keyframes"]
 
 
 def test_audio_layer_is_read(test000_clip):

@@ -18,7 +18,7 @@ from PIL import Image
 from clip_tools._extensions import missing_extension_message
 from clip_tools.composite import utils as cu
 from clip_tools.composite.blend import BLEND_FUNC, normal
-from clip_tools.constants import LayerComposite, LayerFolderBit
+from clip_tools.constants import LayerComposite, LayerFolderBit, LayerKind
 from clip_tools.structs.blob_parsers import (
     EdgeEffect,
     parse_layer_effect_info,
@@ -558,12 +558,15 @@ def unsupported_features(layer) -> list:
     keyframes (#104) other than a move, layer effects (#105) other than a
     leaf's フチ (not drawn on a moved or resized image material, #115), and
     the preview colour (#114), and 3D layers (#116). An audio layer's
-    keyframes (#113) change only its sound."""
+    keyframes (#113) change only its sound; a 2D camera's (#118) move only
+    its frame, not the drawing."""
     meta = getattr(layer, "metadata", None)
     used = []
     if (
         _flag_on(meta, "timeline_layer_keyframe_enabled")
         and not _flag_on(meta, "audio_layer")
+        # bit 1 of LayerType is the layer-mask bit
+        and int(getattr(meta, "layer_type", 0) or 0) & ~2 != LayerKind.CAMERA_2D
         and keyframe_offset(layer) is None
     ):
         used.append("layer keyframes")
