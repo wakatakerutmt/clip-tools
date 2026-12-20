@@ -13,6 +13,7 @@ import types
 import numpy as np
 import pandas as pd
 import pytest
+from PIL import features
 
 from clip_tools.api.clip_layer import ClipLayer
 from clip_tools.composite.compositor import _leaf_raster
@@ -22,7 +23,12 @@ from clip_tools.structs.text_attributes import (
     TextAttributes,
     process_text_attributes,
 )
-from clip_tools.text_render import add_text_layers, font_candidates, render_text
+from clip_tools.text_render import (
+    add_text_layers,
+    find_font_file,
+    font_candidates,
+    render_text,
+)
 from clip_tools.types import LayerEntry
 
 CANVAS = (120, 200)  # (height, width)
@@ -30,6 +36,15 @@ CANVAS = (120, 200)  # (height, width)
 
 def _tlv(tag: int, value: bytes) -> bytes:
     return struct.pack("<II", tag, len(value)) + value
+
+
+# Tests of what is drawn skip where no Japanese outline font can be drawn with: none
+# installed, or Pillow without FreeType. Pillow's own fallback has no Japanese glyphs (#145).
+needs_font = pytest.mark.skipif(
+    not features.check("freetype2")
+    or not any(find_font_file(name) for name, _ in font_candidates("ＭＳ Ｐゴシック")),
+    reason="no Japanese outline font to draw text with",
+)
 
 
 def _blob(color_u32=(0xFFFFFFFF, 0, 0x278F278F), bbox=(20, 30, 120, 60)) -> bytes:
@@ -81,16 +96,45 @@ def test_text_color_is_read_unsigned():
     assert attrs.text_bbox == (20, 30, 120, 60)
 
 
-def test_a_text_without_style_runs_is_read():
+def empty_style_blob():
     # Both sections empty: no counts, just the chunk section's tag (26) between them,
     # as CSP saves a plain cut number. The counts used to be read from the next bytes.
-    blob = struct.pack("<IIII", 11, 0, 26, 0) + _tlv(17, b"") + _blob()[28:]
-    attrs = process_text_attributes(blob)
+    return struct.pack("<IIII", 11, 0, 26, 0) + _tlv(17, b"") + _blob()[28:]
+
+
+def test_a_text_without_style_runs_is_read():
+    attrs = process_text_attributes(empty_style_blob())
     assert attrs.font_styles == [] and attrs.chunks == []
     assert [r.tag for r in attrs.tlv_records] == [17, 34, 42]
     assert attrs.text_bbox == (20, 30, 120, 60)
-    alpha = render_text("200", attrs, CANVAS)[..., 3]
+
+
+@needs_font
+def test_a_text_without_style_runs_is_drawn():
+    alpha = render_text("200", process_text_attributes(empty_style_blob()), CANVAS)[
+        ..., 3
+    ]
     assert (alpha > 64).sum() > 50
+
+
+def test_a_font_style_running_past_its_record_raises():
+    # The record says 6 + 10 bytes, but its font name alone needs 60.
+    record = (
+        struct.pack("<IIBB", 0, 16, 0, 0)
+        + bytes(12)
+        + struct.pack("<HH", 0, 30)
+        + bytes(60)
+    )
+    blob = struct.pack("<IIII", 11, 4 + len(record), 1, 0) + record + _blob()[16:]
+    with pytest.raises(ValueError, match="past its end"):
+        process_text_attributes(blob)
+
+
+def test_records_running_past_their_section_raise():
+    # One font style claimed in a 4-byte section: its record runs past the end.
+    blob = struct.pack("<IIIIII", 11, 4, 1, 0, 0, 40) + bytes(40) + _blob()[16:]
+    with pytest.raises(ValueError, match="past their section"):
+        process_text_attributes(blob)
 
 
 def test_an_empty_style_section_not_followed_by_its_tag_raises():
@@ -99,6 +143,7 @@ def test_an_empty_style_section_not_followed_by_its_tag_raises():
         process_text_attributes(blob)
 
 
+@needs_font
 def test_render_text_fills_the_box_in_the_text_colour():
     img = render_text("あいうABC", _attrs(), CANVAS)
     assert img.shape == (*CANVAS, 4)
@@ -113,12 +158,14 @@ def test_render_text_fills_the_box_in_the_text_colour():
     assert tuple(img[ys[0], xs[0], :3]) == (255, 0, 38)
 
 
+@needs_font
 def test_render_text_puts_each_line_in_its_own_band():
     img = render_text("あい\r\nうえ", _attrs(bbox=(10, 10, 110, 90)), CANVAS)
     alpha = img[..., 3] > 64
     assert alpha[10:50].any() and alpha[50:90].any()
 
 
+@needs_font
 def test_special_window_is_outlined_text_in_the_font_style_colour():
     img = render_text("ep#13", _attrs(window=TextWindowType.SPECIAL), CANVAS)
     solid = img[img[..., 3] == 255][:, :3]
@@ -128,6 +175,7 @@ def test_special_window_is_outlined_text_in_the_font_style_colour():
     assert not ((solid[:, 0] > 200) & (solid[:, 1] < 50)).any()
 
 
+@needs_font
 def test_layer_offset_moves_the_box():
     plain = render_text("あいう", _attrs(), CANVAS)[..., 3] > 64
     moved = render_text("あいう", _attrs(), CANVAS, offset=(30, -10))[..., 3] > 64
@@ -174,6 +222,7 @@ def _layer_df():
     )
 
 
+@needs_font
 def test_add_text_layers_draws_only_layers_without_a_raster():
     stored = LayerEntry(type="raster", image=np.zeros((*CANVAS, 4), np.uint8))
     raster = {8: stored}
@@ -183,6 +232,7 @@ def test_add_text_layers_draws_only_layers_without_a_raster():
     assert 9 not in raster
 
 
+@needs_font
 def test_add_text_layers_respects_touched_layer_ids():
     raster = {}
     add_text_layers(raster, _layer_df(), CANVAS, touched_layer_ids=[8])
@@ -223,6 +273,7 @@ def ink_box(img):
     return xs.min(), ys.min(), xs.max(), ys.max()
 
 
+@needs_font
 def test_a_trailing_line_break_does_not_shrink_the_text():
     # CSP's box leaves the empty last line out.
     assert ink_box(render_text("あいう\r\n", _attrs(), CANVAS)) == ink_box(
@@ -230,6 +281,7 @@ def test_a_trailing_line_break_does_not_shrink_the_text():
     )
 
 
+@needs_font
 def test_centred_lines_are_centred_in_the_box():
     from clip_tools.structs.text_attributes import ParagraphRun
 
@@ -254,6 +306,7 @@ def test_bold_italic_is_drawn_bold(monkeypatch):
     assert asked == [True]
 
 
+@needs_font
 def test_a_missing_text_string_reads_as_nan_without_failing(caplog):
     df = _layer_df()
     df.loc[0, "TextLayerString"] = np.nan
@@ -267,6 +320,7 @@ def length_prefixed_records(*items: bytes) -> bytes:
     return b"".join(struct.pack("<I", len(i)) + i for i in items)
 
 
+@needs_font
 def test_every_text_block_is_drawn(caplog):
     """The blocks after the first, each in its own box, are drawn too (#135)."""
     df = pd.DataFrame(
@@ -304,6 +358,7 @@ def test_length_prefixed_splits_records():
         split_length_prefixed(records + b"\x00\x00")
 
 
+@needs_font
 def test_an_unreadable_block_leaves_the_others(caplog):
     """A block after the first that cannot be read is left out with a warning;
     the first block is still drawn."""
@@ -327,6 +382,7 @@ def test_an_unreadable_block_leaves_the_others(caplog):
     assert "could not read a text block" in caplog.text
 
 
+@needs_font
 def test_a_block_that_is_not_utf8_leaves_the_others(caplog):
     df = pd.DataFrame(
         {
@@ -345,6 +401,7 @@ def test_a_block_that_is_not_utf8_leaves_the_others(caplog):
     assert "could not read a text block" in caplog.text
 
 
+@needs_font
 def test_a_lone_block_list_warns(caplog):
     df = pd.DataFrame(
         {
@@ -361,6 +418,7 @@ def test_a_lone_block_list_warns(caplog):
     assert "1 texts and 0 settings" in caplog.text
 
 
+@needs_font
 def test_unequal_block_lists_warn(caplog):
     df = pd.DataFrame(
         {
@@ -401,6 +459,7 @@ def turned_quad(w, h, degrees):
     )
 
 
+@needs_font
 def test_a_level_quad_draws_as_without_one():
     attrs = _attrs(bbox=(20, 30, 120, 60))
     plain = render_text("あいう", attrs, CANVAS)
@@ -408,6 +467,7 @@ def test_a_level_quad_draws_as_without_one():
     assert np.array_equal(render_text("あいう", attrs, CANVAS), plain)
 
 
+@needs_font
 def test_a_turned_box_is_drawn_turned_about_the_box_centre(caplog):
     """A box turned a quarter is as tall as the level one is wide (#136)."""
     attrs = _attrs(bbox=(50, 45, 150, 75))  # 100 x 30, centre (100, 60)
@@ -428,6 +488,7 @@ def test_a_skewed_box_still_warns(caplog):
     assert "skewed" in caplog.text
 
 
+@needs_font
 def test_a_half_turned_box_is_not_level():
     """A box turned half round has the edges of a level one, in the other
     order: it is drawn turned, not upright (#136)."""
@@ -443,6 +504,7 @@ def test_a_half_turned_box_is_not_level():
     assert np.abs(turned[45:75, 50:150, 3].astype(int) - flipped).mean() < 8
 
 
+@needs_font
 def test_a_box_off_the_canvas_turned_onto_it_is_whole():
     """The level box runs past the left edge of the canvas; turned a quarter
     it lies inside, and none of it is cut."""
@@ -455,6 +517,7 @@ def test_a_box_off_the_canvas_turned_onto_it_is_whole():
     assert edge[..., 3].sum() > 0.97 * middle[..., 3].sum()
 
 
+@needs_font
 def test_corners_that_make_no_box_draw_level():
     """quad_verts all zero (or on a line) cannot turn the text: it is drawn level."""
     attrs = _attrs(bbox=(20, 30, 120, 60))

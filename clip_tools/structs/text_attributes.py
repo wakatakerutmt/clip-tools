@@ -181,6 +181,10 @@ def parse_font_style_block(blob: bytes, pos: int) -> Tuple[FontStyleBlock, int]:
     pos += 4
 
     unconsumed: Optional[bytes] = None
+    if pos > body_end:
+        raise ValueError(
+            f"Text font style record runs {pos - body_end} bytes past its end"
+        )
     if pos != body_end:
         unconsumed = bytes(blob[pos:body_end])
         pos = body_end
@@ -418,6 +422,10 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
     font-style one is then followed by the u32 26 alone, kept as ``mystery_a``
     (#143).
 
+    Records that run past their section, or a font style past its own record, raise
+    ValueError rather than be read from the bytes of what follows (#146). Leftover bytes
+    in a section are kept in ``*_unconsumed``.
+
     Other tags are exposed as raw bytes via ``tlv_records``; see
     ``unknowns.md`` for the still-unidentified set.
     """
@@ -453,6 +461,10 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
         fs, pos = parse_font_style_block(attributes, pos)
         font_styles.append(fs)
 
+    if pos > fs_section_end:
+        raise ValueError(
+            f"Text font style records run {pos - fs_section_end} bytes past their section"
+        )
     fs_unconsumed: Optional[bytes] = None
     if pos != fs_section_end:
         fs_unconsumed = bytes(attributes[pos:fs_section_end])
@@ -473,6 +485,10 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
         ck, pos = parse_chunk_block(attributes, pos, is_last=(i == num_chunks - 1))
         chunks.append(ck)
 
+    if pos > chunks_section_end:
+        raise ValueError(
+            f"Text chunk records run {pos - chunks_section_end} bytes past their section"
+        )
     chunks_unconsumed: Optional[bytes] = None
     if pos != chunks_section_end:
         chunks_unconsumed = bytes(attributes[pos:chunks_section_end])
