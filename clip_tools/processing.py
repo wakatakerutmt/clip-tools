@@ -101,6 +101,24 @@ def save_debug_layer_image(arr: np.ndarray, name: str, key: str, mode: str) -> N
         Image.fromarray(arr, "RGBA").save(os.path.join(temp_folder, f"{key}.png"))
 
 
+def mipmap_offscreen_ids(dfs: Dict[str, pd.DataFrame], column: str) -> Set[int]:
+    """The Offscreen of the first (full-scale) level of each layer's mipmap in
+    ``column``: ``LayerRenderMipmap`` (the layer's own image),
+    ``ResizableOriginalMipmap`` (an image material's image at its original
+    size, #115, #121) or ``LayerLayerMaskMipmap`` (a layer mask, #120)."""
+    layers, mipmaps, infos = dfs["Layer"], dfs.get("Mipmap"), dfs.get("MipmapInfo")
+    if mipmaps is None or infos is None or column not in layers:
+        return set()
+    base = mipmaps.set_index("MainId")["BaseMipmapInfo"]
+    offscreen = infos.set_index("MainId")["Offscreen"]
+    render = (int(m) for m in layers[column].dropna())
+    return {
+        int(offscreen[base[m]])
+        for m in render
+        if m in base.index and base[m] in offscreen.index
+    }
+
+
 def process_clip_data(
     name: str,
     clip_data: Dict[str, Union[Dict[int, bytes], np.ndarray]],
@@ -124,7 +142,12 @@ def process_clip_data(
     """
     raster_dict: Dict[int, LayerEntry] = {}
     auxillary_list: List[LayerEntry] = []
-    processed: set = set()
+    # layer id -> whether its stored image is its own (LayerRenderMipmap)
+    processed: Dict[int, bool] = {}
+    render_offscreens = mipmap_offscreen_ids(dfs, "LayerRenderMipmap")
+    original_offscreens = mipmap_offscreen_ids(dfs, "ResizableOriginalMipmap")
+    # A layer mask is not the layer's image; clip-tools does not draw it (#120)
+    mask_offscreens = mipmap_offscreen_ids(dfs, "LayerLayerMaskMipmap")
 
     touched_set: Optional[Set[int]] = (
         set(touched_layer_ids) if touched_layer_ids is not None else None
@@ -148,6 +171,9 @@ def process_clip_data(
             ].iloc[0]
 
             layer_id = offscreen["LayerId"]
+            if int(offscreen["MainId"]) in mask_offscreens:
+                del value
+                continue
 
             # Fast-path skip (ADR 0016): if the consumer told us this layer
             # won't participate in composite, drop the chunks straight away
@@ -235,14 +261,24 @@ def process_clip_data(
                 )
                 continue
 
+            is_render = int(offscreen["MainId"]) in render_offscreens
             if layer_id in processed:
-                raise Exception(f"Layer {layer_id} already processed")
-            processed.add(layer_id)
+                # An image material with both images: the one CSP drew on
+                # the canvas wins over the one at its original size (#121).
+                if processed[layer_id] and not is_render:
+                    continue
+                if processed[layer_id] or not is_render:
+                    raise Exception(f"Layer {layer_id} already processed")
+            processed[layer_id] = is_render
 
             logger.debug(
                 f"Processing layer: {layer_name} in folder: {layer_prefix} with ID: {layer_id}"
             )
-            raster_dict[layer_id] = LayerEntry(type="raster", image=processed_layer_arr)
+            raster_dict[layer_id] = LayerEntry(
+                type="raster",
+                image=processed_layer_arr,
+                original=int(offscreen["MainId"]) in original_offscreens,
+            )
             # (``blocks`` already deleted above right after process_layer_blocks)
 
         elif isinstance(value, np.ndarray):

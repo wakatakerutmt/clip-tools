@@ -50,7 +50,7 @@ def material(rgba, corners, offset=(0, 0), canvas=(6, 10)):
         name="Tap",
         visible=True,
         metadata=meta,
-        _raster={3: types.SimpleNamespace(type="raster", image=rgba)},
+        _raster={3: types.SimpleNamespace(type="raster", image=rgba, original=True)},
         _canvas_size=canvas,
         bbox=(0, 0, 0, 0),
     )
@@ -64,6 +64,14 @@ def dot():
 
 def test_an_image_left_as_stored_has_no_transform():
     layer = material(dot(), [(0, 0), (2, 0), (0, 2), (2, 2)])
+    assert image_material_transform(layer) is None
+
+
+def test_the_image_csp_drew_is_not_moved_again():
+    """It is already placed on the canvas, even when it has the size of the
+    original image (#121)."""
+    layer = material(dot(), [(3, 1), (5, 1), (3, 3), (5, 3)])
+    layer._raster[3].original = False
     assert image_material_transform(layer) is None
 
 
