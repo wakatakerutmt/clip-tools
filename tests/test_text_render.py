@@ -370,3 +370,92 @@ def test_over_keeps_what_the_top_does_not_cover():
     top[0, 0] = (255, 0, 0, 255)
     bottom = np.full((1, 2, 4), (0, 0, 255, 255), np.uint8)
     assert over(top, bottom).tolist() == [[[255, 0, 0, 255], [0, 0, 255, 255]]]
+
+
+def turned_quad(w, h, degrees):
+    """quad_verts of a w x h box turned by ``degrees`` about its centre. Like
+    CSP's, they are in canvas pixels about another origin."""
+    t = np.radians(degrees)
+    c, s = np.cos(t), np.sin(t)
+    corners = [(-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2)]
+    return tuple(
+        v for x, y in corners for v in (500 + x * c - y * s, 300 + x * s + y * c)
+    )
+
+
+def test_a_level_quad_draws_as_without_one():
+    attrs = _attrs(bbox=(20, 30, 120, 60))
+    plain = render_text("あいう", attrs, CANVAS)
+    attrs.quad_verts = (3.0, 7.0, 103.0, 7.0, 103.0, 37.0, 3.0, 37.0)
+    assert np.array_equal(render_text("あいう", attrs, CANVAS), plain)
+
+
+def test_a_turned_box_is_drawn_turned_about_the_box_centre(caplog):
+    """A box turned a quarter is as tall as the level one is wide (#136)."""
+    attrs = _attrs(bbox=(50, 45, 150, 75))  # 100 x 30, centre (100, 60)
+    attrs.quad_verts = turned_quad(100, 30, 90)
+    img = render_text("あいうえお", attrs, CANVAS)
+    x0, y0, x1, y1 = ink_box(img)
+    assert x1 - x0 < 35 and y1 - y0 > 80
+    assert abs((x0 + x1) / 2 - 100) <= 2 and abs((y0 + y1) / 2 - 60) <= 3
+    assert "rotated" not in caplog.text
+
+
+def test_a_skewed_box_still_warns(caplog):
+    attrs = _attrs()
+    attrs.skew_angle_1 = 800
+    from clip_tools.text_render import warn_unsupported
+
+    warn_unsupported(attrs, 7)
+    assert "skewed" in caplog.text
+
+
+def test_a_half_turned_box_is_not_level():
+    """A box turned half round has the edges of a level one, in the other
+    order: it is drawn turned, not upright (#136)."""
+    from clip_tools.text_render import is_level
+
+    assert is_level((0.0, 0.0, 100.0, 0.0, 100.0, 30.0, 0.0, 30.0))
+    assert not is_level((100.0, 30.0, 0.0, 30.0, 0.0, 0.0, 100.0, 0.0))
+    attrs = _attrs(bbox=(50, 45, 150, 75))
+    upright = render_text("あいうえお", attrs, CANVAS)
+    attrs.quad_verts = turned_quad(100, 30, 180)
+    turned = render_text("あいうえお", attrs, CANVAS)
+    flipped = upright[45:75, 50:150, 3][::-1, ::-1].astype(int)
+    assert np.abs(turned[45:75, 50:150, 3].astype(int) - flipped).mean() < 8
+
+
+def test_a_box_off_the_canvas_turned_onto_it_is_whole():
+    """The level box runs past the left edge of the canvas; turned a quarter
+    it lies inside, and none of it is cut."""
+    attrs = _attrs(bbox=(-40, 90, 120, 110))  # 160 x 20, centre (40, 100)
+    attrs.quad_verts = turned_quad(160, 20, 90)
+    inside = _attrs(bbox=(20, 90, 180, 110))  # the same box, centre (100, 100)
+    inside.quad_verts = turned_quad(160, 20, 90)
+    edge = render_text("あいうえおかき", attrs, (200, 200))
+    middle = render_text("あいうえおかき", inside, (200, 200))
+    assert edge[..., 3].sum() > 0.97 * middle[..., 3].sum()
+
+
+def test_corners_that_make_no_box_draw_level():
+    """quad_verts all zero (or on a line) cannot turn the text: it is drawn level."""
+    attrs = _attrs(bbox=(20, 30, 120, 60))
+    level = render_text("あいう", attrs, CANVAS)
+    attrs.quad_verts = (0.0,) * 8
+    assert np.array_equal(render_text("あいう", attrs, CANVAS), level)
+
+
+def test_only_mirrored_or_reshaped_boxes_warn(caplog):
+    from clip_tools.text_render import warn_unsupported
+
+    attrs = _attrs(bbox=(50, 45, 150, 75))
+    attrs.quad_verts = turned_quad(100, 30, 30)
+    warn_unsupported(attrs, 1)
+    assert "mirrored" not in caplog.text
+    q = turned_quad(100, 30, 0)
+    attrs.quad_verts = (q[2], q[3], q[0], q[1], q[6], q[7], q[4], q[5])  # mirrored
+    warn_unsupported(attrs, 2)
+    attrs.quad_verts = turned_quad(140, 30, 10)  # wider than its box
+    warn_unsupported(attrs, 3)
+    assert "Text layer 2 is mirrored" in caplog.text
+    assert "Text layer 3 is mirrored" in caplog.text

@@ -24,9 +24,18 @@ first in ``TextLayerString`` / ``TextLayerAttributes``, the others in
 u32 little-endian length and that many bytes. Each block is drawn as above
 and laid over the ones before it.
 
-Not handled (no sample yet): rotated or skewed boxes are drawn level in
-their bounding box, and only the first font style's font, weight and colour
-are used. Each of these logs a warning.
+A rotated box (#136) is drawn level first, then turned onto
+``quad_verts``: its corners (top-left, top-right, bottom-right,
+bottom-left), with their centre put on the centre of ``text_bbox``, which
+is the box before the turn. For a level box that puts them on the corners
+of ``text_bbox``. Checked against CSP for turns of 2.5 and 8.5 degrees.
+Corners that are not ``text_bbox`` turned (mirrored, or of another size or
+shape) are drawn onto as well, with a warning; corners that make no box are
+ignored and the text is drawn level.
+
+Not handled (no sample yet): skewed (italic-angle) boxes are drawn upright,
+and only the first font style's font, weight and colour are used. Each of
+these logs a warning.
 
 Glyph shapes follow whichever font is installed. The CSP font is used when
 the system has it (the Japanese Windows fonts on the machines that export);
@@ -44,11 +53,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 import pandas as pd
 
+from clip_tools.composite.compositor import warp_raster_on_canvas
 from clip_tools.constants import TextAlignmentType, TextStylingType, TextWindowType
 from clip_tools.structs.text_attributes import (
     TextAttributes,
@@ -236,16 +247,17 @@ def font_metrics(font_name: str, font) -> Tuple[float, float]:
 
 
 def warn_unsupported(attrs: TextAttributes, layer_label) -> None:
-    q = attrs.quad_verts
-    level = q is None or (
-        q[1] == q[3] and q[5] == q[7] and q[0] == q[6] and q[2] == q[4]
-    )
     upright = attrs.skew_angle_1 in (None, UPRIGHT) and attrs.skew_angle_2 in (
         None,
         UPRIGHT,
     )
-    if not (level and upright):
-        logger.warning("Text layer %s is rotated or skewed; drawn level", layer_label)
+    if not upright:
+        logger.warning("Text layer %s is skewed; drawn upright", layer_label)
+    if quad_transform(attrs, (0, 0)) is not None and not is_turn(attrs):
+        logger.warning(
+            "Text layer %s is mirrored or distorted; drawn onto its corners",
+            layer_label,
+        )
     if len({(s.font_name, s.styling, s.color) for s in attrs.font_styles}) > 1:
         logger.warning(
             "Text layer %s mixes font styles; drawn in the first one", layer_label
@@ -334,8 +346,14 @@ def render_text(
     patch = np.clip(np.round(patch), 0, 255).astype(np.uint8)
 
     h, w = canvas_size
-    canvas = np.zeros((h, w, 4), dtype=np.uint8)
     ox, oy = x0 - int(round(PAD * sx)), y0 - PAD
+    turn = quad_transform(attrs, offset)
+    if turn is not None:
+        # turn the whole patch: a part off the canvas may turn onto it
+        at = np.array([[1, 0, ox], [0, 1, oy], [0, 0, 1]], dtype=np.float64)
+        turned = warp_raster_on_canvas(patch, canvas_size, turn @ at)
+        return np.clip(np.round(turned * 255), 0, 255).astype(np.uint8)
+    canvas = np.zeros((h, w, 4), dtype=np.uint8)
     sx0, sy0 = max(0, -ox), max(0, -oy)
     dx0, dy0 = max(0, ox), max(0, oy)
     cw = min(patch.shape[1] - sx0, w - dx0)
@@ -343,6 +361,64 @@ def render_text(
     if cw > 0 and ch > 0:
         canvas[dy0 : dy0 + ch, dx0 : dx0 + cw] = patch[sy0 : sy0 + ch, sx0 : sx0 + cw]
     return canvas
+
+
+def is_level(q) -> bool:
+    """``quad_verts`` (top-left, top-right, bottom-right, bottom-left) are an
+    upright box: axis-aligned, and not turned half round or mirrored."""
+    return (
+        q[1] == q[3]
+        and q[5] == q[7]
+        and q[0] == q[6]
+        and q[2] == q[4]
+        and q[0] < q[2]
+        and q[1] < q[5]
+    )
+
+
+def quad_area(q) -> float:
+    xs, ys = q[0::2], q[1::2]
+    return abs(sum(xs[i] * ys[i - 1] - xs[i - 1] * ys[i] for i in range(4))) / 2
+
+
+def is_turn(attrs: TextAttributes) -> bool:
+    """``quad_verts`` are ``text_bbox`` turned, not mirrored or reshaped: the
+    edges from the top-left corner have the box's width and height (within
+    1 px), at a right angle, in the same order. Only such turns were checked
+    against CSP."""
+    q = attrs.quad_verts
+    x0, y0, x1, y1 = attrs.text_bbox
+    top = np.subtract(q[2:4], q[0:2])
+    left = np.subtract(q[6:8], q[0:2])
+    width, height = np.hypot(*top), np.hypot(*left)
+    return bool(
+        abs(width - (x1 - x0)) <= 1
+        and abs(height - (y1 - y0)) <= 1
+        and abs(np.dot(top, left)) <= 0.01 * width * height
+        and top[0] * left[1] - top[1] * left[0] > 0
+    )
+
+
+def quad_transform(
+    attrs: TextAttributes, offset: Tuple[int, int]
+) -> Optional[np.ndarray]:
+    """The 3 x 3 matrix (on pixel centres) that turns the level box onto
+    ``quad_verts`` (#136); None for a level box or without corners. The
+    corners are in canvas pixels about another origin: their centre is put
+    on the centre of the level box."""
+    q = attrs.quad_verts
+    if q is None or is_level(q) or quad_area(q) < 1:
+        return None  # level, or corners that make no box: drawn level
+    x0, y0, x1, y1 = attrs.text_bbox
+    x0, x1, y0, y1 = x0 + offset[0], x1 + offset[0], y0 + offset[1], y1 + offset[1]
+    xs, ys = q[0::2], q[1::2]
+    dx = (x0 + x1) / 2 - sum(xs) / 4
+    dy = (y0 + y1) / 2 - sum(ys) / 4
+    level = np.float32([[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
+    turned = np.float32([[x + dx, y + dy] for x, y in zip(xs, ys)])
+    corners = cv2.getPerspectiveTransform(level, turned).astype(np.float64)
+    to_corner = np.array([[1, 0, 0.5], [0, 1, 0.5], [0, 0, 1]])
+    return np.linalg.inv(to_corner) @ corners @ to_corner
 
 
 def text_blocks(row, layer_label) -> List[Tuple[str, TextAttributes]]:
