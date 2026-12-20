@@ -70,3 +70,25 @@ def test_ruler_index_is_ignored(test000_clip):
     row = list(test000_clip)[0]._record.iloc[0].copy()
     row["RulerVectorIndex"] = 264
     assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
+def test_a_ruler_shape_is_not_drawn():
+    """The ruler's VectorObjectList row carries its host layer's id, so it would
+    replace the layer's strokes if drawn (#149). Other vectors stay."""
+    import pandas as pd
+
+    from clip_tools.processing import drop_rulers
+
+    dfs = {
+        "Layer": pd.DataFrame({"MainId": [5, 6], "RulerVectorIndex": [264.0, None]}),
+        "VectorObjectList": pd.DataFrame(
+            {
+                "MainId": [263, 264],
+                "LayerId": [5, 5],
+                "VectorData": [b"extrnlidA", b"extrnlidB"],
+            }
+        ),
+    }
+    clip_data = {"extrnlidA": b"strokes", "extrnlidB": b"ruler", "other": {}}
+    drop_rulers(clip_data, dfs)
+    assert clip_data == {"extrnlidA": b"strokes", "other": {}}
