@@ -314,6 +314,9 @@ class Compositor:
             if solid is None:
                 return None, None, None
             rgba = _crop_to_viewport(solid, self._viewport)
+        elif (offset := keyframe_offset(layer)) is not None:
+            rgba = move_raster_on_canvas(raster, layer._canvas_size, offset)
+            rgba = _crop_to_viewport(rgba, self._viewport)
         else:
             rgba = _place_raster_on_canvas(raster, layer._canvas_size, layer.bbox[:2])
             edge = _edge_effect(layer)
@@ -542,10 +545,14 @@ def _flag_on(meta, attr: str) -> bool:
 
 def unsupported_features(layer) -> list:
     """CSP features ``layer`` uses that clip-tools does not draw (#103): layer
-    keyframes (#104) and layer effects (#105) other than a leaf's フチ."""
+    keyframes (#104) other than a move, and layer effects (#105) other than a
+    leaf's フチ."""
     meta = getattr(layer, "metadata", None)
     used = []
-    if _flag_on(meta, "timeline_layer_keyframe_enabled"):
+    if (
+        _flag_on(meta, "timeline_layer_keyframe_enabled")
+        and keyframe_offset(layer) is None
+    ):
         used.append("layer keyframes")
     if _flag_on(meta, "layer_effect_attached"):
         effects = parse_layer_effect_info(getattr(meta, "layer_effect_info", None))
@@ -663,6 +670,48 @@ def _leaf_raster(layer) -> Optional[np.ndarray]:
     if entry is not None and entry.type in ("raster", "vector", "text"):
         return entry.image
     return None
+
+
+def keyframe_offset(layer) -> Optional[Tuple[float, float]]:
+    """Where the layer's keyframes put its image (clip_tools.layer_keyframes);
+    None when they do not move it, or it also has a フチ, which is not drawn
+    on a moved layer yet."""
+    raster = getattr(layer, "_raster", None)
+    entry = raster.get(layer.layer_id) if raster is not None else None
+    offset = getattr(entry, "offset", None)
+    if offset is None or _edge_effect(layer) is not None:
+        return None
+    return offset
+
+
+def move_raster_on_canvas(arr: np.ndarray, canvas_size, offset) -> np.ndarray:
+    """Like ``_place_raster_on_canvas`` for an RGBA uint8 raster at a
+    fractional ``offset``: bilinear, on premultiplied colour (cv2 rounds the
+    fraction to 1/32 px). Only the part that lands on the canvas is converted
+    to float."""
+    h_c, w_c = canvas_size
+    tx, ty = offset
+    # One pixel of margin: bilinear reads the neighbours of each edge pixel.
+    x0, y0 = max(int(np.floor(-tx)) - 1, 0), max(int(np.floor(-ty)) - 1, 0)
+    x1 = min(int(np.ceil(w_c - tx)) + 1, arr.shape[1])
+    y1 = min(int(np.ceil(h_c - ty)) + 1, arr.shape[0])
+    if x0 >= x1 or y0 >= y1:
+        return np.zeros((h_c, w_c, 4), dtype=np.float32)
+    src = arr[y0:y1, x0:x1].astype(np.float32) / 255.0
+    src[..., :3] *= src[..., 3:]
+    shift = np.float32([[1, 0, tx + x0], [0, 1, ty + y0]])
+    out = cv2.warpAffine(
+        src,
+        shift,
+        (w_c, h_c),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0, 0),
+    )
+    alpha = out[..., 3:]
+    # Premultiplied colour is 0 wherever alpha is, so those pixels stay 0.
+    np.divide(out[..., :3], alpha, out=out[..., :3], where=alpha > 0)
+    return out
 
 
 def _place_raster_on_canvas(

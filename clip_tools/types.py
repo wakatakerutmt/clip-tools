@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import numpy as np
 
@@ -13,10 +13,15 @@ class LayerEntry:
     type is "raster", "vector" or "text" (drawn from text settings, see
     clip_tools.text_render) for renderable entries; auxiliary entries
     use values like "invalid", "clipped", "group", "mipmap", "other".
+
+    offset, when set, is the canvas position of the image's top-left, which
+    may be fractional; otherwise the layer's ``bbox`` places it. Set for a
+    layer that its keyframes move (clip_tools.layer_keyframes).
     """
 
     type: str
     image: np.ndarray
+    offset: Optional[Tuple[float, float]] = None
 
 
 @dataclass

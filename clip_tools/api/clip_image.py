@@ -5,6 +5,7 @@ from typing import Iterable, Optional
 from clip_tools.api.clip_layer import ClipLayer
 from clip_tools.constants import DEBUG
 from clip_tools.io import load_sqlite, split_clip_binary
+from clip_tools.layer_keyframes import attach_offsets, layer_keyframe_offsets
 from clip_tools.processing import (
     augment_layer_df,
     build_external_id_map,
@@ -76,6 +77,9 @@ class ClipImage(ClipLayer):
 
         logger.debug("Processed CLIP binary data")
 
+        # Read before process_clip_data, which consumes clip_data.
+        keyframe_offsets = layer_keyframe_offsets(dfs, clip_data)
+
         record = augment_layer_df(dfs["Layer"])
         raster, _auxillary_list = process_clip_data(
             base_name,
@@ -86,6 +90,7 @@ class ClipImage(ClipLayer):
             touched_layer_ids=touched_layer_ids,
         )
         add_text_layers(raster, dfs["Layer"], canvas_size, touched_layer_ids)
+        attach_offsets(raster, keyframe_offsets)
 
         return cls(record, 0, raster, canvas_size, canvas_record=canvas)
 

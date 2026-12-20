@@ -20,6 +20,14 @@ def format_uuid(b: Optional[bytes]) -> Optional[str]:
     return f"{h[0:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
 
 
+def format_external_id(value) -> Optional[str]:
+    """An ``extrnlid…`` reference from a SQLite cell (bytes or str) as the
+    str key of the chunk dict; None for anything else."""
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("ascii", errors="replace")
+    return value if isinstance(value, str) else None
+
+
 @dataclass
 class SmallObjectFlag:
     """Decoded 12B blob: `(size=12, magic=0, value)` triplet from
