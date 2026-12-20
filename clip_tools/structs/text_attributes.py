@@ -453,6 +453,10 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
         fs, pos = parse_font_style_block(attributes, pos)
         font_styles.append(fs)
 
+    if pos > fs_section_end:
+        raise ValueError(
+            f"Text font style records run {pos - fs_section_end} bytes past their section"
+        )
     fs_unconsumed: Optional[bytes] = None
     if pos != fs_section_end:
         fs_unconsumed = bytes(attributes[pos:fs_section_end])
@@ -473,6 +477,10 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
         ck, pos = parse_chunk_block(attributes, pos, is_last=(i == num_chunks - 1))
         chunks.append(ck)
 
+    if pos > chunks_section_end:
+        raise ValueError(
+            f"Text chunk records run {pos - chunks_section_end} bytes past their section"
+        )
     chunks_unconsumed: Optional[bytes] = None
     if pos != chunks_section_end:
         chunks_unconsumed = bytes(attributes[pos:chunks_section_end])
