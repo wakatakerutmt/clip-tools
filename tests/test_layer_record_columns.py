@@ -80,15 +80,36 @@ def test_a_ruler_shape_is_not_drawn():
     from clip_tools.processing import drop_rulers
 
     dfs = {
-        "Layer": pd.DataFrame({"MainId": [5, 6], "RulerVectorIndex": [264.0, None]}),
+        "Layer": pd.DataFrame(
+            {"MainId": [5, 6, 7], "RulerVectorIndex": [264.0, None, 265.0]}
+        ),
         "VectorObjectList": pd.DataFrame(
             {
-                "MainId": [263, 264],
-                "LayerId": [5, 5],
-                "VectorData": [b"extrnlidA", b"extrnlidB"],
+                "MainId": [263, 264, 265, 266],
+                # 265 is not layer 7's own row: not its ruler
+                "LayerId": [5, 5, 6, 7],
+                "VectorData": [b"extrnlidA", b"extrnlidB", b"extrnlidC", None],
             }
         ),
     }
-    clip_data = {"extrnlidA": b"strokes", "extrnlidB": b"ruler", "other": {}}
+    clip_data = {
+        "extrnlidA": b"strokes",
+        "extrnlidB": b"ruler",
+        "extrnlidC": b"strokes",
+    }
     drop_rulers(clip_data, dfs)
-    assert clip_data == {"extrnlidA": b"strokes", "other": {}}
+    assert clip_data == {"extrnlidA": b"strokes", "extrnlidC": b"strokes"}
+
+
+def test_rulers_are_dropped_before_vectors_are_drawn(test000_clip_path, monkeypatch):
+    """ClipImage.open leaves the rulers out before it draws the vectors (#149)."""
+    import clip_tools.api.clip_image as clip_image
+
+    calls = []
+    for name in ("drop_rulers", "rasterize_vectors"):
+        real = getattr(clip_image, name)
+        monkeypatch.setattr(
+            clip_image, name, lambda *a, _n=name, _f=real: (calls.append(_n), _f(*a))[1]
+        )
+    clip_image.ClipImage.open(str(test000_clip_path))
+    assert calls == ["drop_rulers", "rasterize_vectors"]

@@ -128,10 +128,27 @@ def drop_rulers(clip_data: Dict[str, Any], dfs: Dict[str, pd.DataFrame]) -> None
     layers, vectors = dfs["Layer"], dfs.get("VectorObjectList")
     if vectors is None or "RulerVectorIndex" not in layers:
         return
-    rulers = {int(i) for i in layers["RulerVectorIndex"].dropna()}
-    for main_id, data in zip(vectors["MainId"], vectors["VectorData"]):
-        if int(main_id) in rulers and data is not None:
-            clip_data.pop(data.decode("ascii"), None)
+    # (ruler row's MainId, its host layer's MainId): the row carries the host's id
+    rulers = {
+        (int(index), int(host))
+        for host, index in zip(layers["MainId"], layers["RulerVectorIndex"])
+        if not pd.isna(index)
+    }
+    for main_id, layer_id, key in zip(
+        vectors["MainId"], vectors["LayerId"], vectors["VectorData"]
+    ):
+        if (
+            key is None
+            or pd.isna(layer_id)
+            or (int(main_id), int(layer_id)) not in rulers
+        ):
+            continue
+        try:
+            clip_data.pop(
+                key.decode("ascii") if isinstance(key, bytes) else str(key), None
+            )
+        except UnicodeDecodeError:
+            continue
 
 
 def process_clip_data(
