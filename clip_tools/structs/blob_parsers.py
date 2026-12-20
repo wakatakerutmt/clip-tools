@@ -579,8 +579,11 @@ def parse_light_table_info(blob: Optional[bytes]) -> Optional[LightTableInfo]:
 # payload``. ``EffectEdge`` and ``EffectTone`` have fixed-size payloads; every
 # later record starts with its own size (the size field included). The first
 # u32 of each effect's payload is its on/off flag. The records are followed by
-# a 12-byte trailer of unknown meaning, which has no name. Only one layout
-# (version 2) has been seen, so anything else is rejected.
+# a trailer of unknown meaning, which has no name: 12 bytes, or 20 on a layer
+# a newer CSP marks with ``LayerEffectHas1_0_19`` (#133), whose records are
+# laid out as before. The longer trailer is not read and has not been compared
+# with that CSP's export. Only one layout (version 2) has been seen, so
+# anything else is rejected.
 
 _EFFECT_FIXED_SIZE = {"EffectEdge": 24, "EffectTone": 76}
 # effects clip-tools does not draw: named here so a layer using one keeps the warning
