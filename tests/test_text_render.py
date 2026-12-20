@@ -282,6 +282,8 @@ def test_length_prefixed_splits_records():
     assert split_length_prefixed(records) == [b"ab", b"", b"cde"]
     with pytest.raises(ValueError):
         split_length_prefixed(records[:-1])
+    with pytest.raises(ValueError):
+        split_length_prefixed(records + b"\x00\x00")
 
 
 def test_an_unreadable_block_leaves_the_others(caplog):
@@ -305,6 +307,40 @@ def test_an_unreadable_block_leaves_the_others(caplog):
     alpha = raster[7].image[..., 3]
     assert alpha[10:40, 10:60].any() and alpha[70:100, 140:190].any()
     assert "could not read a text block" in caplog.text
+
+
+def test_a_block_that_is_not_utf8_leaves_the_others(caplog):
+    df = pd.DataFrame(
+        {
+            "MainId": [7],
+            "TextLayerAttributes": [_blob(bbox=(10, 10, 60, 40))],
+            "TextLayerString": ["あ".encode()],
+            "TextLayerStringArray": [length_prefixed_records(b"\xff\xfe")],
+            "TextLayerAttributesArray": [
+                length_prefixed_records(_blob(bbox=(80, 10, 130, 40)))
+            ],
+        }
+    )
+    raster = {}
+    add_text_layers(raster, df, CANVAS)
+    assert raster[7].image[10:40, 10:60, 3].any()
+    assert "could not read a text block" in caplog.text
+
+
+def test_a_lone_block_list_warns(caplog):
+    df = pd.DataFrame(
+        {
+            "MainId": [7],
+            "TextLayerAttributes": [_blob(bbox=(10, 10, 60, 40))],
+            "TextLayerString": ["あ".encode()],
+            "TextLayerStringArray": [length_prefixed_records("い".encode())],
+            "TextLayerAttributesArray": [None],
+        }
+    )
+    raster = {}
+    add_text_layers(raster, df, CANVAS)
+    assert raster[7].image[10:40, 10:60, 3].any()
+    assert "1 texts and 0 settings" in caplog.text
 
 
 def test_unequal_block_lists_warn(caplog):

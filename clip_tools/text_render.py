@@ -349,36 +349,34 @@ def text_blocks(row, layer_label) -> List[Tuple[str, TextAttributes]]:
     """(text, attributes) of each text block of a text layer row (#135). A
     block after the first that cannot be read is left out with a warning."""
     text = cell(row, "TextLayerString", b"")
+    if isinstance(text, bytes):
+        text = text.decode("utf-8")
     blocks = [(text, process_text_attributes(row["TextLayerAttributes"]))]
     strings = cell(row, "TextLayerStringArray")
     attributes = cell(row, "TextLayerAttributesArray")
-    if strings is not None and attributes is not None:
+    if strings is None and attributes is None:
+        return blocks
+    try:
+        texts = split_length_prefixed(strings or b"")
+        settings = split_length_prefixed(attributes or b"")
+    except ValueError:
+        logger.warning("Text layer %s: could not split its text blocks", layer_label)
+        return blocks
+    if len(texts) != len(settings):
+        logger.warning(
+            "Text layer %s has %d texts and %d settings for its other blocks",
+            layer_label,
+            len(texts),
+            len(settings),
+        )
+    for t, a in zip(texts, settings):
         try:
-            texts = split_length_prefixed(strings)
-            settings = split_length_prefixed(attributes)
-        except ValueError:
+            blocks.append((t.decode("utf-8"), process_text_attributes(a)))
+        except Exception:
             logger.warning(
-                "Text layer %s: could not split its text blocks", layer_label
+                "Text layer %s: could not read a text block", layer_label, exc_info=True
             )
-            texts, settings = [], []
-        if len(texts) != len(settings):
-            logger.warning(
-                "Text layer %s has %d texts and %d settings for its other blocks",
-                layer_label,
-                len(texts),
-                len(settings),
-            )
-        more = zip(texts, settings)
-        for t, a in more:
-            try:
-                blocks.append((t, process_text_attributes(a)))
-            except Exception:
-                logger.warning(
-                    "Text layer %s: could not read a text block",
-                    layer_label,
-                    exc_info=True,
-                )
-    return [(t.decode("utf-8") if isinstance(t, bytes) else t, a) for t, a in blocks]
+    return blocks
 
 
 def over(top: np.ndarray, bottom: np.ndarray) -> np.ndarray:
