@@ -422,6 +422,10 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
     font-style one is then followed by the u32 26 alone, kept as ``mystery_a``
     (#143).
 
+    Records that run past their section, or a font style past its own record, raise
+    ValueError rather than be read from the bytes of what follows (#146). Leftover bytes
+    in a section are kept in ``*_unconsumed``.
+
     Other tags are exposed as raw bytes via ``tlv_records``; see
     ``unknowns.md`` for the still-unidentified set.
     """

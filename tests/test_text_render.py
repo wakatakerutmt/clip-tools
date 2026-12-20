@@ -13,6 +13,7 @@ import types
 import numpy as np
 import pandas as pd
 import pytest
+from PIL import features
 
 from clip_tools.api.clip_layer import ClipLayer
 from clip_tools.composite.compositor import _leaf_raster
@@ -37,10 +38,11 @@ def _tlv(tag: int, value: bytes) -> bytes:
     return struct.pack("<II", tag, len(value)) + value
 
 
-# Tests of what is drawn skip where no Japanese outline font is installed: Pillow's
-# fallback font has no Japanese glyphs to draw (#145).
+# Tests of what is drawn skip where no Japanese outline font can be drawn with: none
+# installed, or Pillow without FreeType. Pillow's own fallback has no Japanese glyphs (#145).
 needs_font = pytest.mark.skipif(
-    not any(find_font_file(name) for name, _ in font_candidates("ＭＳ Ｐゴシック")),
+    not features.check("freetype2")
+    or not any(find_font_file(name) for name, _ in font_candidates("ＭＳ Ｐゴシック")),
     reason="no Japanese outline font to draw text with",
 )
 
@@ -94,16 +96,24 @@ def test_text_color_is_read_unsigned():
     assert attrs.text_bbox == (20, 30, 120, 60)
 
 
-@needs_font
-def test_a_text_without_style_runs_is_read():
+def empty_style_blob():
     # Both sections empty: no counts, just the chunk section's tag (26) between them,
     # as CSP saves a plain cut number. The counts used to be read from the next bytes.
-    blob = struct.pack("<IIII", 11, 0, 26, 0) + _tlv(17, b"") + _blob()[28:]
-    attrs = process_text_attributes(blob)
+    return struct.pack("<IIII", 11, 0, 26, 0) + _tlv(17, b"") + _blob()[28:]
+
+
+def test_a_text_without_style_runs_is_read():
+    attrs = process_text_attributes(empty_style_blob())
     assert attrs.font_styles == [] and attrs.chunks == []
     assert [r.tag for r in attrs.tlv_records] == [17, 34, 42]
     assert attrs.text_bbox == (20, 30, 120, 60)
-    alpha = render_text("200", attrs, CANVAS)[..., 3]
+
+
+@needs_font
+def test_a_text_without_style_runs_is_drawn():
+    alpha = render_text("200", process_text_attributes(empty_style_blob()), CANVAS)[
+        ..., 3
+    ]
     assert (alpha > 64).sum() > 50
 
 
@@ -311,7 +321,7 @@ def length_prefixed_records(*items: bytes) -> bytes:
 
 
 @needs_font
-def test_every_text_block_is_render_text(caplog):
+def test_every_text_block_is_drawn(caplog):
     """The blocks after the first, each in its own box, are drawn too (#135)."""
     df = pd.DataFrame(
         {
