@@ -556,10 +556,10 @@ def _flag_on(meta, attr: str) -> bool:
 def unsupported_features(layer) -> list:
     """CSP features ``layer`` uses that clip-tools does not draw (#103): layer
     keyframes (#104) other than a move, layer effects (#105) other than a
-    leaf's フチ (not drawn on a moved or resized image material, #115), and
-    the preview colour (#114), and 3D layers (#116). An audio layer's
-    keyframes (#113) change only its sound; a 2D camera's (#118) move only
-    its frame, not the drawing."""
+    leaf's フチ (not drawn on a moved or resized image material, #115), the
+    preview colour (#114), 3D layers (#116) and layer masks (#120). An audio
+    layer's keyframes (#113) change only its sound; a 2D camera's (#118) move
+    only its frame, not the drawing."""
     meta = getattr(layer, "metadata", None)
     used = []
     if (
@@ -585,6 +585,8 @@ def unsupported_features(layer) -> list:
         used.append("preview color")
     if getattr(meta, "manager_3d_od", None) is not None:
         used.append("3D layer")
+    if getattr(meta, "layer_layer_mask_mipmap", None):
+        used.append("layer mask")
     return used
 
 

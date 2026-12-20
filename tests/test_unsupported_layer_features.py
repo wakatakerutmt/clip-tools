@@ -119,6 +119,7 @@ def make_layer(
     preview_color=None,
     scene_3d=None,
     layer_type=0,
+    mask=0,
 ):
     meta = types.SimpleNamespace(
         timeline_layer_keyframe_enabled=keyframes,
@@ -127,6 +128,7 @@ def make_layer(
         use_preview_color_type=preview_color,
         manager_3d_od=scene_3d,
         layer_type=layer_type,
+        layer_layer_mask_mipmap=mask,
         layer_folder=0,
         layer_composite=0,
     )
@@ -225,6 +227,12 @@ def test_a_2d_cameras_keyframes_are_not_reported():
     assert unsupported_features(masked) == []
     folder = make_layer(keyframes=1.0, layer_type=LayerKind.OTHER)
     assert unsupported_features(folder) == ["layer keyframes"]
+
+
+def test_a_layer_mask_is_reported():
+    """clip-tools draws the layer without its mask (#120)."""
+    assert unsupported_features(make_layer(mask=1168)) == ["layer mask"]
+    assert unsupported_features(make_layer(mask=0)) == []
 
 
 def test_audio_layer_is_read(test000_clip):
