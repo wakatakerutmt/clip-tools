@@ -428,6 +428,7 @@ _LAYER_RECORD_FIELD_TO_COLUMN = {
     "timeline_render_fix_aspect_ratio": "TimeLineRenderFixAspectRatio",
     "layer_effect_attached": "LayerEffectAttached",
     "layer_effect_info": "LayerEffectInfo",
+    "layer_effect_edge_new_render": "LayerEffectEdgeNewRender",
     "material_content_type": "MaterialContentType",
     "ruler_range": "RulerRange",
     "guide_move": "GuideMove",
@@ -557,6 +558,9 @@ class LayerRecord:
     # (``parse_layer_effect_info``), and warns about the others
     layer_effect_attached: Optional[float] = None
     layer_effect_info: Optional[bytes] = None
+    # 1 when a newer CSP draws the フチ (#112), which ``_edge_coverage`` draws
+    # its own way
+    layer_effect_edge_new_render: Optional[float] = None
 
     # --- Misc ---
     material_content_type: Optional[float] = None
@@ -730,6 +734,7 @@ class LayerRecord:
             timeline_render_fix_aspect_ratio=opt_float("TimeLineRenderFixAspectRatio"),
             layer_effect_attached=opt_float("LayerEffectAttached"),
             layer_effect_info=opt_bytes("LayerEffectInfo"),
+            layer_effect_edge_new_render=opt_float("LayerEffectEdgeNewRender"),
             material_content_type=opt_float("MaterialContentType"),
             ruler_range=opt_float("RulerRange"),
             guide_move=opt_float("GuideMove"),
