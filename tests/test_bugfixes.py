@@ -2329,3 +2329,30 @@ def test_onion_skin_tint_fires_only_for_nested_cel_reference():
         _canvas_record=canvas_off,
     )
     assert _onion_skin_tint(disabled) is None
+
+
+def test_canvas_time_lapse_columns_are_ignored():
+    """A canvas that records a time-lapse still loads (#131): its manager index
+    and codec say how the recording is kept, not how the canvas is drawn."""
+    import pandas as pd
+
+    from clip_tools.sqlite_records import CanvasRecord
+
+    row = pd.Series(
+        {
+            "_PW_ID": 1,
+            "MainId": 1,
+            "CanvasUnit": 0,
+            "CanvasWidth": 2340.0,
+            "CanvasHeight": 1654.0,
+            "CanvasResolution": 200.0,
+            "CanvasChannelBytes": 1,
+            "CanvasRootFolder": 2,
+            "CanvasCurrentLayer": 0,
+            "BrushStyleManager": 0,
+            "Canvas3DModelDataLoaderIndex": 0,
+            "TimeLapseManagerIndex": 2,
+            "TimeLapseCodec": 2,
+        }
+    )
+    assert CanvasRecord.from_row(row).canvas_width == 2340.0
