@@ -396,6 +396,9 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
         u32 mystery_a (mirror)
         ChunkBlock × num_chunks
 
+    A section of length 0 (a text with no style runs) holds neither count; the
+    font-style one is then followed by the u32 26 alone (#143).
+
         TLV stream (until end of blob):
             u32 tag, u32 length, byte[length] value
 
@@ -427,11 +430,17 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
 
     fs_section_len = uint_le.unpack_from(attributes, pos)[0]
     pos += 4
-    num_font_styles = uint_le.unpack_from(attributes, pos)[0]
-    pos += 4
-    fs_section_end = pos + fs_section_len
-    mystery_a = uint_le.unpack_from(attributes, pos)[0]
-    pos += 4
+    if fs_section_len:
+        num_font_styles = uint_le.unpack_from(attributes, pos)[0]
+        pos += 4
+        fs_section_end = pos + fs_section_len
+        mystery_a = uint_le.unpack_from(attributes, pos)[0]
+        pos += 4
+    else:
+        # A text with no style runs has an empty section with no count; the u32 after
+        # it is the chunk section's tag (26), which the count above also steps over.
+        num_font_styles = mystery_a = 0
+        pos = fs_section_end = pos + 4
 
     font_styles: List[FontStyleBlock] = []
     for _ in range(num_font_styles):
@@ -446,10 +455,12 @@ def process_text_attributes(attributes: bytes) -> TextAttributes:
     chunks_section_len = uint_le.unpack_from(attributes, pos)[0]
     pos += 4
     chunks_section_end = pos + chunks_section_len
-    num_chunks = uint_le.unpack_from(attributes, pos)[0]
-    pos += 4
-    mystery_a_mirror = uint_le.unpack_from(attributes, pos)[0]
-    pos += 4
+    num_chunks = mystery_a_mirror = 0
+    if chunks_section_len:
+        num_chunks = uint_le.unpack_from(attributes, pos)[0]
+        pos += 4
+        mystery_a_mirror = uint_le.unpack_from(attributes, pos)[0]
+        pos += 4
 
     chunks: List[TextChunkBlock] = []
     for i in range(num_chunks):
