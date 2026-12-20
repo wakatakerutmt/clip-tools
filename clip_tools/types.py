@@ -360,6 +360,9 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         "PreviewColorTypeThresholdImage",
         "PreviewColorTypeThresholdAlpha",
         "PreviewColorTypeApplyOpacityNewRender",
+        # On image material layers (1 or 3 seen, #115). Their export matched
+        # CSP's with the column set, so it is not a render input.
+        "ResizableBlackIndex",
     }
 )
 

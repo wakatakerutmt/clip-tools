@@ -132,6 +132,9 @@ def test_an_audio_layers_keyframes_are_not_reported():
     assert unsupported_features(make_layer(keyframes=1.0, audio=0.0)) == [
         "layer keyframes"
     ]
+    # only its keyframes: anything else it uses is still reported
+    on = make_layer(keyframes=1.0, audio=1.0, preview_color=1.0)
+    assert unsupported_features(on) == ["preview color"]
 
 
 def test_the_preview_colour_is_reported_only_when_on():

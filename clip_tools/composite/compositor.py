@@ -8,6 +8,7 @@ vs isolated groups, knockout, Porter-Duff over, backdrop-aware color).
 from __future__ import annotations
 
 import logging
+import struct
 from typing import TYPE_CHECKING, Any, Callable, Optional, Tuple
 
 import cv2
@@ -22,6 +23,9 @@ from clip_tools.structs.blob_parsers import (
     EdgeEffect,
     parse_layer_effect_info,
     parse_light_table_info,
+)
+from clip_tools.structs.resizable_image_attributes import (
+    process_resizable_image_attributes,
 )
 
 # Required Cython kernels, like ``clip_tools.rendering``'s: a missing or
@@ -317,6 +321,9 @@ class Compositor:
         elif (offset := keyframe_offset(layer)) is not None:
             rgba = move_raster_on_canvas(raster, layer._canvas_size, offset)
             rgba = _crop_to_viewport(rgba, self._viewport)
+        elif (matrix := image_material_transform(layer)) is not None:
+            rgba = warp_raster_on_canvas(raster, layer._canvas_size, matrix)
+            rgba = _crop_to_viewport(rgba, self._viewport)
         else:
             rgba = _place_raster_on_canvas(raster, layer._canvas_size, layer.bbox[:2])
             edge = _edge_effect(layer)
@@ -545,15 +552,15 @@ def _flag_on(meta, attr: str) -> bool:
 
 def unsupported_features(layer) -> list:
     """CSP features ``layer`` uses that clip-tools does not draw (#103): layer
-    keyframes (#104) other than a move, and layer effects (#105) other than a
-    leaf's フチ, and the preview colour (#114). An audio layer's keyframes
-    (#113) change only its sound."""
+    keyframes (#104) other than a move, layer effects (#105) other than a
+    leaf's フチ (not drawn on a moved or resized image material, #115), and
+    the preview colour (#114). An audio layer's keyframes (#113) change only
+    its sound."""
     meta = getattr(layer, "metadata", None)
-    if _flag_on(meta, "audio_layer"):
-        return []
     used = []
     if (
         _flag_on(meta, "timeline_layer_keyframe_enabled")
+        and not _flag_on(meta, "audio_layer")
         and keyframe_offset(layer) is None
     ):
         used.append("layer keyframes")
@@ -562,7 +569,10 @@ def unsupported_features(layer) -> list:
         if (
             effects is None
             or effects.others
-            or (effects.edge is not None and _is_group(layer))
+            or (
+                effects.edge is not None
+                and (_is_group(layer) or image_material_transform(layer) is not None)
+            )
         ):
             used.append("layer effects")
     if _flag_on(meta, "use_preview_color_type"):
@@ -709,14 +719,83 @@ def _leaf_raster(layer) -> Optional[np.ndarray]:
 
 def keyframe_offset(layer) -> Optional[Tuple[float, float]]:
     """Where the layer's keyframes put its image (clip_tools.layer_keyframes);
-    None when they do not move it, or it also has a フチ, which is not drawn
-    on a moved layer yet."""
+    None when they do not move it, or it also has a フチ or is a moved or
+    resized image material (#115), which are not drawn on a moved layer yet."""
     raster = getattr(layer, "_raster", None)
     entry = raster.get(layer.layer_id) if raster is not None else None
     offset = getattr(entry, "offset", None)
-    if offset is None or _edge_effect(layer) is not None:
+    if (
+        offset is None
+        or _edge_effect(layer) is not None
+        or image_material_transform(layer) is not None
+    ):
         return None
     return offset
+
+
+def image_material_transform(layer) -> Optional[np.ndarray]:
+    """The 3 x 3 matrix that places an image material layer's stored image on
+    the canvas (#115): its ``ResizableImageInfo`` corners, moved by the
+    layer's offset. Maps pixel centres, while the info maps the image's
+    corners. None when the image is not moved or resized (it is placed as
+    before), or when the info cannot be used: unreadable, collapsed to a line
+    or a point, or for an image of another size than the stored one."""
+    meta = layer.metadata
+    blob = getattr(meta, "resizable_image_info", None)
+    if blob is None:
+        return None
+    raster = _leaf_raster(layer)
+    if raster is None:
+        return None
+    try:
+        info = process_resizable_image_attributes(blob)
+    except (ValueError, struct.error):
+        return None
+    if raster.shape[:2] != (info.original_height, info.original_width):
+        return None
+    src = np.float32(info.source_coords)
+    dst = np.float32(info.polygon_coords)
+    if np.allclose(src, dst) or cv2.contourArea(dst) < 1.0:
+        return None
+    corners = cv2.getPerspectiveTransform(src, dst).astype(np.float64)
+    to_corner = np.array([[1, 0, 0.5], [0, 1, 0.5], [0, 0, 1]])
+    to_canvas = np.array(
+        [
+            [1, 0, meta.layer_offset_x - 0.5],
+            [0, 1, meta.layer_offset_y - 0.5],
+            [0, 0, 1],
+        ]
+    )
+    return to_canvas @ corners @ to_corner
+
+
+def warp_raster_on_canvas(arr: np.ndarray, canvas_size, matrix) -> np.ndarray:
+    """Like ``move_raster_on_canvas`` for any 3 x 3 ``matrix`` (scale,
+    rotation, perspective): bilinear, on premultiplied colour. Only the part
+    of the image that lands on the canvas is converted to float."""
+    h_c, w_c = canvas_size
+    canvas = np.float32([[0, 0], [w_c, 0], [w_c, h_c], [0, h_c]]).reshape(-1, 1, 2)
+    seen = cv2.perspectiveTransform(canvas, np.linalg.inv(matrix)).reshape(-1, 2)
+    # One pixel of margin: bilinear reads the neighbours of each edge pixel.
+    x0, y0 = np.maximum(np.floor(seen.min(0)).astype(int) - 1, 0)
+    x1 = min(int(np.ceil(seen[:, 0].max())) + 2, arr.shape[1])
+    y1 = min(int(np.ceil(seen[:, 1].max())) + 2, arr.shape[0])
+    if x0 >= x1 or y0 >= y1:
+        return np.zeros((h_c, w_c, 4), dtype=np.float32)
+    src = arr[y0:y1, x0:x1].astype(np.float32) / 255.0
+    src[..., :3] *= src[..., 3:]
+    shift = np.array([[1, 0, x0], [0, 1, y0], [0, 0, 1]], dtype=np.float64)
+    out = cv2.warpPerspective(
+        src,
+        matrix @ shift,
+        (w_c, h_c),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0, 0),
+    )
+    alpha = out[..., 3:]
+    np.divide(out[..., :3], alpha, out=out[..., :3], where=alpha > 0)
+    return out
 
 
 def move_raster_on_canvas(arr: np.ndarray, canvas_size, offset) -> np.ndarray:
