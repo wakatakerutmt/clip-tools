@@ -13,11 +13,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from clip_tools.composite.compositor import (
-    Compositor,
-    move_raster_on_canvas,
-    _place_raster_on_canvas,
-)
+from clip_tools.composite.compositor import Compositor
+from clip_tools.composite.placement import move_raster_on_canvas, place_raster_on_canvas
 from clip_tools.composite.unsupported import unsupported_features
 from clip_tools.layer_keyframes import attach_offsets, layer_keyframe_offsets
 from clip_tools.types import LayerEntry
@@ -207,7 +204,7 @@ def test_a_whole_pixel_move_places_the_raster_like_the_bbox_does():
     arr = red_block()
     for offset in ((0, 0), (3, 1), (-2, -1), (-20, 0)):
         moved = move_raster_on_canvas(arr, (5, 8), offset)
-        assert np.array_equal(moved, _place_raster_on_canvas(arr, (5, 8), offset))
+        assert np.array_equal(moved, place_raster_on_canvas(arr, (5, 8), offset))
 
 
 def test_a_half_pixel_move_blends_neighbours_on_premultiplied_colour():

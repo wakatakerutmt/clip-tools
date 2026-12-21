@@ -9,7 +9,7 @@ import struct
 import numpy as np
 import pandas as pd
 
-from clip_tools.composite.compositor import _place_raster_on_canvas
+from clip_tools.composite.placement import place_raster_on_canvas
 from clip_tools.structs import process_layer_blocks
 
 BLOCK = 4
@@ -72,6 +72,6 @@ def test_a_gray_layer_can_be_placed_on_the_canvas():
     block = gray_block(np.full((BLOCK, BLOCK), 255), np.zeros((BLOCK, BLOCK)))
     rgba = process_layer_blocks([(0, block)], off)
 
-    canvas = _place_raster_on_canvas(rgba, (BLOCK, BLOCK), (0, 0))
+    canvas = place_raster_on_canvas(rgba, (BLOCK, BLOCK), (0, 0))
 
     assert canvas.shape == (BLOCK, BLOCK, 4)
