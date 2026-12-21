@@ -396,6 +396,10 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         "PreviewColorTypeThresholdImage",
         "PreviewColorTypeThresholdAlpha",
         "PreviewColorTypeApplyOpacityNewRender",
+        # The same for a layer mask's preview colour (#156):
+        # `UsePreviewMaskColorType` (a LayerRecord field) says whether it is on.
+        "PreviewMaskBinarize",
+        "PreviewMaskThreshold",
         # On image material layers (1 or 3 seen, #115). Their export matched
         # CSP's with the column set, so it is not a render input.
         "ResizableBlackIndex",
@@ -492,6 +496,7 @@ _LAYER_RECORD_FIELD_TO_COLUMN = {
     "audio_layer": "AudioLayer",
     "select_area_layer_info": "SelectAreaLayerInfo",
     "use_preview_color_type": "UsePreviewColorType",
+    "use_preview_mask_color_type": "UsePreviewMaskColorType",
     "manager_3d_od": "Manager3DOd",
     "gradation_fill_info": "GradationFillInfo",
     "material_content_type": "MaterialContentType",
@@ -634,6 +639,8 @@ class LayerRecord:
     # 1 when the layer's preview colour is on (#114), which clip-tools does
     # not draw: the compositor warns (``unsupported_features``)
     use_preview_color_type: Optional[float] = None
+    # The same for the layer mask's preview colour (#156)
+    use_preview_mask_color_type: Optional[float] = None
     # Set on a 3D layer (#116): the 3D scene CSP renders when it exports. The
     # file holds no image of it, so clip-tools cannot draw it and warns
     manager_3d_od: Optional[float] = None
@@ -818,6 +825,7 @@ class LayerRecord:
             audio_layer=opt_float("AudioLayer"),
             select_area_layer_info=opt_float("SelectAreaLayerInfo"),
             use_preview_color_type=opt_float("UsePreviewColorType"),
+            use_preview_mask_color_type=opt_float("UsePreviewMaskColorType"),
             manager_3d_od=opt_float("Manager3DOd"),
             gradation_fill_info=opt_bytes("GradationFillInfo"),
             material_content_type=opt_float("MaterialContentType"),
