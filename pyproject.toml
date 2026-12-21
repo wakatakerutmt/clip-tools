@@ -114,11 +114,11 @@ type = "layers"
 layers = [
     "clip_tools.api",
     "clip_tools.processing | clip_tools.text_render",
-    "clip_tools.vector_layers | clip_tools.composite",
+    "clip_tools.vector_layers",
     "clip_tools.rendering",
     "clip_tools.spray",
-    "clip_tools.stamp | clip_tools.brush_pattern",
-    "clip_tools.stroke_cut | clip_tools.stroke_path | clip_tools.brush_dynamics | clip_tools.layer_keyframes | clip_tools.sqlite_records",
+    "clip_tools.stamp",
+    "clip_tools.stroke_cut | clip_tools.stroke_path | clip_tools.brush_dynamics | clip_tools.layer_keyframes | clip_tools.sqlite_records | clip_tools.composite | clip_tools.brush_pattern",
     "clip_tools.types : clip_tools.structs",
     "clip_tools.constants | clip_tools.utils | clip_tools.io | clip_tools._extensions",
 ]
