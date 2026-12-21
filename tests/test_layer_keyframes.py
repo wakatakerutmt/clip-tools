@@ -17,8 +17,8 @@ from clip_tools.composite.compositor import (
     Compositor,
     move_raster_on_canvas,
     _place_raster_on_canvas,
-    unsupported_features,
 )
+from clip_tools.composite.unsupported import unsupported_features
 from clip_tools.layer_keyframes import attach_offsets, layer_keyframe_offsets
 from clip_tools.types import LayerEntry
 from clip_tools.structs.binc import BincDocument, BincNode

@@ -13,10 +13,16 @@ import types
 import numpy as np
 import pytest
 
-from clip_tools.composite.compositor import (
+from clip_tools.composite.compositor import Compositor
+from clip_tools.composite.unsupported import (
+    _CHECKS,
     UNSUPPORTED_LOG_KEY,
-    Compositor,
+    Feature,
+    UnsupportedLayer,
+    collect_unsupported,
+    drawn_from_settings,
     unsupported_features,
+    warn_unsupported,
 )
 from clip_tools.constants import LayerKind
 from clip_tools.types import LayerRecord
@@ -251,7 +257,7 @@ def test_compositing_such_a_layer_warns_once(caplog, monkeypatch):
     monkeypatch.setattr(comp, "_get_const", lambda layer: (1.0, 1.0))
     monkeypatch.setattr(comp, "_apply_source", lambda *a: None)
     both = make_layer(keyframes=1.0, effect=1.0)
-    with caplog.at_level(logging.WARNING, logger="clip_tools.composite.compositor"):
+    with caplog.at_level(logging.WARNING, logger="clip_tools.composite.unsupported"):
         comp.apply(make_layer())
         comp.apply(make_layer(keyframes=1.0, visible=False))  # not composited
         assert not warnings_of(caplog)
@@ -269,7 +275,7 @@ def test_compositing_such_a_layer_warns_once(caplog, monkeypatch):
 def test_a_layer_drawing_nothing_does_not_warn(caplog, monkeypatch):
     comp = Compositor((0, 0, 1, 1), None, None, isolated=True)
     monkeypatch.setattr(comp, "_get_object", lambda layer: (None, None, None))
-    with caplog.at_level(logging.WARNING, logger="clip_tools.composite.compositor"):
+    with caplog.at_level(logging.WARNING, logger="clip_tools.composite.unsupported"):
         comp.apply(make_layer(keyframes=1.0))
     assert not warnings_of(caplog)
 
@@ -280,7 +286,7 @@ def test_layers_of_a_clipping_chain_warn(caplog, monkeypatch):
     monkeypatch.setattr(comp, "_apply_source", lambda *a: None)
     base = make_layer(effect=1.0, layer_id=1)
     clipped = make_layer(keyframes=1.0, layer_id=2)
-    with caplog.at_level(logging.WARNING, logger="clip_tools.composite.compositor"):
+    with caplog.at_level(logging.WARNING, logger="clip_tools.composite.unsupported"):
         assert comp.apply_clipping_chain(base, [clipped])
     assert [getattr(r, UNSUPPORTED_LOG_KEY)[2] for r in warnings_of(caplog)] == [
         ["layer effects"],
@@ -375,3 +381,58 @@ def test_the_mask_preview_colour_is_reported_only_when_on():
     assert unsupported_features(layer) == []
     layer.metadata.use_preview_mask_color_type = 1.0
     assert unsupported_features(layer) == ["preview color"]
+
+
+def test_every_feature_has_one_check_in_the_order_it_is_named():
+    # #161: a Feature without a check would never be reported
+    assert [c.feature for c in _CHECKS] == list(Feature)
+
+
+def test_a_feature_reads_as_its_name():
+    assert str(Feature.LAYER_MASK) == "layer mask"
+    assert f"{Feature.GRADIENT_LAYER}" == "gradient layer"
+    assert Feature.LAYER_3D == "3D layer"
+
+
+@pytest.mark.parametrize(
+    ("layer", "expected"),
+    [
+        (make_layer(scene_3d=2.0), True),
+        (make_layer(layer_type=LayerKind.FILTER), True),
+        (make_layer(mask=1168), False),
+        (make_layer(keyframes=1.0, preview_color=1.0), False),
+        (make_layer(), False),
+    ],
+)
+def test_drawn_from_settings_is_the_layers_with_no_image(layer, expected):
+    assert drawn_from_settings(layer) is expected
+
+
+def test_drawn_from_settings_includes_a_gradient_layer():
+    layer = make_layer()
+    layer.metadata.gradation_fill_info = b"\x00"
+    assert drawn_from_settings(layer)
+
+
+def test_collect_unsupported_lists_each_layer_once_while_in_the_block():
+    with collect_unsupported() as found:
+        warn_unsupported(make_layer(mask=1168))
+        warn_unsupported(make_layer(mask=1168))  # the file opened again: a new object
+        warn_unsupported(make_layer(mask=1168, layer_id=8))
+        warn_unsupported(make_layer())  # nothing unsupported
+    warn_unsupported(make_layer(mask=1168, layer_id=9))  # after the block
+    assert found == [
+        UnsupportedLayer(7, "L", [Feature.LAYER_MASK]),
+        UnsupportedLayer(8, "L", [Feature.LAYER_MASK]),
+    ]
+
+
+def test_collect_unsupported_tells_layers_without_an_id_by_name_and_features():
+    a, b = (
+        make_layer(mask=1168, layer_id=None),
+        make_layer(keyframes=1.0, layer_id=None),
+    )
+    with collect_unsupported() as found:
+        for layer in (a, b, make_layer(mask=1168, layer_id=None)):
+            warn_unsupported(layer)
+    assert [f.features for f in found] == [["layer mask"], ["layer keyframes"]]

@@ -15,8 +15,8 @@ import pytest
 from clip_tools.composite.compositor import (
     Compositor,
     _edge_coverage,
-    unsupported_features,
 )
+from clip_tools.composite.unsupported import unsupported_features
 from clip_tools.structs.blob_parsers import EdgeEffect, parse_layer_effect_info
 
 FULL = 0xFFFFFFFF

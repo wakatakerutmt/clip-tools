@@ -164,7 +164,7 @@ def process_clip_data(
     When ``touched_layer_ids`` is given, layers whose ``MainId`` is not in that
     set skip the per-layer raster buffer allocation: ``process_layer_blocks``
     is not called for them and no entry is added to ``raster_dict``. During
-    composite, ``_leaf_raster`` returns ``None`` for those layers so they
+    composite, ``leaf_raster`` returns ``None`` for those layers so they
     render transparent, which is the correct behaviour when the consumer has
     pre-determined that the layer will not participate (ADR 0016).
 
