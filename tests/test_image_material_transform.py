@@ -17,10 +17,10 @@ from test_layer_effect_edge import effect_blob
 
 from clip_tools.composite.compositor import (
     Compositor,
-    image_material_transform,
-    unsupported_features,
     warp_raster_on_canvas,
 )
+from clip_tools.composite.leaf import image_material_transform
+from clip_tools.composite.unsupported import unsupported_features
 
 
 def info_blob(width, height, corners):

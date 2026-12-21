@@ -1,0 +1,101 @@
+"""What a leaf layer holds and where its image goes on the canvas.
+
+Shared by the compositor, which draws the layer, and by
+``clip_tools.composite.unsupported``, which tells what of it cannot be drawn.
+"""
+
+from __future__ import annotations
+
+import struct
+from typing import Optional, Tuple
+
+import cv2
+import numpy as np
+
+from clip_tools.constants import LayerFolderBit
+from clip_tools.structs.blob_parsers import EdgeEffect, parse_layer_effect_info
+from clip_tools.structs.resizable_image_attributes import (
+    process_resizable_image_attributes,
+)
+
+
+def flag_on(meta, attr: str) -> bool:
+    value = getattr(meta, attr, None)
+    return value is not None and not np.isnan(value) and value != 0
+
+
+def is_group(layer) -> bool:
+    return bool(layer.metadata.layer_folder & LayerFolderBit.IS_FOLDER)
+
+
+def leaf_raster(layer) -> Optional[np.ndarray]:
+    """Return the leaf raster for ``layer`` as a numpy ndarray (RGBA uint8)."""
+    entry = layer._raster.get(layer.layer_id)
+    if entry is not None and entry.type in ("raster", "vector", "text"):
+        return entry.image
+    return None
+
+
+def edge_effect(layer) -> Optional[EdgeEffect]:
+    """The フチ (border) effect of leaf ``layer`` when it is on (#105)."""
+    meta = layer.metadata
+    if not flag_on(meta, "layer_effect_attached"):
+        return None
+    effects = parse_layer_effect_info(getattr(meta, "layer_effect_info", None))
+    return None if effects is None else effects.edge
+
+
+def keyframe_offset(layer) -> Optional[Tuple[float, float]]:
+    """Where the layer's keyframes put its image (clip_tools.layer_keyframes);
+    None when they do not move it, or it also has a フチ or is a moved or
+    resized image material (#115), which are not drawn on a moved layer yet."""
+    raster = getattr(layer, "_raster", None)
+    entry = raster.get(layer.layer_id) if raster is not None else None
+    offset = getattr(entry, "offset", None)
+    if (
+        offset is None
+        or edge_effect(layer) is not None
+        or image_material_transform(layer) is not None
+    ):
+        return None
+    return offset
+
+
+def image_material_transform(layer) -> Optional[np.ndarray]:
+    """The 3 x 3 matrix that places an image material layer's stored image on
+    the canvas (#115): its ``ResizableImageInfo`` corners, moved by the
+    layer's offset. Maps pixel centres, while the info maps the image's
+    corners. None when the image is not moved or resized (it is placed as
+    before), or when the info cannot be used: unreadable, collapsed to a line
+    or a point, or for an image of another size than the stored one, and for
+    the image CSP drew on the canvas, which is already placed (#121)."""
+    meta = layer.metadata
+    blob = getattr(meta, "resizable_image_info", None)
+    if blob is None:
+        return None
+    entry = layer._raster.get(layer.layer_id)
+    if not getattr(entry, "original", False):
+        return None  # the image CSP drew is already placed (#121)
+    raster = leaf_raster(layer)
+    if raster is None:
+        return None
+    try:
+        info = process_resizable_image_attributes(blob)
+    except (ValueError, struct.error):
+        return None
+    if raster.shape[:2] != (info.original_height, info.original_width):
+        return None
+    src = np.float32(info.source_coords)
+    dst = np.float32(info.polygon_coords)
+    if np.allclose(src, dst) or cv2.contourArea(dst) < 1.0:
+        return None
+    corners = cv2.getPerspectiveTransform(src, dst).astype(np.float64)
+    to_corner = np.array([[1, 0, 0.5], [0, 1, 0.5], [0, 0, 1]])
+    to_canvas = np.array(
+        [
+            [1, 0, meta.layer_offset_x - 0.5],
+            [0, 1, meta.layer_offset_y - 0.5],
+            [0, 0, 1],
+        ]
+    )
+    return to_canvas @ corners @ to_corner

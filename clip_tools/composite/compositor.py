@@ -8,8 +8,7 @@ vs isolated groups, knockout, Porter-Duff over, backdrop-aware color).
 from __future__ import annotations
 
 import logging
-import struct
-from typing import TYPE_CHECKING, Any, Callable, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -18,15 +17,17 @@ from PIL import Image
 from clip_tools._extensions import missing_extension_message
 from clip_tools.composite import utils as cu
 from clip_tools.composite.blend import BLEND_FUNC, normal
-from clip_tools.constants import LayerComposite, LayerFolderBit, LayerKind
-from clip_tools.structs.blob_parsers import (
-    EdgeEffect,
-    parse_layer_effect_info,
-    parse_light_table_info,
+from clip_tools.composite.leaf import (
+    edge_effect,
+    flag_on,
+    image_material_transform,
+    is_group,
+    keyframe_offset,
+    leaf_raster,
 )
-from clip_tools.structs.resizable_image_attributes import (
-    process_resizable_image_attributes,
-)
+from clip_tools.composite.unsupported import drawn_from_settings, warn_unsupported
+from clip_tools.constants import LayerComposite
+from clip_tools.structs.blob_parsers import parse_light_table_info
 
 # Required Cython kernels, like ``clip_tools.rendering``'s: a missing or
 # stale build fails here instead of silently using the numpy expressions
@@ -82,7 +83,7 @@ def composite(
     # Compositor ignore it. For the pass-through case we still need the
     # real backdrop, so a caller-supplied None is filled in with zeros.
     isolated = True
-    if _is_group(group):
+    if is_group(group):
         bm = _blend_mode(group)
         isolated = bm != LayerComposite.PASS_THROUGH
 
@@ -102,7 +103,7 @@ def composite(
         layer_filter=layer_filter,
         force=force,
     )
-    target = group._children if (_is_group(group) and not as_layer) else [group]
+    target = group._children if (is_group(group) and not as_layer) else [group]
     # CSP clipping-group (「下のレイヤーでクリッピング」, layer_clip=1): a
     # clipped sibling draws only where the most recent non-clipped sibling
     # (the chain base) has alpha; a folder base clips by its composited
@@ -134,7 +135,7 @@ def composite(
             extra_shape_mask=clip_mask_source if is_clipped else None,
         )
         if not is_clipped:
-            if _is_group(layer) and not _clips_by_folder_alpha(compositor, layer):
+            if is_group(layer) and not _clips_by_folder_alpha(compositor, layer):
                 clip_mask_source = None
             else:
                 clip_mask_source = (
@@ -227,7 +228,7 @@ class Compositor:
 
         knockout = False  # clip-tools has no knockout tag yet; always False.
 
-        if _is_group(layer):
+        if is_group(layer):
             color, shape, alpha = self._get_group(layer, knockout)
         else:
             color, shape, alpha = self._get_object(layer)
@@ -274,16 +275,16 @@ class Compositor:
         shown = [c for c in clipped if self.is_shown(c)]
         if (
             not shown
-            or (_is_group(base) and not _clips_by_folder_alpha(self, base))
+            or (is_group(base) and not _clips_by_folder_alpha(self, base))
             or not self.is_shown(base)
             or _blend_mode(base) != LayerComposite.NORMAL
             or self._get_const(base)[1] < 1.0
             or any(
-                _is_group(c) or _blend_mode(c) != LayerComposite.NORMAL for c in shown
+                is_group(c) or _blend_mode(c) != LayerComposite.NORMAL for c in shown
             )
         ):
             return False
-        if _is_group(base):
+        if is_group(base):
             color, shape, alpha = self._get_group(base, False)
         else:
             color, shape, alpha = self._get_object(base)
@@ -304,7 +305,7 @@ class Compositor:
             return False
         # A selection layer keeps a saved selection: CSP tints it on screen
         # but never exports it, even when shown (#150).
-        if _flag_on(getattr(layer, "metadata", None), "select_area_layer_info"):
+        if flag_on(getattr(layer, "metadata", None), "select_area_layer_info"):
             return False
         return bool(getattr(layer, "visible", True) or self._force)
 
@@ -313,7 +314,7 @@ class Compositor:
         self, layer
     ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[np.ndarray]]:
         """Produce (color, shape, alpha) from a leaf layer."""
-        raster = _leaf_raster(layer)
+        raster = leaf_raster(layer)
         edge = edge_cover = None
         if raster is None:
             # Fall back to solid-color fill layers (CSP's "用紙" / paper layer
@@ -322,7 +323,7 @@ class Compositor:
             if solid is None:
                 # Not when a hidden layer is read only for the shape it
                 # clips with (_own_alpha): nothing of it is drawn
-                if _drawn_from_settings(layer.metadata) and self.is_shown(layer):
+                if drawn_from_settings(layer) and self.is_shown(layer):
                     warn_unsupported(layer)
                 return None, None, None
             rgba = _crop_to_viewport(solid, self._viewport)
@@ -334,7 +335,7 @@ class Compositor:
             rgba = _crop_to_viewport(rgba, self._viewport)
         else:
             rgba = _place_raster_on_canvas(raster, layer._canvas_size, layer.bbox[:2])
-            edge = _edge_effect(layer)
+            edge = edge_effect(layer)
             if edge is not None:
                 edge_cover = _edge_cover_on_canvas(raster, layer, edge.width)
                 edge_cover = _crop_to_viewport(edge_cover, self._viewport)
@@ -386,7 +387,7 @@ class Compositor:
         # Decide isolation up front so we can skip the backdrop entirely in
         # the isolated case. Matches the logic inside composite() around
         # the ``isolated =`` assignment — no behavioural drift.
-        child_bm = _blend_mode(group) if _is_group(group) else LayerComposite.NORMAL
+        child_bm = _blend_mode(group) if is_group(group) else LayerComposite.NORMAL
         child_isolated = child_bm != LayerComposite.PASS_THROUGH
 
         color, shape, alpha = composite(
@@ -425,7 +426,7 @@ class Compositor:
         siblings are masked by this layer's shape, not by the accumulated
         backdrop under it.
         """
-        if _is_group(layer):
+        if is_group(layer):
             return None
         _, _, alpha = self._get_object(layer)
         return alpha
@@ -548,86 +549,6 @@ class Compositor:
 # ---------------------------------------------------------------------------
 
 
-# ``extra`` key of the warning ``warn_unsupported`` logs: ``(layer id, layer
-# name, [feature, ...])``, for callers that collect the warnings (#103).
-UNSUPPORTED_LOG_KEY = "clip_tools_unsupported_layer"
-
-
-def _flag_on(meta, attr: str) -> bool:
-    value = getattr(meta, attr, None)
-    return value is not None and not np.isnan(value) and value != 0
-
-
-def unsupported_features(layer) -> list:
-    """CSP features ``layer`` uses that clip-tools does not draw (#103): layer
-    keyframes (#104) other than a move, layer effects (#105) other than a
-    leaf's フチ (not drawn on a moved or resized image material, #115), the
-    preview colour (#114) and its layer mask's (#156), 3D layers (#116),
-    layer masks (#120), adjustment layers (#154) and fill / gradient layers
-    (#155). An audio layer's keyframes (#113) change only its sound; a 2D
-    camera's (#118) move only its frame, not the drawing."""
-    meta = getattr(layer, "metadata", None)
-    used = []
-    if (
-        _flag_on(meta, "timeline_layer_keyframe_enabled")
-        and not _flag_on(meta, "audio_layer")
-        # bit 1 of LayerType is the layer-mask bit
-        and int(getattr(meta, "layer_type", 0) or 0) & ~2 != LayerKind.CAMERA_2D
-        and keyframe_offset(layer) is None
-    ):
-        used.append("layer keyframes")
-    if _flag_on(meta, "layer_effect_attached"):
-        effects = parse_layer_effect_info(getattr(meta, "layer_effect_info", None))
-        if (
-            effects is None
-            or effects.others
-            or (
-                effects.edge is not None
-                and (_is_group(layer) or image_material_transform(layer) is not None)
-            )
-        ):
-            used.append("layer effects")
-    if _flag_on(meta, "use_preview_color_type") or _flag_on(
-        meta, "use_preview_mask_color_type"
-    ):
-        used.append("preview color")
-    if getattr(meta, "manager_3d_od", None) is not None:
-        used.append("3D layer")
-    if _is_adjustment(meta):
-        used.append("adjustment layer")
-    if getattr(meta, "gradation_fill_info", None) is not None:
-        used.append("gradient layer")
-    if getattr(meta, "layer_layer_mask_mipmap", None):
-        used.append("layer mask")
-    return used
-
-
-def _is_adjustment(meta) -> bool:
-    """A colour-correction layer (トーンカーブ etc., #154)."""
-    return int(getattr(meta, "layer_type", 0) or 0) & ~2 == LayerKind.FILTER
-
-
-def _drawn_from_settings(meta) -> bool:
-    """CSP draws this layer from its settings and the file holds no image of
-    it: a 3D layer from its scene (#116), an adjustment layer by correcting
-    what is under it (#154), a fill or gradient layer from its colours (#155).
-    clip-tools draws nothing for it."""
-    return (
-        getattr(meta, "manager_3d_od", None) is not None
-        or _is_adjustment(meta)
-        or getattr(meta, "gradation_fill_info", None) is not None
-    )
-
-
-def _edge_effect(layer) -> Optional[EdgeEffect]:
-    """The フチ (border) effect of leaf ``layer`` when it is on (#105)."""
-    meta = layer.metadata
-    if not _flag_on(meta, "layer_effect_attached"):
-        return None
-    effects = parse_layer_effect_info(getattr(meta, "layer_effect_info", None))
-    return None if effects is None else effects.edge
-
-
 # Coverage of CSP's フチ is ``width + reach - distance`` (clipped to 0-1), the
 # distance from the nearest drawn pixel. Fitted on CSP's flattened export:
 # - older CSP (#105): drawn pixels are alpha >= 0.5 and reach is 1.5, so width
@@ -690,7 +611,7 @@ def _edge_cover_on_canvas(raster: np.ndarray, layer, width: float) -> np.ndarray
     alpha = raster[..., 3].astype(np.float32)
     if raster.dtype == np.uint8:
         alpha /= 255.0
-    new_render = _flag_on(layer.metadata, "layer_effect_edge_new_render")
+    new_render = flag_on(layer.metadata, "layer_effect_edge_new_render")
     pad = int(np.ceil(width + edge_reach(new_render))) + 1
     cover = _edge_coverage(np.pad(alpha, pad), width, new_render)
     x, y = layer.bbox[:2]
@@ -711,31 +632,6 @@ def _under_edge(color, alpha, cover, edge_color):
     return out_color.astype(np.float32), out_alpha.astype(np.float32)
 
 
-def warn_unsupported(layer) -> None:
-    """Log once per layer that ``layer``, which is being composited, uses features
-    clip-tools does not draw, so the result may differ from CSP."""
-    features = unsupported_features(layer)
-    if not features or getattr(layer, "unsupported_warned", False):
-        return
-    try:
-        layer.unsupported_warned = True
-    except AttributeError:  # an object that takes no attributes: warn each time
-        pass
-    name = getattr(layer, "name", None)
-    layer_id = getattr(layer, "layer_id", None)
-    logger.warning(
-        "Layer %r (id %s) uses %s, which clip-tools does not draw; it may differ from CSP",
-        name,
-        layer_id,
-        " and ".join(features),
-        extra={UNSUPPORTED_LOG_KEY: (layer_id, name, features)},
-    )
-
-
-def _is_group(layer) -> bool:
-    return bool(layer.metadata.layer_folder & LayerFolderBit.IS_FOLDER)
-
-
 def _layer_clip_flag(layer) -> int:
     """CSP's "下のレイヤーでクリッピング" bit. 0 = normal, 1 = clipped."""
     return int(getattr(layer.metadata, "layer_clip", 0) or 0)
@@ -746,70 +642,6 @@ def _blend_mode(layer) -> LayerComposite:
         return LayerComposite(layer.metadata.layer_composite)
     except (ValueError, TypeError):
         return LayerComposite.NORMAL
-
-
-def _leaf_raster(layer) -> Optional[np.ndarray]:
-    """Return the leaf raster for ``layer`` as a numpy ndarray (RGBA uint8)."""
-    entry = layer._raster.get(layer.layer_id)
-    if entry is not None and entry.type in ("raster", "vector", "text"):
-        return entry.image
-    return None
-
-
-def keyframe_offset(layer) -> Optional[Tuple[float, float]]:
-    """Where the layer's keyframes put its image (clip_tools.layer_keyframes);
-    None when they do not move it, or it also has a フチ or is a moved or
-    resized image material (#115), which are not drawn on a moved layer yet."""
-    raster = getattr(layer, "_raster", None)
-    entry = raster.get(layer.layer_id) if raster is not None else None
-    offset = getattr(entry, "offset", None)
-    if (
-        offset is None
-        or _edge_effect(layer) is not None
-        or image_material_transform(layer) is not None
-    ):
-        return None
-    return offset
-
-
-def image_material_transform(layer) -> Optional[np.ndarray]:
-    """The 3 x 3 matrix that places an image material layer's stored image on
-    the canvas (#115): its ``ResizableImageInfo`` corners, moved by the
-    layer's offset. Maps pixel centres, while the info maps the image's
-    corners. None when the image is not moved or resized (it is placed as
-    before), or when the info cannot be used: unreadable, collapsed to a line
-    or a point, or for an image of another size than the stored one, and for
-    the image CSP drew on the canvas, which is already placed (#121)."""
-    meta = layer.metadata
-    blob = getattr(meta, "resizable_image_info", None)
-    if blob is None:
-        return None
-    entry = layer._raster.get(layer.layer_id)
-    if not getattr(entry, "original", False):
-        return None  # the image CSP drew is already placed (#121)
-    raster = _leaf_raster(layer)
-    if raster is None:
-        return None
-    try:
-        info = process_resizable_image_attributes(blob)
-    except (ValueError, struct.error):
-        return None
-    if raster.shape[:2] != (info.original_height, info.original_width):
-        return None
-    src = np.float32(info.source_coords)
-    dst = np.float32(info.polygon_coords)
-    if np.allclose(src, dst) or cv2.contourArea(dst) < 1.0:
-        return None
-    corners = cv2.getPerspectiveTransform(src, dst).astype(np.float64)
-    to_corner = np.array([[1, 0, 0.5], [0, 1, 0.5], [0, 0, 1]])
-    to_canvas = np.array(
-        [
-            [1, 0, meta.layer_offset_x - 0.5],
-            [0, 1, meta.layer_offset_y - 0.5],
-            [0, 0, 1],
-        ]
-    )
-    return to_canvas @ corners @ to_corner
 
 
 def warp_raster_on_canvas(arr: np.ndarray, canvas_size, matrix) -> np.ndarray:
@@ -959,7 +791,7 @@ def _is_nested_cel_reference(layer) -> bool:
     opacity to trace over) is part of the cel's own drawing: CSP does not tint
     it (checked against CSP's export, #107).
     """
-    if not _is_group(layer):
+    if not is_group(layer):
         return False
     name = getattr(layer, "name", None)
     if not name or not _CEL_NAME_PREFIX.match(name):

@@ -33,7 +33,7 @@ class ClipImage(ClipLayer):
         :param touched_layer_ids: Optional set of layer MainIds that will
             actually participate in composite. When given, layers whose id
             is not in the set skip the per-layer raster buffer allocation
-            inside :func:`process_clip_data`: ``_leaf_raster`` returns
+            inside :func:`process_clip_data`: ``leaf_raster`` returns
             ``None`` for them during composite, which renders transparent
             (the compositor's existing safe fallback).
 

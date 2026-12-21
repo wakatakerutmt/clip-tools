@@ -330,7 +330,7 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         # The settings of a colour-correction (adjustment) layer, LayerType
         # 4096/4098 (#154): the kind first (FilterLayerKind), then its values.
         # clip-tools cannot apply a correction; the compositor warns when it
-        # composites such a layer (unsupported_features).
+        # composites such a layer (``clip_tools.composite.unsupported``).
         "FilterLayerInfo",
         # A selection layer's quick-mask state (#150); the layer itself is
         # marked by SelectAreaLayerInfo (LayerRecord.select_area_layer_info).
@@ -350,7 +350,7 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         "OutputAttribute",
         "ComicStoryInfoType",
         # Data of features clip-tools cannot draw yet. The compositor warns when
-        # a layer using them is composited (`unsupported_features`, #103).
+        # a layer using them is composited (`clip_tools.composite.unsupported`, #103).
         # Layer keyframes (#104): the image, bounds and opacity before the
         # keyframes move the layer.
         "TimeLineOriginalMipmap",
@@ -637,7 +637,7 @@ class LayerRecord:
     # CSP never exports; the compositor does not draw it (Compositor.is_shown)
     select_area_layer_info: Optional[float] = None
     # 1 when the layer's preview colour is on (#114), which clip-tools does
-    # not draw: the compositor warns (``unsupported_features``)
+    # not draw: the compositor warns (``clip_tools.composite.unsupported``)
     use_preview_color_type: Optional[float] = None
     # The same for the layer mask's preview colour (#156)
     use_preview_mask_color_type: Optional[float] = None

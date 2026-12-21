@@ -16,7 +16,7 @@ import pytest
 from PIL import features
 
 from clip_tools.api.clip_layer import ClipLayer
-from clip_tools.composite.compositor import _leaf_raster
+from clip_tools.composite.leaf import leaf_raster
 from clip_tools.constants import TextStylingType, TextWindowType
 from clip_tools.structs.text_attributes import (
     FontStyleBlock,
@@ -242,7 +242,7 @@ def test_add_text_layers_respects_touched_layer_ids():
 def test_compositor_uses_text_entries():
     entry = LayerEntry(type="text", image=np.ones((*CANVAS, 4), np.uint8))
     layer = types.SimpleNamespace(layer_id=1, _raster={1: entry})
-    assert _leaf_raster(layer) is entry.image
+    assert leaf_raster(layer) is entry.image
 
 
 def test_drawn_text_is_placed_at_the_canvas_origin():

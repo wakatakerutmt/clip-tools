@@ -1,0 +1,207 @@
+"""CSP features clip-tools does not draw, and the warning when a composited
+layer uses one (#103).
+
+Every feature is in ``_CHECKS``: its name (``Feature``), how to tell a layer
+uses it, and whether CSP draws such a layer from its settings alone, the file
+holding no image of it. To add one, add a ``Feature`` and its check here.
+
+The compositor calls ``warn_unsupported`` for each layer it draws. A caller
+collects the warnings with ``collect_unsupported``.
+"""
+
+from __future__ import annotations
+
+import enum
+import logging
+from contextlib import contextmanager
+from typing import Callable, Iterator, List, NamedTuple, Optional
+
+from clip_tools.composite.leaf import (
+    flag_on,
+    image_material_transform,
+    is_group,
+    keyframe_offset,
+)
+from clip_tools.constants import LayerKind
+from clip_tools.structs.blob_parsers import parse_layer_effect_info
+
+logger = logging.getLogger(__name__)
+
+
+class Feature(str, enum.Enum):
+    """A CSP feature clip-tools does not draw. The value is the name in the
+    warning, which callers may show in their own words."""
+
+    LAYER_KEYFRAMES = "layer keyframes"  # #104
+    LAYER_EFFECTS = "layer effects"  # #105
+    PREVIEW_COLOR = "preview color"  # #114, its layer mask's #156
+    LAYER_3D = "3D layer"  # #116
+    ADJUSTMENT_LAYER = "adjustment layer"  # #154
+    GRADIENT_LAYER = "gradient layer"  # #155
+    LAYER_MASK = "layer mask"  # #120
+
+    def __str__(self) -> str:
+        return self.value
+
+
+def _layer_kind(meta) -> int:
+    # bit 1 of LayerType is the layer-mask bit
+    return int(getattr(meta, "layer_type", 0) or 0) & ~2
+
+
+def _uses_keyframes(layer) -> bool:
+    """Layer keyframes other than a move (drawn, #111). An audio layer's
+    keyframes (#113) change only its sound; a 2D camera's (#118) move only
+    its frame, not the drawing."""
+    meta = getattr(layer, "metadata", None)
+    return (
+        flag_on(meta, "timeline_layer_keyframe_enabled")
+        and not flag_on(meta, "audio_layer")
+        and _layer_kind(meta) != LayerKind.CAMERA_2D
+        and keyframe_offset(layer) is None
+    )
+
+
+def _uses_effects(layer) -> bool:
+    """Layer effects other than a leaf's フチ, which is drawn (#105) but not
+    on a moved or resized image material (#115)."""
+    meta = getattr(layer, "metadata", None)
+    if not flag_on(meta, "layer_effect_attached"):
+        return False
+    effects = parse_layer_effect_info(getattr(meta, "layer_effect_info", None))
+    return (
+        effects is None
+        or bool(effects.others)
+        or (
+            effects.edge is not None
+            and (is_group(layer) or image_material_transform(layer) is not None)
+        )
+    )
+
+
+def _uses_preview_color(layer) -> bool:
+    meta = getattr(layer, "metadata", None)
+    return flag_on(meta, "use_preview_color_type") or flag_on(
+        meta, "use_preview_mask_color_type"
+    )
+
+
+def _is_3d(layer) -> bool:
+    return getattr(getattr(layer, "metadata", None), "manager_3d_od", None) is not None
+
+
+def _is_adjustment(layer) -> bool:
+    """A colour-correction layer (トーンカーブ etc.)."""
+    return _layer_kind(getattr(layer, "metadata", None)) == LayerKind.FILTER
+
+
+def _is_gradient(layer) -> bool:
+    meta = getattr(layer, "metadata", None)
+    return getattr(meta, "gradation_fill_info", None) is not None
+
+
+def _has_mask(layer) -> bool:
+    return bool(
+        getattr(getattr(layer, "metadata", None), "layer_layer_mask_mipmap", None)
+    )
+
+
+class _Check(NamedTuple):
+    feature: Feature
+    used_by: Callable[[object], bool]
+    # CSP draws the layer from its settings: a 3D layer from its scene, an
+    # adjustment layer by correcting what is under it, a fill or gradient
+    # layer from its colours. clip-tools draws nothing for it.
+    drawn_from_settings: bool = False
+
+
+# In the order the features are named in a warning
+_CHECKS = (
+    _Check(Feature.LAYER_KEYFRAMES, _uses_keyframes),
+    _Check(Feature.LAYER_EFFECTS, _uses_effects),
+    _Check(Feature.PREVIEW_COLOR, _uses_preview_color),
+    _Check(Feature.LAYER_3D, _is_3d, drawn_from_settings=True),
+    _Check(Feature.ADJUSTMENT_LAYER, _is_adjustment, drawn_from_settings=True),
+    _Check(Feature.GRADIENT_LAYER, _is_gradient, drawn_from_settings=True),
+    _Check(Feature.LAYER_MASK, _has_mask),
+)
+
+
+def unsupported_features(layer) -> List[Feature]:
+    """The features ``layer`` uses that clip-tools does not draw."""
+    return [c.feature for c in _CHECKS if c.used_by(layer)]
+
+
+def drawn_from_settings(layer) -> bool:
+    """CSP draws ``layer`` from its settings and the file holds no image of it."""
+    return any(c.drawn_from_settings and c.used_by(layer) for c in _CHECKS)
+
+
+class UnsupportedLayer(NamedTuple):
+    """A composited layer that uses features clip-tools does not draw."""
+
+    layer_id: Optional[int]
+    name: Optional[str]
+    features: List[Feature]
+
+
+# ``extra`` key of the warning ``warn_unsupported`` logs; the value is an
+# ``UnsupportedLayer``. ``collect_unsupported`` reads it.
+UNSUPPORTED_LOG_KEY = "clip_tools_unsupported_layer"
+
+
+def warn_unsupported(layer) -> None:
+    """Log once per layer that ``layer``, which is being composited, uses features
+    clip-tools does not draw, so the result may differ from CSP."""
+    features = unsupported_features(layer)
+    if not features or getattr(layer, "unsupported_warned", False):
+        return
+    try:
+        layer.unsupported_warned = True
+    except AttributeError:  # an object that takes no attributes: warn each time
+        pass
+    found = UnsupportedLayer(
+        getattr(layer, "layer_id", None), getattr(layer, "name", None), features
+    )
+    logger.warning(
+        "Layer %r (id %s) uses %s, which clip-tools does not draw; it may differ from CSP",
+        found.name,
+        found.layer_id,
+        " and ".join(features),
+        extra={UNSUPPORTED_LOG_KEY: found},
+    )
+
+
+class _Collector(logging.Handler):
+    def __init__(self, found: List[UnsupportedLayer]):
+        super().__init__(logging.WARNING)
+        self.found = found
+        self.seen: set = set()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        item = getattr(record, UNSUPPORTED_LOG_KEY, None)
+        if item is None:
+            return
+        # the same layer composited again (another row, or the file opened
+        # again) is listed once
+        key = (
+            item.layer_id
+            if item.layer_id is not None
+            else (item.name, tuple(item.features))
+        )
+        if key not in self.seen:
+            self.seen.add(key)
+            self.found.append(item)
+
+
+@contextmanager
+def collect_unsupported() -> Iterator[List[UnsupportedLayer]]:
+    """The layers warned about in this process while in the block, each once,
+    in the order they were composited."""
+    found: List[UnsupportedLayer] = []
+    handler = _Collector(found)
+    logger.addHandler(handler)
+    try:
+        yield found
+    finally:
+        logger.removeHandler(handler)
