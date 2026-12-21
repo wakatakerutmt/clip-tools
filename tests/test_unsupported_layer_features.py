@@ -358,3 +358,20 @@ def test_a_gradient_layer_warns_although_nothing_is_drawn(caplog):
     assert [getattr(r, UNSUPPORTED_LOG_KEY)[2] for r in warnings_of(caplog)] == [
         ["gradient layer"]
     ]
+
+
+def test_mask_preview_colour_columns_are_read(test000_clip):
+    """A layer mask has its own preview colour settings (#156)."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["UsePreviewMaskColorType"] = 0
+    row["PreviewMaskBinarize"] = 0
+    row["PreviewMaskThreshold"] = 2147483648
+    assert LayerRecord.from_row(row).use_preview_mask_color_type == 0.0
+
+
+def test_the_mask_preview_colour_is_reported_only_when_on():
+    layer = make_layer()
+    layer.metadata.use_preview_mask_color_type = 0.0
+    assert unsupported_features(layer) == []
+    layer.metadata.use_preview_mask_color_type = 1.0
+    assert unsupported_features(layer) == ["preview color"]
