@@ -2356,3 +2356,29 @@ def test_canvas_time_lapse_columns_are_ignored():
         }
     )
     assert CanvasRecord.from_row(row).canvas_width == 2340.0
+
+
+def test_canvas_nombre_flag_is_ignored():
+    """A comic canvas records whether its page-number layer was made (#148)."""
+    import pandas as pd
+
+    from clip_tools.sqlite_records import CanvasRecord
+
+    row = pd.Series(
+        {
+            "_PW_ID": 1,
+            "MainId": 1,
+            "CanvasUnit": 0,
+            "CanvasWidth": 2340.0,
+            "CanvasHeight": 1654.0,
+            "CanvasResolution": 200.0,
+            "CanvasChannelBytes": 1,
+            "CanvasRootFolder": 2,
+            "CanvasCurrentLayer": 0,
+            "BrushStyleManager": 0,
+            "Canvas3DModelDataLoaderIndex": 0,
+            "ComicStoryLayerCreated": 1,
+            "ComicNombreLayerCreated": 0,
+        }
+    )
+    assert CanvasRecord.from_row(row).canvas_width == 2340.0
