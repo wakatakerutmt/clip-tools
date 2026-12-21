@@ -5,6 +5,7 @@ import dataclasses
 
 import numpy as np
 
+from clip_tools import spray
 import clip_tools.rendering as rendering
 from clip_tools.constants import VectorType
 from clip_tools.types import VectorPoint, VectorStroke
@@ -94,6 +95,6 @@ def test_spray_eraser_takes_alpha_out_without_painting():
     )
     buf = np.zeros((60, 170, 4), dtype=np.float32)
     buf[...] = (0.2, 0.4, 0.6, 1.0)  # a layer painted all over
-    rendering.render_spray_stroke(line(bsize=12.0), eraser, buf, 1, {}, {}, {}, {})
+    spray.render_spray_stroke(line(bsize=12.0), eraser, buf, 1, {}, {}, {}, {})
     assert buf[..., 3].min() < 0.5  # the spray took alpha out
     assert np.allclose(buf[..., :3], (0.2, 0.4, 0.6))  # and laid down no color

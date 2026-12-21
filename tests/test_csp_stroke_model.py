@@ -13,6 +13,7 @@ import dataclasses
 import numpy as np
 import pytest
 
+from clip_tools.spray import render_spray_stroke
 from clip_tools import stamp
 import clip_tools.rendering as R
 from clip_tools import stroke_cut, stroke_path
@@ -226,7 +227,7 @@ def test_spray_paper_grain_moves_with_the_layer():
 
     def spray(grain, layer_offset=None):
         buf = np.zeros((60, 170, 4), dtype=np.float32)
-        R.render_spray_stroke(
+        render_spray_stroke(
             st, b, buf, 1, {}, {}, {5: grain}, {}, layer_offset=layer_offset
         )
         return buf[..., 3]
