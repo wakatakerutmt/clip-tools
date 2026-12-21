@@ -119,6 +119,38 @@ def mipmap_offscreen_ids(dfs: Dict[str, pd.DataFrame], column: str) -> Set[int]:
     }
 
 
+def drop_rulers(clip_data: Dict[str, Any], dfs: Dict[str, pd.DataFrame]) -> None:
+    """Remove from ``clip_data`` the shapes of the rulers (定規) attached to
+    layers (#149). A ruler is a ``VectorObjectList`` row that
+    ``Layer.RulerVectorIndex`` points at, with the host layer's ``LayerId``: left
+    in, it would be drawn as strokes in place of the layer's own image. CSP does
+    not export rulers."""
+    layers, vectors = dfs["Layer"], dfs.get("VectorObjectList")
+    if vectors is None or "RulerVectorIndex" not in layers:
+        return
+    # (ruler row's MainId, its host layer's MainId): the row carries the host's id
+    rulers = {
+        (int(index), int(host))
+        for host, index in zip(layers["MainId"], layers["RulerVectorIndex"])
+        if not pd.isna(index)
+    }
+    for main_id, layer_id, key in zip(
+        vectors["MainId"], vectors["LayerId"], vectors["VectorData"]
+    ):
+        if (
+            key is None
+            or pd.isna(layer_id)
+            or (int(main_id), int(layer_id)) not in rulers
+        ):
+            continue
+        try:
+            clip_data.pop(
+                key.decode("ascii") if isinstance(key, bytes) else str(key), None
+            )
+        except UnicodeDecodeError:
+            continue
+
+
 def process_clip_data(
     name: str,
     clip_data: Dict[str, Union[Dict[int, bytes], np.ndarray]],

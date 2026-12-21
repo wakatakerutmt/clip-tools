@@ -9,6 +9,7 @@ from clip_tools.layer_keyframes import attach_offsets, layer_keyframe_offsets
 from clip_tools.processing import (
     augment_layer_df,
     build_external_id_map,
+    drop_rulers,
     dump_dfs_csv,
     process_clip_data,
     rasterize_vectors,
@@ -64,6 +65,7 @@ class ClipImage(ClipLayer):
         clip_data, _num_skipped_chunks, _file_header, _block_metadata = (
             process_chunk_binary(clip_binary, canvas_size, external_id_map, brush_style)
         )
+        drop_rulers(clip_data, dfs)
 
         for key, value in external_id_map.items():
             if not value.found:

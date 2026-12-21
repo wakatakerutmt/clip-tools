@@ -322,6 +322,11 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         # #132). The attributes read the same with it, and CSP's export does
         # not change when it is cleared.
         "TextLayerVersion",
+        # The ruler (定規) attached to a layer: an index into VectorObjectList,
+        # whose external data holds the ruler's shape (#149). A ruler guides
+        # drawing and is not in CSP's export: processing.drop_rulers leaves its
+        # shape out, and the layer's own pixels still draw.
+        "RulerVectorIndex",
         # Newer CSP columns surfaced during end-to-end verification against
         # real CSP EX .clip files. None of these influence the final composite
         # (resize baseline cache, external-link bookkeeping, crop frame UI
