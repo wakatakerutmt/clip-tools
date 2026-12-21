@@ -1,0 +1,139 @@
+"""Put a layer's raster on the canvas: at an integer offset, a fractional
+offset, or through a 3 x 3 transform, and crop to the viewport."""
+
+from __future__ import annotations
+
+from typing import Tuple
+
+import cv2
+import numpy as np
+
+Viewport = Tuple[int, int, int, int]  # (left, top, right, bottom)
+
+
+def warp_raster_on_canvas(arr: np.ndarray, canvas_size, matrix) -> np.ndarray:
+    """Like ``move_raster_on_canvas`` for any 3 x 3 ``matrix`` (scale,
+    rotation, perspective): bilinear, on premultiplied colour. Only the part
+    of the image that lands on the canvas is converted to float."""
+    h_c, w_c = canvas_size
+    canvas = np.float32([[0, 0], [w_c, 0], [w_c, h_c], [0, h_c]]).reshape(-1, 1, 2)
+    seen = cv2.perspectiveTransform(canvas, np.linalg.inv(matrix)).reshape(-1, 2)
+    # One pixel of margin: bilinear reads the neighbours of each edge pixel.
+    x0, y0 = np.maximum(np.floor(seen.min(0)).astype(int) - 1, 0)
+    x1 = min(int(np.ceil(seen[:, 0].max())) + 2, arr.shape[1])
+    y1 = min(int(np.ceil(seen[:, 1].max())) + 2, arr.shape[0])
+    if x0 >= x1 or y0 >= y1:
+        return np.zeros((h_c, w_c, 4), dtype=np.float32)
+    src = arr[y0:y1, x0:x1].astype(np.float32) / 255.0
+    src[..., :3] *= src[..., 3:]
+    shift = np.array([[1, 0, x0], [0, 1, y0], [0, 0, 1]], dtype=np.float64)
+    out = cv2.warpPerspective(
+        src,
+        matrix @ shift,
+        (w_c, h_c),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0, 0),
+    )
+    alpha = out[..., 3:]
+    np.divide(out[..., :3], alpha, out=out[..., :3], where=alpha > 0)
+    return out
+
+
+def move_raster_on_canvas(arr: np.ndarray, canvas_size, offset) -> np.ndarray:
+    """Like ``place_raster_on_canvas`` for an RGBA uint8 raster at a
+    fractional ``offset``: bilinear, on premultiplied colour (cv2 rounds the
+    fraction to 1/32 px). Only the part that lands on the canvas is converted
+    to float."""
+    h_c, w_c = canvas_size
+    tx, ty = offset
+    # One pixel of margin: bilinear reads the neighbours of each edge pixel.
+    x0, y0 = max(int(np.floor(-tx)) - 1, 0), max(int(np.floor(-ty)) - 1, 0)
+    x1 = min(int(np.ceil(w_c - tx)) + 1, arr.shape[1])
+    y1 = min(int(np.ceil(h_c - ty)) + 1, arr.shape[0])
+    if x0 >= x1 or y0 >= y1:
+        return np.zeros((h_c, w_c, 4), dtype=np.float32)
+    src = arr[y0:y1, x0:x1].astype(np.float32) / 255.0
+    src[..., :3] *= src[..., 3:]
+    shift = np.float32([[1, 0, tx + x0], [0, 1, ty + y0]])
+    out = cv2.warpAffine(
+        src,
+        shift,
+        (w_c, h_c),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0, 0),
+    )
+    alpha = out[..., 3:]
+    # Premultiplied colour is 0 wherever alpha is, so those pixels stay 0.
+    np.divide(out[..., :3], alpha, out=out[..., :3], where=alpha > 0)
+    return out
+
+
+def place_raster_on_canvas(
+    arr: np.ndarray,
+    canvas_size,
+    offset_xy: Tuple[int, int] = (0, 0),
+) -> np.ndarray:
+    """Convert a uint8 raster to canvas-sized float32 (H, W, 4) in [0, 1],
+    placing it at ``offset_xy = (offset_x, offset_y)`` within the canvas.
+
+    Ports the clipping logic from the old ``composit_layers``: when the
+    raster extends past a canvas edge (negative offset or image larger
+    than remaining space), the overflowing portion is cropped so the
+    visible region is placed at the right spot. CSP writes layer images
+    larger than the canvas when the painted content extends off-canvas,
+    so a top-left-origin paste would wrongly show the off-canvas region.
+    """
+    arr_f = arr.astype(np.float32)
+    if arr.dtype == np.uint8:
+        arr_f = arr_f / 255.0
+    elif arr_f.max() > 1.0 + 1e-6:
+        arr_f = arr_f / 255.0
+
+    # Normalize channel count to RGBA.
+    if arr_f.ndim == 2:
+        arr_f = np.stack([arr_f, arr_f, arr_f, np.full_like(arr_f, 1.0)], axis=2)
+    elif arr_f.shape[2] == 3:
+        alpha = np.ones((*arr_f.shape[:2], 1), dtype=np.float32)
+        arr_f = np.concatenate([arr_f, alpha], axis=2)
+
+    h_c, w_c = canvas_size
+    canvas = np.zeros((h_c, w_c, 4), dtype=np.float32)
+
+    offset_x, offset_y = int(offset_xy[0]), int(offset_xy[1])
+    img_h, img_w = arr_f.shape[:2]
+
+    # X clipping — mirror the old composit_layers logic for signed offsets.
+    if offset_x < 0:
+        src_x0 = -offset_x
+        dst_x0 = 0
+    else:
+        src_x0 = 0
+        dst_x0 = offset_x
+    src_x1 = min(img_w, src_x0 + (w_c - dst_x0))
+    width = src_x1 - src_x0
+    if width <= 0:
+        return canvas
+    dst_x1 = dst_x0 + width
+
+    # Y clipping — same pattern.
+    if offset_y < 0:
+        src_y0 = -offset_y
+        dst_y0 = 0
+    else:
+        src_y0 = 0
+        dst_y0 = offset_y
+    src_y1 = min(img_h, src_y0 + (h_c - dst_y0))
+    height = src_y1 - src_y0
+    if height <= 0:
+        return canvas
+    dst_y1 = dst_y0 + height
+
+    canvas[dst_y0:dst_y1, dst_x0:dst_x1] = arr_f[src_y0:src_y1, src_x0:src_x1]
+    return canvas
+
+
+def crop_to_viewport(arr: np.ndarray, viewport: Viewport) -> np.ndarray:
+    left, top, right, bottom = viewport
+    return arr[top:bottom, left:right]

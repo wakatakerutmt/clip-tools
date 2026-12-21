@@ -1,0 +1,93 @@
+"""CSP's フチ (layer effect "edge"): how far the border reaches around a
+layer's drawn pixels, and drawing the layer over it."""
+
+from __future__ import annotations
+
+import cv2
+import numpy as np
+
+from clip_tools.composite.leaf import flag_on
+from clip_tools.composite.placement import place_raster_on_canvas
+
+
+# Coverage of CSP's フチ is ``width + reach - distance`` (clipped to 0-1), the
+# distance from the nearest drawn pixel. Fitted on CSP's flattened export:
+# - older CSP (#105): drawn pixels are alpha >= 0.5 and reach is 1.5, so width
+#   3.0 covers 3 px fully and the 4th at half (mean difference 0.40 -> 0.004 /
+#   255); only width 3.0 has been checked
+# - ``LayerEffectEdgeNewRender`` = 1 (#112): the distance is from the nearest
+#   pixel with any alpha, which reaches further the more opaque it is, and the
+#   border fades out over 1 / 0.6 px: coverage is
+#   ``0.6 * (width + 0.9 + 0.9 * that pixel's alpha - distance)``. Taking the
+#   most coverage over all nearby pixels, or ignoring faint ones, fits worse
+_EDGE_REACH = 1.5
+EDGE_NEW_REACH = 0.9
+EDGE_NEW_ALPHA_REACH = 0.9
+EDGE_NEW_SLOPE = 0.6
+
+
+def edge_reach(new_render: bool) -> float:
+    """How far past its width a フチ can reach."""
+    return EDGE_NEW_REACH + EDGE_NEW_ALPHA_REACH if new_render else _EDGE_REACH
+
+
+def edge_coverage(
+    alpha: np.ndarray, width: float, new_render: bool = False
+) -> np.ndarray:
+    """Coverage (0-1) of a フチ of ``width`` px around the drawn pixels of
+    ``alpha`` (H, W); 1 on the drawn pixels themselves."""
+    inside = alpha > 0 if new_render else alpha >= 0.5
+    reach = edge_reach(new_render)
+    cover = np.zeros(alpha.shape, dtype=np.float32)
+    if not inside.any():
+        return cover
+    margin = int(np.ceil(width + reach)) + 1
+    ys, xs = np.nonzero(inside)
+    y0, y1 = max(0, ys.min() - margin), min(alpha.shape[0], ys.max() + margin + 1)
+    x0, x1 = max(0, xs.min() - margin), min(alpha.shape[1], xs.max() + margin + 1)
+    outside = (~inside[y0:y1, x0:x1]).astype(np.uint8)
+    dist = cv2.distanceTransform(outside, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    if not new_render:
+        cover[y0:y1, x0:x1] = np.clip(width + reach - dist, 0.0, 1.0)
+        return cover
+    # the labelled transform only finds the nearest drawn pixel: it ignores
+    # DIST_MASK_PRECISE, so the distance comes from the call above. Labels
+    # number the drawn pixels from 1 in raster order
+    _, label = cv2.distanceTransformWithLabels(
+        outside, cv2.DIST_L2, cv2.DIST_MASK_5, labelType=cv2.DIST_LABEL_PIXEL
+    )
+    nearest = np.concatenate(([0.0], alpha[y0:y1, x0:x1][outside == 0]))[label]
+    reach = EDGE_NEW_REACH + EDGE_NEW_ALPHA_REACH * nearest
+    cover[y0:y1, x0:x1] = np.clip(EDGE_NEW_SLOPE * (width + reach - dist), 0.0, 1.0)
+    cover[y0:y1, x0:x1][outside == 0] = 1.0
+    return cover
+
+
+def edge_cover_on_canvas(raster: np.ndarray, layer, width: float) -> np.ndarray:
+    """フチ coverage of ``raster`` placed on the canvas as (H, W, 1).
+
+    Computed on the whole raster, padded by the border's reach, before it is
+    cropped: a border reaches into the canvas (and the viewport) from pixels
+    drawn outside them."""
+    alpha = raster[..., 3].astype(np.float32)
+    if raster.dtype == np.uint8:
+        alpha /= 255.0
+    new_render = flag_on(layer.metadata, "layer_effect_edge_new_render")
+    pad = int(np.ceil(width + edge_reach(new_render))) + 1
+    cover = edge_coverage(np.pad(alpha, pad), width, new_render)
+    x, y = layer.bbox[:2]
+    placed = place_raster_on_canvas(
+        np.repeat(cover[..., None], 4, axis=2), layer._canvas_size, (x - pad, y - pad)
+    )
+    return placed[..., :1]
+
+
+def under_edge(color, alpha, cover, edge_color):
+    """``color``/``alpha`` drawn over a フチ of ``edge_color`` with ``cover``:
+    CSP draws the border under the layer's own pixels."""
+    rgb = np.asarray(edge_color, dtype=np.float32)
+    edge_alpha = cover * (1.0 - alpha)
+    out_alpha = alpha + edge_alpha
+    safe = np.where(out_alpha > 0, out_alpha, 1.0)
+    out_color = (color * alpha + rgb * edge_alpha) / safe
+    return out_color.astype(np.float32), out_alpha.astype(np.float32)

@@ -10,13 +10,19 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Callable, Optional, Tuple
 
-import cv2
 import numpy as np
 from PIL import Image
 
 from clip_tools._extensions import missing_extension_message
 from clip_tools.composite import utils as cu
 from clip_tools.composite.blend import BLEND_FUNC, normal
+from clip_tools.composite.edge import edge_cover_on_canvas, under_edge
+from clip_tools.composite.layer_color import (
+    apply_layer_color,
+    is_light_table_reference,
+    onion_skin_tint,
+    solid_fill_rgba,
+)
 from clip_tools.composite.leaf import (
     edge_effect,
     flag_on,
@@ -25,9 +31,15 @@ from clip_tools.composite.leaf import (
     keyframe_offset,
     leaf_raster,
 )
+from clip_tools.composite.placement import (
+    Viewport,
+    crop_to_viewport,
+    move_raster_on_canvas,
+    place_raster_on_canvas,
+    warp_raster_on_canvas,
+)
 from clip_tools.composite.unsupported import drawn_from_settings, warn_unsupported
 from clip_tools.constants import LayerComposite
-from clip_tools.structs.blob_parsers import parse_light_table_info
 
 # Required Cython kernels, like ``clip_tools.rendering``'s: a missing or
 # stale build fails here instead of silently using the numpy expressions
@@ -47,7 +59,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-Viewport = Tuple[int, int, int, int]  # (left, top, right, bottom)
 LayerFilter = Callable[["ClipLayer"], bool]
 
 
@@ -319,33 +330,33 @@ class Compositor:
         if raster is None:
             # Fall back to solid-color fill layers (CSP's "用紙" / paper layer
             # exposed via draw_color_enable / draw_color_main_* fields).
-            solid = _solid_fill_rgba(layer)
+            solid = solid_fill_rgba(layer)
             if solid is None:
                 # Not when a hidden layer is read only for the shape it
                 # clips with (_own_alpha): nothing of it is drawn
                 if drawn_from_settings(layer) and self.is_shown(layer):
                     warn_unsupported(layer)
                 return None, None, None
-            rgba = _crop_to_viewport(solid, self._viewport)
+            rgba = crop_to_viewport(solid, self._viewport)
         elif (offset := keyframe_offset(layer)) is not None:
             rgba = move_raster_on_canvas(raster, layer._canvas_size, offset)
-            rgba = _crop_to_viewport(rgba, self._viewport)
+            rgba = crop_to_viewport(rgba, self._viewport)
         elif (matrix := image_material_transform(layer)) is not None:
             rgba = warp_raster_on_canvas(raster, layer._canvas_size, matrix)
-            rgba = _crop_to_viewport(rgba, self._viewport)
+            rgba = crop_to_viewport(rgba, self._viewport)
         else:
-            rgba = _place_raster_on_canvas(raster, layer._canvas_size, layer.bbox[:2])
+            rgba = place_raster_on_canvas(raster, layer._canvas_size, layer.bbox[:2])
             edge = edge_effect(layer)
             if edge is not None:
-                edge_cover = _edge_cover_on_canvas(raster, layer, edge.width)
-                edge_cover = _crop_to_viewport(edge_cover, self._viewport)
-            rgba = _crop_to_viewport(rgba, self._viewport)
+                edge_cover = edge_cover_on_canvas(raster, layer, edge.width)
+                edge_cover = crop_to_viewport(edge_cover, self._viewport)
+            rgba = crop_to_viewport(rgba, self._viewport)
         color = rgba[..., :3].astype(np.float32, copy=False)
         alpha = rgba[..., 3:4].astype(np.float32, copy=False)
         if raster is not None:
             color = apply_layer_color(layer, color)
         if edge is not None:
-            color, alpha = _under_edge(color, alpha, edge_cover, edge.color)
+            color, alpha = under_edge(color, alpha, edge_cover, edge.color)
         shape = alpha.copy()  # Leaves: shape == alpha before opacity.
         # The light-table tint goes on nested cel folders only
         # (``_get_group``): CSP does not tint a leaf (#107).
@@ -404,7 +415,7 @@ class Compositor:
         # these folders to a baked tinted raster at PSD export time; we
         # reproduce the same by overriding the composited RGB channels
         # with the tint color, preserving the group's own shape/alpha.
-        tint = _onion_skin_tint(group)
+        tint = onion_skin_tint(group)
         if tint is not None:
             color = np.broadcast_to(
                 np.asarray(tint, dtype=np.float32), color.shape
@@ -549,89 +560,6 @@ class Compositor:
 # ---------------------------------------------------------------------------
 
 
-# Coverage of CSP's フチ is ``width + reach - distance`` (clipped to 0-1), the
-# distance from the nearest drawn pixel. Fitted on CSP's flattened export:
-# - older CSP (#105): drawn pixels are alpha >= 0.5 and reach is 1.5, so width
-#   3.0 covers 3 px fully and the 4th at half (mean difference 0.40 -> 0.004 /
-#   255); only width 3.0 has been checked
-# - ``LayerEffectEdgeNewRender`` = 1 (#112): the distance is from the nearest
-#   pixel with any alpha, which reaches further the more opaque it is, and the
-#   border fades out over 1 / 0.6 px: coverage is
-#   ``0.6 * (width + 0.9 + 0.9 * that pixel's alpha - distance)``. Taking the
-#   most coverage over all nearby pixels, or ignoring faint ones, fits worse
-_EDGE_REACH = 1.5
-EDGE_NEW_REACH = 0.9
-EDGE_NEW_ALPHA_REACH = 0.9
-EDGE_NEW_SLOPE = 0.6
-
-
-def edge_reach(new_render: bool) -> float:
-    """How far past its width a フチ can reach."""
-    return EDGE_NEW_REACH + EDGE_NEW_ALPHA_REACH if new_render else _EDGE_REACH
-
-
-def _edge_coverage(
-    alpha: np.ndarray, width: float, new_render: bool = False
-) -> np.ndarray:
-    """Coverage (0-1) of a フチ of ``width`` px around the drawn pixels of
-    ``alpha`` (H, W); 1 on the drawn pixels themselves."""
-    inside = alpha > 0 if new_render else alpha >= 0.5
-    reach = edge_reach(new_render)
-    cover = np.zeros(alpha.shape, dtype=np.float32)
-    if not inside.any():
-        return cover
-    margin = int(np.ceil(width + reach)) + 1
-    ys, xs = np.nonzero(inside)
-    y0, y1 = max(0, ys.min() - margin), min(alpha.shape[0], ys.max() + margin + 1)
-    x0, x1 = max(0, xs.min() - margin), min(alpha.shape[1], xs.max() + margin + 1)
-    outside = (~inside[y0:y1, x0:x1]).astype(np.uint8)
-    dist = cv2.distanceTransform(outside, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
-    if not new_render:
-        cover[y0:y1, x0:x1] = np.clip(width + reach - dist, 0.0, 1.0)
-        return cover
-    # the labelled transform only finds the nearest drawn pixel: it ignores
-    # DIST_MASK_PRECISE, so the distance comes from the call above. Labels
-    # number the drawn pixels from 1 in raster order
-    _, label = cv2.distanceTransformWithLabels(
-        outside, cv2.DIST_L2, cv2.DIST_MASK_5, labelType=cv2.DIST_LABEL_PIXEL
-    )
-    nearest = np.concatenate(([0.0], alpha[y0:y1, x0:x1][outside == 0]))[label]
-    reach = EDGE_NEW_REACH + EDGE_NEW_ALPHA_REACH * nearest
-    cover[y0:y1, x0:x1] = np.clip(EDGE_NEW_SLOPE * (width + reach - dist), 0.0, 1.0)
-    cover[y0:y1, x0:x1][outside == 0] = 1.0
-    return cover
-
-
-def _edge_cover_on_canvas(raster: np.ndarray, layer, width: float) -> np.ndarray:
-    """フチ coverage of ``raster`` placed on the canvas as (H, W, 1).
-
-    Computed on the whole raster, padded by the border's reach, before it is
-    cropped: a border reaches into the canvas (and the viewport) from pixels
-    drawn outside them."""
-    alpha = raster[..., 3].astype(np.float32)
-    if raster.dtype == np.uint8:
-        alpha /= 255.0
-    new_render = flag_on(layer.metadata, "layer_effect_edge_new_render")
-    pad = int(np.ceil(width + edge_reach(new_render))) + 1
-    cover = _edge_coverage(np.pad(alpha, pad), width, new_render)
-    x, y = layer.bbox[:2]
-    placed = _place_raster_on_canvas(
-        np.repeat(cover[..., None], 4, axis=2), layer._canvas_size, (x - pad, y - pad)
-    )
-    return placed[..., :1]
-
-
-def _under_edge(color, alpha, cover, edge_color):
-    """``color``/``alpha`` drawn over a フチ of ``edge_color`` with ``cover``:
-    CSP draws the border under the layer's own pixels."""
-    rgb = np.asarray(edge_color, dtype=np.float32)
-    edge_alpha = cover * (1.0 - alpha)
-    out_alpha = alpha + edge_alpha
-    safe = np.where(out_alpha > 0, out_alpha, 1.0)
-    out_color = (color * alpha + rgb * edge_alpha) / safe
-    return out_color.astype(np.float32), out_alpha.astype(np.float32)
-
-
 def _layer_clip_flag(layer) -> int:
     """CSP's "下のレイヤーでクリッピング" bit. 0 = normal, 1 = clipped."""
     return int(getattr(layer.metadata, "layer_clip", 0) or 0)
@@ -644,182 +572,6 @@ def _blend_mode(layer) -> LayerComposite:
         return LayerComposite.NORMAL
 
 
-def warp_raster_on_canvas(arr: np.ndarray, canvas_size, matrix) -> np.ndarray:
-    """Like ``move_raster_on_canvas`` for any 3 x 3 ``matrix`` (scale,
-    rotation, perspective): bilinear, on premultiplied colour. Only the part
-    of the image that lands on the canvas is converted to float."""
-    h_c, w_c = canvas_size
-    canvas = np.float32([[0, 0], [w_c, 0], [w_c, h_c], [0, h_c]]).reshape(-1, 1, 2)
-    seen = cv2.perspectiveTransform(canvas, np.linalg.inv(matrix)).reshape(-1, 2)
-    # One pixel of margin: bilinear reads the neighbours of each edge pixel.
-    x0, y0 = np.maximum(np.floor(seen.min(0)).astype(int) - 1, 0)
-    x1 = min(int(np.ceil(seen[:, 0].max())) + 2, arr.shape[1])
-    y1 = min(int(np.ceil(seen[:, 1].max())) + 2, arr.shape[0])
-    if x0 >= x1 or y0 >= y1:
-        return np.zeros((h_c, w_c, 4), dtype=np.float32)
-    src = arr[y0:y1, x0:x1].astype(np.float32) / 255.0
-    src[..., :3] *= src[..., 3:]
-    shift = np.array([[1, 0, x0], [0, 1, y0], [0, 0, 1]], dtype=np.float64)
-    out = cv2.warpPerspective(
-        src,
-        matrix @ shift,
-        (w_c, h_c),
-        flags=cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=(0, 0, 0, 0),
-    )
-    alpha = out[..., 3:]
-    np.divide(out[..., :3], alpha, out=out[..., :3], where=alpha > 0)
-    return out
-
-
-def move_raster_on_canvas(arr: np.ndarray, canvas_size, offset) -> np.ndarray:
-    """Like ``_place_raster_on_canvas`` for an RGBA uint8 raster at a
-    fractional ``offset``: bilinear, on premultiplied colour (cv2 rounds the
-    fraction to 1/32 px). Only the part that lands on the canvas is converted
-    to float."""
-    h_c, w_c = canvas_size
-    tx, ty = offset
-    # One pixel of margin: bilinear reads the neighbours of each edge pixel.
-    x0, y0 = max(int(np.floor(-tx)) - 1, 0), max(int(np.floor(-ty)) - 1, 0)
-    x1 = min(int(np.ceil(w_c - tx)) + 1, arr.shape[1])
-    y1 = min(int(np.ceil(h_c - ty)) + 1, arr.shape[0])
-    if x0 >= x1 or y0 >= y1:
-        return np.zeros((h_c, w_c, 4), dtype=np.float32)
-    src = arr[y0:y1, x0:x1].astype(np.float32) / 255.0
-    src[..., :3] *= src[..., 3:]
-    shift = np.float32([[1, 0, tx + x0], [0, 1, ty + y0]])
-    out = cv2.warpAffine(
-        src,
-        shift,
-        (w_c, h_c),
-        flags=cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=(0, 0, 0, 0),
-    )
-    alpha = out[..., 3:]
-    # Premultiplied colour is 0 wherever alpha is, so those pixels stay 0.
-    np.divide(out[..., :3], alpha, out=out[..., :3], where=alpha > 0)
-    return out
-
-
-def _place_raster_on_canvas(
-    arr: np.ndarray,
-    canvas_size,
-    offset_xy: Tuple[int, int] = (0, 0),
-) -> np.ndarray:
-    """Convert a uint8 raster to canvas-sized float32 (H, W, 4) in [0, 1],
-    placing it at ``offset_xy = (offset_x, offset_y)`` within the canvas.
-
-    Ports the clipping logic from the old ``composit_layers``: when the
-    raster extends past a canvas edge (negative offset or image larger
-    than remaining space), the overflowing portion is cropped so the
-    visible region is placed at the right spot. CSP writes layer images
-    larger than the canvas when the painted content extends off-canvas,
-    so a top-left-origin paste would wrongly show the off-canvas region.
-    """
-    arr_f = arr.astype(np.float32)
-    if arr.dtype == np.uint8:
-        arr_f = arr_f / 255.0
-    elif arr_f.max() > 1.0 + 1e-6:
-        arr_f = arr_f / 255.0
-
-    # Normalize channel count to RGBA.
-    if arr_f.ndim == 2:
-        arr_f = np.stack([arr_f, arr_f, arr_f, np.full_like(arr_f, 1.0)], axis=2)
-    elif arr_f.shape[2] == 3:
-        alpha = np.ones((*arr_f.shape[:2], 1), dtype=np.float32)
-        arr_f = np.concatenate([arr_f, alpha], axis=2)
-
-    h_c, w_c = canvas_size
-    canvas = np.zeros((h_c, w_c, 4), dtype=np.float32)
-
-    offset_x, offset_y = int(offset_xy[0]), int(offset_xy[1])
-    img_h, img_w = arr_f.shape[:2]
-
-    # X clipping — mirror the old composit_layers logic for signed offsets.
-    if offset_x < 0:
-        src_x0 = -offset_x
-        dst_x0 = 0
-    else:
-        src_x0 = 0
-        dst_x0 = offset_x
-    src_x1 = min(img_w, src_x0 + (w_c - dst_x0))
-    width = src_x1 - src_x0
-    if width <= 0:
-        return canvas
-    dst_x1 = dst_x0 + width
-
-    # Y clipping — same pattern.
-    if offset_y < 0:
-        src_y0 = -offset_y
-        dst_y0 = 0
-    else:
-        src_y0 = 0
-        dst_y0 = offset_y
-    src_y1 = min(img_h, src_y0 + (h_c - dst_y0))
-    height = src_y1 - src_y0
-    if height <= 0:
-        return canvas
-    dst_y1 = dst_y0 + height
-
-    canvas[dst_y0:dst_y1, dst_x0:dst_x1] = arr_f[src_y0:src_y1, src_x0:src_x1]
-    return canvas
-
-
-def _crop_to_viewport(arr: np.ndarray, viewport: Viewport) -> np.ndarray:
-    left, top, right, bottom = viewport
-    return arr[top:bottom, left:right]
-
-
-_CEL_NAME_PREFIX = _re_cel_name_prefix = __import__("re").compile(r"^\d")
-
-
-def _is_nested_cel_reference(layer) -> bool:
-    """A CSP cel ("1", "9", "11a", etc.) nested INSIDE another cel is the
-    CSP data shape for a light-table reference — an animation cel that
-    displays the content of another cel for tracing. These are the layers
-    CSP tints with the onion-skin color.
-
-    Top-level cels (child of a letter group like ``A`` / ``B``) carry
-    `light_table_info` too, but as *metadata about their own references*,
-    not as content to be tinted. Those render normally.
-
-    Heuristic: this layer is a folder, and both it and its parent have
-    cel-style names (match ``_CEL_NAME_PREFIX`` = starts with a digit). A
-    raster layer named like a cel inside a cel (a drawing copied in at a low
-    opacity to trace over) is part of the cel's own drawing: CSP does not tint
-    it (checked against CSP's export, #107).
-    """
-    if not is_group(layer):
-        return False
-    name = getattr(layer, "name", None)
-    if not name or not _CEL_NAME_PREFIX.match(name):
-        return False
-    parent = getattr(layer, "parent", None)
-    if parent is None:
-        return False
-    pname = getattr(parent, "name", None)
-    if not pname or not _CEL_NAME_PREFIX.match(pname):
-        return False
-    return True
-
-
-def _is_light_table_reference(layer) -> bool:
-    """True for a nested cel folder registered to a light table: it carries
-    ``light_table_info`` that links to a reference layer. CSP also writes a
-    light_table_info record on ordinary cels that are not registered to any
-    light table: it then has no ``linklayerid``, so a non-empty blob is not
-    enough."""
-    lti_bytes = getattr(getattr(layer, "metadata", None), "light_table_info", None)
-    if not lti_bytes:
-        return False
-    info = parse_light_table_info(lti_bytes)
-    if info is None or not info.link_layer_id:
-        return False
-    return _is_nested_cel_reference(layer)
-
-
 def _clips_by_folder_alpha(compositor, folder) -> bool:
     """Whether the layers clipped onto ``folder`` are masked by its
     composited alpha. Only the shape checked against CSP's export (#107): a
@@ -829,126 +581,5 @@ def _clips_by_folder_alpha(compositor, folder) -> bool:
     return (
         _blend_mode(folder) == LayerComposite.NORMAL
         and compositor._get_const(folder) == (1.0, 1.0)
-        and not _is_light_table_reference(folder)
+        and not is_light_table_reference(folder)
     )
-
-
-def _onion_skin_tint(layer) -> Optional[Tuple[float, float, float]]:
-    """Return the CSP onion-skin/light-table tint color for ``layer`` as
-    float32 RGB (0..1), or ``None`` if no tint applies.
-
-    Preconditions:
-    - layer carries ``light_table_info`` metadata (CSP's marker for the
-      light-table / onion-skin feature) that links to a reference layer
-      (non-empty ``link_layer_id``)
-    - the canvas has ``OnionSkinUseColor=1`` (feature left on by the user)
-    - layer is a *nested cel reference* (see ``_is_nested_cel_reference``):
-      a cel folder whose parent is also a cel. Top-level cels carry
-      ``light_table_info`` too, but as config about their own references
-      rather than content to be tinted — CSP does not tint those.
-
-    The color is the canvas-level ``OnionSkinBehindColor*`` triple;
-    Front/Behind differentiation would require timeline state clip-tools
-    doesn't carry yet, so Behind — the color CSP shows for previous-frame
-    references and the only one the Issue #61 regression exercises — is
-    used as the default (Issue #61 Phase A).
-    """
-    if not _is_light_table_reference(layer):
-        return None
-    canvas = getattr(layer, "_canvas_record", None)
-    if canvas is None:
-        return None
-    if int(getattr(canvas, "onion_skin_use_color", 0) or 0) != 1:
-        return None
-    rgb = getattr(canvas, "onion_skin_behind_color", None)
-    if not rgb or len(rgb) != 3:
-        return None
-    return (rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0)
-
-
-def layer_color_rgb(
-    layer,
-) -> Optional[Tuple[Tuple[float, float, float], Tuple[float, float, float]]]:
-    """CSP "layer color" (レイヤーカラー) of a painted layer, or ``None``.
-
-    ``draw_color_enable == 1`` on a layer that is NOT the paper layer
-    (``special_render_type != 20``) means the layer-color toggle is on. CSP
-    then displays (and bakes into PSD export) the layer's pixels remapped
-    between ``draw_color_main_*`` (dark side) and ``draw_color_sub_*`` (light
-    side); alpha is kept. Returns ``(main_rgb, sub_rgb)`` in 0..1. A missing
-    sub color defaults to white.
-
-    Callers must only use this on layers that carry pixels: CSP also writes
-    ``draw_color_enable`` on pixel-less layers to remember a paint color
-    (see ``_solid_fill_rgba``), which has no visible effect.
-    """
-    meta = getattr(layer, "metadata", None)
-    if meta is None:
-        return None
-    if float(getattr(meta, "draw_color_enable", None) or 0.0) != 1.0:
-        return None
-    if float(getattr(meta, "special_render_type", None) or 0.0) == 20.0:
-        return None
-    scale = 1.0 / (2**32 - 1)
-
-    def rgb(prefix: str, default: float) -> Tuple[float, float, float]:
-        vals = [getattr(meta, prefix + c, None) for c in ("red", "green", "blue")]
-        if any(v is None for v in vals):
-            return (default, default, default)
-        return (scale * float(vals[0]), scale * float(vals[1]), scale * float(vals[2]))
-
-    return rgb("draw_color_main_", 0.0), rgb("draw_color_sub_", 1.0)
-
-
-def apply_layer_color(layer, color: np.ndarray) -> np.ndarray:
-    """Remap a leaf's RGB (0..1) to its CSP layer color, if one is set.
-
-    Each pixel's luminance (RGB mean) picks a point between the layer
-    color's main (luminance 0) and sub (luminance 1) colors, so black ink
-    becomes the main color and white stays the sub color.
-    """
-    lc = layer_color_rgb(layer)
-    if lc is None:
-        return color
-    main, sub = lc
-    lum = color.mean(axis=-1, keepdims=True)
-    main_a = np.asarray(main, dtype=np.float32)
-    sub_a = np.asarray(sub, dtype=np.float32)
-    return (main_a * (1.0 - lum) + sub_a * lum).astype(np.float32)
-
-
-def _solid_fill_rgba(layer) -> Optional[np.ndarray]:
-    """Return canvas-sized float32 RGBA for a CSP paper ("用紙") solid-fill layer.
-
-    CSP's paper layer has no raster entry; its content is a flat color
-    stored in draw_color_main_red/green/blue scaled by 2**32-1.
-
-    ``draw_color_enable == 1.0`` alone is NOT sufficient — a cel shading
-    layer like ``水`` / ``ピンク`` also carries its selected paint color
-    in the same fields even when it has no painted raster. For those, the
-    intent is "this layer would paint in this color if you drew on it,"
-    not "this layer fills the canvas with this color." Treating them as
-    solid fills makes clip-tools paint the whole canvas with their saved
-    color, which then overrides sibling layers (e.g., ``paper_yellow``
-    under GSA — kakidashi-kun #89).
-
-    The distinguishing marker is ``special_render_type == 20``, which CSP
-    sets on the paper-layer type (observed on top-level ``用紙``). Regular
-    pixel layers leave that field unset.
-    """
-    meta = layer.metadata
-    if float(getattr(meta, "draw_color_enable", 0.0) or 0.0) != 1.0:
-        return None
-    if float(getattr(meta, "special_render_type", 0.0) or 0.0) != 20.0:
-        return None
-    scale = 1.0 / (2**32 - 1)
-    r = scale * float(meta.draw_color_main_red or 0.0)
-    g = scale * float(meta.draw_color_main_green or 0.0)
-    b = scale * float(meta.draw_color_main_blue or 0.0)
-    h, w = layer._canvas_size
-    rgba = np.empty((h, w, 4), dtype=np.float32)
-    rgba[..., 0] = r
-    rgba[..., 1] = g
-    rgba[..., 2] = b
-    rgba[..., 3] = 1.0
-    return rgba

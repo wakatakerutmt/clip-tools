@@ -628,7 +628,7 @@ class LayerRecord:
     # (``parse_layer_effect_info``), and warns about the others
     layer_effect_attached: Optional[float] = None
     layer_effect_info: Optional[bytes] = None
-    # 1 when a newer CSP draws the フチ (#112), which ``_edge_coverage`` draws
+    # 1 when a newer CSP draws the フチ (#112), which ``edge_coverage`` draws
     # its own way
     layer_effect_edge_new_render: Optional[float] = None
     # 1 on an audio layer (#113): a sound on the timeline, with nothing to draw

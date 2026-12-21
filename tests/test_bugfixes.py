@@ -9,7 +9,7 @@ PSD and CLIP export routes disagreed on an identical fixture:
    kakidashi-kun's ``work_folder_papers`` layer (e.g. ``paper_yellow``)
    was composited on top of the cel instead of under it.
 
-2. ``_solid_fill_rgba`` used to treat any layer with
+2. ``solid_fill_rgba`` used to treat any layer with
    ``draw_color_enable == 1.0`` as a canvas-wide solid fill. CSP stores a
    layer's "paint color" in the same fields even when the layer has no
    actual raster (e.g. an empty ``水`` shading layer inside a cel); those
@@ -30,7 +30,7 @@ import pandas as pd
 import pytest
 
 from clip_tools.api.clip_layer import ClipLayer
-from clip_tools.composite.compositor import _solid_fill_rgba
+from clip_tools.composite.layer_color import solid_fill_rgba
 from clip_tools.stroke_path import lerp_angle_deg
 from clip_tools.rendering import (
     ROTATION_PEN_AZIMUTH,
@@ -124,7 +124,7 @@ def test_children_ids_single_child():
 
 
 # ---------------------------------------------------------------------------
-# _solid_fill_rgba: paper-only guard
+# solid_fill_rgba: paper-only guard
 # ---------------------------------------------------------------------------
 
 
@@ -145,7 +145,7 @@ def _layer_with(meta_attrs: dict, canvas_size=(20, 10)):
 
 def test_solid_fill_returns_none_when_draw_color_disabled():
     layer = _layer_with({"draw_color_enable": 0.0, "special_render_type": 20.0})
-    assert _solid_fill_rgba(layer) is None
+    assert solid_fill_rgba(layer) is None
 
 
 def test_solid_fill_returns_none_for_cel_shading_layer():
@@ -162,7 +162,7 @@ def test_solid_fill_returns_none_for_cel_shading_layer():
             "special_render_type": None,
         }
     )
-    assert _solid_fill_rgba(layer) is None
+    assert solid_fill_rgba(layer) is None
 
 
 def test_solid_fill_returns_rgba_for_paper_layer():
@@ -178,7 +178,7 @@ def test_solid_fill_returns_rgba_for_paper_layer():
         },
         canvas_size=(5, 3),
     )
-    rgba = _solid_fill_rgba(layer)
+    rgba = solid_fill_rgba(layer)
     assert rgba is not None
     assert rgba.shape == (5, 3, 4)
     assert rgba.dtype == np.float32
@@ -200,7 +200,7 @@ def test_solid_fill_returns_none_when_special_render_type_is_mismatched():
             "special_render_type": 5.0,
         }
     )
-    assert _solid_fill_rgba(layer) is None
+    assert solid_fill_rgba(layer) is None
 
 
 # ---------------------------------------------------------------------------
@@ -1404,26 +1404,26 @@ def test_bbox_vector_layer_is_canvas_placed_even_with_dirty_offscreen():
 
 
 def test_offscreen_text_raster_placed_at_identity_end_to_end():
-    """E2E: bbox + _place_raster_on_canvas together must place an offscreen
+    """E2E: bbox + place_raster_on_canvas together must place an offscreen
     text raster's pixels at identity (raster-local coord == canvas coord).
 
     Catches regressions anywhere along the pipeline from ``ClipLayer.bbox``
-    through ``bbox[:2]`` → ``_place_raster_on_canvas(offset_xy=bbox[:2])``,
+    through ``bbox[:2]`` → ``place_raster_on_canvas(offset_xy=bbox[:2])``,
     not just the bbox formula pinned by the unit tests above. Mirrors the
     Y4_13_302 / ep#13 fixture: a raster whose shape exceeds canvas, with
     text pre-baked at absolute canvas coordinates. The pre-fix formula
     would place a raster-local (400, 200) pixel at canvas (883, 351)
     instead of the expected (400, 200).
     """
-    from clip_tools.composite.compositor import _place_raster_on_canvas
+    from clip_tools.composite.placement import place_raster_on_canvas
 
     shim = _mk_text_layer_shim()
-    # uint8 255 scales to float32 1.0 exactly in _place_raster_on_canvas.
+    # uint8 255 scales to float32 1.0 exactly in place_raster_on_canvas.
     raster = shim._raster[shim.layer_id].image
     raster[200, 400] = (255, 255, 255, 255)
 
     bbox = ClipLayer.bbox.fget(shim)
-    canvas = _place_raster_on_canvas(raster, shim._canvas_size, bbox[:2])
+    canvas = place_raster_on_canvas(raster, shim._canvas_size, bbox[:2])
     # Canvas is (H, W, 4); indexed as [y, x, c].
     assert canvas[200, 400, 3] == 1.0, (
         f"raster-local (400, 200) must land at canvas (400, 200); "
@@ -2244,12 +2244,12 @@ def test_canvas_record_onion_skin_normalizes_uint32_to_byte():
 
 
 def test_onion_skin_tint_fires_only_for_nested_cel_reference():
-    """``_onion_skin_tint`` returns a tint only for a layer that is a cel
+    """``onion_skin_tint`` returns a tint only for a layer that is a cel
     whose parent is also a cel — the shape CSP uses for light-table
     references. A top-level cel (parent = letter group ``A``) does NOT get
     a tint even though it carries ``light_table_info`` (that blob is
     reference *config*, not tinted content)."""
-    from clip_tools.composite.compositor import _onion_skin_tint
+    from clip_tools.composite.layer_color import onion_skin_tint
 
     canvas = types.SimpleNamespace(
         onion_skin_use_color=1,
@@ -2269,7 +2269,7 @@ def test_onion_skin_tint_fires_only_for_nested_cel_reference():
         metadata=types.SimpleNamespace(light_table_info=lti_blob, layer_folder=17),
         _canvas_record=canvas,
     )
-    tint = _onion_skin_tint(nested)
+    tint = onion_skin_tint(nested)
     assert tint == (1.0, 0.0, 0.0)
 
     # A raster layer named like a cel inside a cel (a drawing copied in to
@@ -2280,7 +2280,7 @@ def test_onion_skin_tint_fires_only_for_nested_cel_reference():
         metadata=types.SimpleNamespace(light_table_info=lti_blob, layer_folder=0),
         _canvas_record=canvas,
     )
-    assert _onion_skin_tint(nested_raster) is None
+    assert onion_skin_tint(nested_raster) is None
 
     # Top-level cel (parent is letter group "A"): no tint.
     letter_group = types.SimpleNamespace(name="A")
@@ -2290,7 +2290,7 @@ def test_onion_skin_tint_fires_only_for_nested_cel_reference():
         metadata=types.SimpleNamespace(light_table_info=lti_blob, layer_folder=17),
         _canvas_record=canvas,
     )
-    assert _onion_skin_tint(top_cel) is None
+    assert onion_skin_tint(top_cel) is None
 
     # Layer without light_table_info: no tint even if nested.
     no_lti = types.SimpleNamespace(
@@ -2299,7 +2299,7 @@ def test_onion_skin_tint_fires_only_for_nested_cel_reference():
         metadata=types.SimpleNamespace(light_table_info=None, layer_folder=17),
         _canvas_record=canvas,
     )
-    assert _onion_skin_tint(no_lti) is None
+    assert onion_skin_tint(no_lti) is None
 
     # light_table_info present but not linked to any reference layer (CSP
     # writes this on ordinary cels): no tint even if nested.
@@ -2315,7 +2315,7 @@ def test_onion_skin_tint_fires_only_for_nested_cel_reference():
             ),
             _canvas_record=canvas,
         )
-        assert _onion_skin_tint(unlinked) is None
+        assert onion_skin_tint(unlinked) is None
 
     # Canvas with OnionSkinUseColor=0: no tint.
     canvas_off = types.SimpleNamespace(
@@ -2328,7 +2328,7 @@ def test_onion_skin_tint_fires_only_for_nested_cel_reference():
         metadata=types.SimpleNamespace(light_table_info=lti_blob, layer_folder=17),
         _canvas_record=canvas_off,
     )
-    assert _onion_skin_tint(disabled) is None
+    assert onion_skin_tint(disabled) is None
 
 
 def test_canvas_time_lapse_columns_are_ignored():

@@ -12,10 +12,8 @@ import types
 import numpy as np
 import pytest
 
-from clip_tools.composite.compositor import (
-    Compositor,
-    _edge_coverage,
-)
+from clip_tools.composite.compositor import Compositor
+from clip_tools.composite.edge import edge_coverage
 from clip_tools.composite.unsupported import unsupported_features
 from clip_tools.structs.blob_parsers import EdgeEffect, parse_layer_effect_info
 
@@ -100,13 +98,13 @@ def test_parse_rejects_what_it_does_not_know(blob):
 def test_edge_coverage_reaches_width_plus_reach():
     alpha = np.zeros((1, 20), np.float32)
     alpha[0, 5] = 1.0
-    cover = _edge_coverage(alpha, 3.0)
+    cover = edge_coverage(alpha, 3.0)
     # the drawn pixel and 3 px on each side are covered; the 4th at half
     assert cover[0, 2:9].tolist() == [1.0] * 7
     assert cover[0, 1] == pytest.approx(0.5)
     assert cover[0, 9] == pytest.approx(0.5)
     assert cover[0, 0] == 0.0 and cover[0, 10:].max() == 0.0
-    assert _edge_coverage(np.zeros((3, 3), np.float32), 3.0).max() == 0.0
+    assert edge_coverage(np.zeros((3, 3), np.float32), 3.0).max() == 0.0
 
 
 def test_new_render_coverage_fades_from_every_pixel_with_alpha():
@@ -117,14 +115,14 @@ def test_new_render_coverage_fades_from_every_pixel_with_alpha():
     alpha = np.zeros((3, 30), np.float32)
     alpha[0, 20] = 1.0
     alpha[2, 5] = 0.1  # ignored by the older border (alpha < 0.5)
-    cover = _edge_coverage(alpha, 2.0, new_render=True)
+    cover = edge_coverage(alpha, 2.0, new_render=True)
     assert cover[0, 18:23].tolist() == [1.0] * 5  # 0.6 * (3.8 - 2) > 1
     assert cover[0, 17] == pytest.approx(0.6 * 0.8)  # 3 px from the opaque pixel
     assert cover[0, 16] == 0.0
     assert cover[2, 4:7].tolist() == [1.0] * 3  # 0.6 * (2.99 - 1) > 1
     assert cover[2, 3] == pytest.approx(0.6 * 0.99)
     assert cover[2, 2] == 0.0
-    assert _edge_coverage(alpha, 2.0)[2, :12].max() == 0.0
+    assert edge_coverage(alpha, 2.0)[2, :12].max() == 0.0
     # a diagonal neighbour: the exact distance sqrt(5), not the 5x5 mask's 2.197
     assert cover[2, 19] == pytest.approx(0.6 * (3.8 - np.sqrt(5)), abs=1e-5)
 
