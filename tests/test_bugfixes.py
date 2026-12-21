@@ -29,18 +29,19 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from clip_tools import stamp
 from clip_tools.api.clip_layer import ClipLayer
 from clip_tools.composite.layer_color import solid_fill_rgba
 from clip_tools.stroke_path import lerp_angle_deg
-from clip_tools.rendering import (
+from clip_tools.stamp import (
     ROTATION_PEN_AZIMUTH,
     SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD,
-    _compute_stamp_alpha,
-    _compute_stamp_dimensions,
-    _compute_stamp_size,
-    _has_implicit_pressure_flow,
-    _sample_paper_grain_patch,
-    _soft_pen_multiply_or_fallback,
+    compute_stamp_alpha,
+    compute_stamp_dimensions,
+    compute_stamp_size,
+    has_implicit_pressure_flow,
+    sample_paper_grain_patch,
+    soft_pen_multiply_or_fallback,
     composite_alpha_onto,
     multiply_alpha_onto,
     stamp_rotation,
@@ -204,7 +205,7 @@ def test_solid_fill_returns_none_when_special_render_type_is_mismatched():
 
 
 # ---------------------------------------------------------------------------
-# _has_implicit_pressure_flow: CSP FlowEffector flags=0x01 interpretation
+# has_implicit_pressure_flow: CSP FlowEffector flags=0x01 interpretation
 # ---------------------------------------------------------------------------
 
 
@@ -218,16 +219,16 @@ def test_implicit_pressure_flow_detected_when_flags_bit0_only():
     # BrushEffector(flags=1, every modulator None). This is the pattern
     # that must trigger implicit pressure-flow modulation.
     eff = BrushEffector(flags=0x1, pressure=None, velocity=None, smooth=None)
-    assert _has_implicit_pressure_flow(_mk_brush(eff)) is True
+    assert has_implicit_pressure_flow(_mk_brush(eff)) is True
 
 
 def test_implicit_pressure_flow_rejected_for_none_effector():
-    assert _has_implicit_pressure_flow(_mk_brush(None)) is False
+    assert has_implicit_pressure_flow(_mk_brush(None)) is False
 
 
 def test_implicit_pressure_flow_rejected_when_flags_bit0_clear():
     eff = BrushEffector(flags=0x0, pressure=None, velocity=None, smooth=None)
-    assert _has_implicit_pressure_flow(_mk_brush(eff)) is False
+    assert has_implicit_pressure_flow(_mk_brush(eff)) is False
 
 
 def test_implicit_pressure_flow_rejected_when_explicit_pressure_struct_present():
@@ -240,7 +241,7 @@ def test_implicit_pressure_flow_rejected_when_explicit_pressure_struct_present()
         velocity=None,
         smooth=None,
     )
-    assert _has_implicit_pressure_flow(_mk_brush(eff)) is False
+    assert has_implicit_pressure_flow(_mk_brush(eff)) is False
 
 
 def test_implicit_pressure_flow_rejected_when_explicit_velocity_struct_present():
@@ -250,7 +251,7 @@ def test_implicit_pressure_flow_rejected_when_explicit_velocity_struct_present()
         velocity=EffectorVelocity(min=1.0, curve_id=95),
         smooth=None,
     )
-    assert _has_implicit_pressure_flow(_mk_brush(eff)) is False
+    assert has_implicit_pressure_flow(_mk_brush(eff)) is False
 
 
 def test_implicit_pressure_flow_rejected_when_explicit_smooth_struct_present():
@@ -260,11 +261,11 @@ def test_implicit_pressure_flow_rejected_when_explicit_smooth_struct_present():
         velocity=None,
         smooth=EffectorSmooth(min=0.0),
     )
-    assert _has_implicit_pressure_flow(_mk_brush(eff)) is False
+    assert has_implicit_pressure_flow(_mk_brush(eff)) is False
 
 
 # ---------------------------------------------------------------------------
-# _compute_stamp_dimensions: ThicknessBase dispatch per brush kind
+# compute_stamp_dimensions: ThicknessBase dispatch per brush kind
 # ---------------------------------------------------------------------------
 
 
@@ -279,7 +280,7 @@ def _mk_stamp_brush(anti_alias, pattern_style, thickness_base):
 
 def test_stamp_dimensions_round_pen_at_full_thickness():
     brush = _mk_stamp_brush(anti_alias=2, pattern_style=0, thickness_base=1.0)
-    long, short = _compute_stamp_dimensions(brush, brush_size=3.0, ss=2)
+    long, short = compute_stamp_dimensions(brush, brush_size=3.0, ss=2)
     assert long == pytest.approx(6.0)
     assert short == pytest.approx(6.0)
 
@@ -288,11 +289,11 @@ def test_stamp_dimensions_disc_thickness_scales_only_the_y_axis():
     # A disc tip keeps brush_size across x; ThicknessBase squashes (< 1)
     # or stretches (> 1) its y axis.
     thin = _mk_stamp_brush(anti_alias=2, pattern_style=0, thickness_base=0.125)
-    assert _compute_stamp_dimensions(thin, brush_size=3.0, ss=2) == pytest.approx(
+    assert compute_stamp_dimensions(thin, brush_size=3.0, ss=2) == pytest.approx(
         (6.0, 0.75)
     )
     tall = _mk_stamp_brush(anti_alias=2, pattern_style=0, thickness_base=2.5)
-    assert _compute_stamp_dimensions(tall, brush_size=3.0, ss=2) == pytest.approx(
+    assert compute_stamp_dimensions(tall, brush_size=3.0, ss=2) == pytest.approx(
         (6.0, 15.0)
     )
 
@@ -300,7 +301,7 @@ def test_stamp_dimensions_disc_thickness_scales_only_the_y_axis():
 def test_stamp_dimensions_elliptical_uses_thickness_as_aspect_ratio():
     # Chisel brush: anti_alias == 0 → short axis compressed, long axis full.
     brush = _mk_stamp_brush(anti_alias=0, pattern_style=0, thickness_base=0.5)
-    long, short = _compute_stamp_dimensions(brush, brush_size=4.0, ss=2)
+    long, short = compute_stamp_dimensions(brush, brush_size=4.0, ss=2)
     assert long == pytest.approx(8.0)
     assert short == pytest.approx(4.0)
 
@@ -314,7 +315,7 @@ def test_stamp_dimensions_shaped_brush_ignores_thickness_scaling():
     # encodes the brush's visual shape at its own scale, so stamps stay
     # at brush_size * ss regardless of thickness_base.
     brush = _mk_stamp_brush(anti_alias=2, pattern_style=16, thickness_base=0.01)
-    long, short = _compute_stamp_dimensions(brush, brush_size=3.0, ss=2)
+    long, short = compute_stamp_dimensions(brush, brush_size=3.0, ss=2)
     assert long == pytest.approx(6.0)
     assert short == pytest.approx(6.0)
     # And explicitly: the result must NOT be the old (buggy) value.
@@ -329,13 +330,13 @@ def test_stamp_dimensions_shaped_brush_with_full_thickness_matches_standard():
     # accidentally picking up a different base scale.
     shaped = _mk_stamp_brush(anti_alias=2, pattern_style=16, thickness_base=1.0)
     standard = _mk_stamp_brush(anti_alias=2, pattern_style=0, thickness_base=1.0)
-    long_shaped, _ = _compute_stamp_dimensions(shaped, brush_size=3.0, ss=2)
-    long_standard, _ = _compute_stamp_dimensions(standard, brush_size=3.0, ss=2)
+    long_shaped, _ = compute_stamp_dimensions(shaped, brush_size=3.0, ss=2)
+    long_standard, _ = compute_stamp_dimensions(standard, brush_size=3.0, ss=2)
     assert long_shaped == pytest.approx(long_standard)
 
 
 # ---------------------------------------------------------------------------
-# _compute_stamp_size: brush.texture_scale must NOT scale the stamp size.
+# compute_stamp_size: brush.texture_scale must NOT scale the stamp size.
 # ---------------------------------------------------------------------------
 
 
@@ -348,7 +349,7 @@ def _mk_size_brush(texture_scale):
 def test_stamp_size_identity_when_all_factors_are_one():
     # Sanity floor: identity inputs produce identity output.
     brush = _mk_size_brush(texture_scale=1.0)
-    size = _compute_stamp_size(
+    size = compute_stamp_size(
         brush,
         effective_size=10.0,
         size_mult=1.0,
@@ -362,7 +363,7 @@ def test_stamp_size_multiplies_its_four_documented_factors():
     # The helper is a pure four-way product of the documented factors —
     # nothing else.
     brush = _mk_size_brush(texture_scale=1.0)
-    size = _compute_stamp_size(
+    size = compute_stamp_size(
         brush,
         effective_size=10.0,
         size_mult=2.0,
@@ -383,9 +384,9 @@ def test_stamp_size_ignores_brush_texture_scale():
     low = _mk_size_brush(texture_scale=0.25)
     quarter = _mk_size_brush(texture_scale=0.28)
     unit = _mk_size_brush(texture_scale=1.0)
-    s_low = _compute_stamp_size(low, 10.0, 1.0, 1.0, 1.0)
-    s_quarter = _compute_stamp_size(quarter, 10.0, 1.0, 1.0, 1.0)
-    s_unit = _compute_stamp_size(unit, 10.0, 1.0, 1.0, 1.0)
+    s_low = compute_stamp_size(low, 10.0, 1.0, 1.0, 1.0)
+    s_quarter = compute_stamp_size(quarter, 10.0, 1.0, 1.0, 1.0)
+    s_unit = compute_stamp_size(unit, 10.0, 1.0, 1.0, 1.0)
     assert s_low == pytest.approx(s_unit)
     assert s_quarter == pytest.approx(s_unit)
     # And explicitly: the result must NOT be the old (buggy) scaled value.
@@ -393,7 +394,7 @@ def test_stamp_size_ignores_brush_texture_scale():
 
 
 # ---------------------------------------------------------------------------
-# _compute_stamp_alpha: the per-stamp product (paper texture is applied to the
+# compute_stamp_alpha: the per-stamp product (paper texture is applied to the
 # finished stroke alpha, never per stamp)
 # ---------------------------------------------------------------------------
 
@@ -401,7 +402,7 @@ def test_stamp_size_ignores_brush_texture_scale():
 def test_stamp_alpha_multiplies_the_three_base_factors():
     # The base alpha is the pure three-way product; the paper texture
     # (``texture_density_base``) never dims a single stamp.
-    assert _compute_stamp_alpha(
+    assert compute_stamp_alpha(
         per_stamp_alpha=0.7, flow_mult=0.5, stroke_op=0.8
     ) == pytest.approx(0.7 * 0.5 * 0.8)
 
@@ -494,7 +495,7 @@ def test_multiply_alpha_onto_alpha_channel_follows_source_over():
 
 
 # ---------------------------------------------------------------------------
-# _sample_paper_grain_patch: per-pixel paper-grain modulation for line_stamp
+# sample_paper_grain_patch: per-pixel paper-grain modulation for line_stamp
 # path (clip-tools fork #44 Phase 2, kakidashi-kun #84 continuation)
 # ---------------------------------------------------------------------------
 
@@ -503,7 +504,7 @@ def test_sample_paper_grain_patch_returns_unit_interval_floats():
     # A uniform 128-value grain tile sampled anywhere must come back as
     # 128/255 ≈ 0.502 (no brightness/contrast adjustment).
     tex = np.full((8, 8), 128, dtype=np.uint8)
-    grain = _sample_paper_grain_patch(
+    grain = sample_paper_grain_patch(
         tex,
         bbox_h=4,
         bbox_w=4,
@@ -526,24 +527,24 @@ def test_sample_paper_grain_patch_wraps_with_absolute_canvas_origin():
     # right tile cells.
     tex = np.array([[10, 200], [50, 150]], dtype=np.uint8)
     # Patch at (0, 0) → tile cell (0, 0) → 10/255
-    g0 = _sample_paper_grain_patch(tex, 1, 1, 0, 0, 1.0, 1)
+    g0 = sample_paper_grain_patch(tex, 1, 1, 0, 0, 1.0, 1)
     assert float(g0[0, 0]) == pytest.approx(10 / 255.0)
     # Patch at (1, 0) → tile cell (0, 1) → 200/255
-    g1 = _sample_paper_grain_patch(tex, 1, 1, 1, 0, 1.0, 1)
+    g1 = sample_paper_grain_patch(tex, 1, 1, 1, 0, 1.0, 1)
     assert float(g1[0, 0]) == pytest.approx(200 / 255.0)
     # Patch at (0, 3) wraps → tile cell (1, 0) (3 % 2 = 1) → 50/255
-    g2 = _sample_paper_grain_patch(tex, 1, 1, 0, 3, 1.0, 1)
+    g2 = sample_paper_grain_patch(tex, 1, 1, 0, 3, 1.0, 1)
     assert float(g2[0, 0]) == pytest.approx(50 / 255.0)
 
 
 def test_sample_paper_grain_patch_anchors_the_tile_at_the_layer_origin():
     # A moved layer keeps its grain: canvas x = origin x reads tile column 0.
     tex = np.array([[10, 200], [50, 150]], dtype=np.uint8)
-    g = _sample_paper_grain_patch(tex, 1, 1, 1, 0, 1.0, 1, origin=(1, 0))
+    g = sample_paper_grain_patch(tex, 1, 1, 1, 0, 1.0, 1, origin=(1, 0))
     assert float(g[0, 0]) == pytest.approx(10 / 255.0)
     # Left of the origin the tile wraps (floor, not truncation toward 0):
     # x = -0.5 texels lands in column -1 = 1.
-    g = _sample_paper_grain_patch(tex, 1, 1, 0, 0, 2.0, 1, origin=(1, 0))
+    g = sample_paper_grain_patch(tex, 1, 1, 0, 0, 2.0, 1, origin=(1, 0))
     assert float(g[0, 0]) == pytest.approx(200 / 255.0)
 
 
@@ -551,24 +552,23 @@ def test_sample_paper_grain_patch_rotates_the_tile_about_the_origin():
     # TextureRotate 90: canvas (0, 1) reads texel (u, v) = (1, 0) and
     # canvas (1, 0) reads (0, -1) = (0, 1).
     tex = np.array([[10, 200], [50, 150]], dtype=np.uint8)
-    g = _sample_paper_grain_patch(tex, 1, 1, 0, 1, 1.0, 1, rotate_deg=90.0)
+    g = sample_paper_grain_patch(tex, 1, 1, 0, 1, 1.0, 1, rotate_deg=90.0)
     assert float(g[0, 0]) == pytest.approx(200 / 255.0)
-    g = _sample_paper_grain_patch(tex, 1, 1, 1, 0, 1.0, 1, rotate_deg=90.0)
+    g = sample_paper_grain_patch(tex, 1, 1, 1, 0, 1.0, 1, rotate_deg=90.0)
     assert float(g[0, 0]) == pytest.approx(50 / 255.0)
     # A full turn is the unrotated tile.
-    full = _sample_paper_grain_patch(tex, 4, 4, 0, 0, 1.0, 1, rotate_deg=360.0)
-    assert np.array_equal(full, _sample_paper_grain_patch(tex, 4, 4, 0, 0, 1.0, 1))
+    full = sample_paper_grain_patch(tex, 4, 4, 0, 0, 1.0, 1, rotate_deg=360.0)
+    assert np.array_equal(full, sample_paper_grain_patch(tex, 4, 4, 0, 0, 1.0, 1))
 
 
 def test_rotated_grain_lookup_is_the_same_in_row_chunks(monkeypatch):
     rng = np.random.default_rng(0)
     tex = rng.integers(0, 256, (7, 5), dtype=np.uint8)
     args = (tex, 9, 11, 3, 2, 0.8, 2, (-4, 6), 17.0)
-    from clip_tools import rendering
 
-    whole = rendering._paper_grain_texels(*args)
-    monkeypatch.setattr(rendering, "_GRAIN_ROTATE_ROWS", 2)
-    assert np.array_equal(rendering._paper_grain_texels(*args), whole)
+    whole = stamp.paper_grain_texels(*args)
+    monkeypatch.setattr(stamp, "_GRAIN_ROTATE_ROWS", 2)
+    assert np.array_equal(stamp.paper_grain_texels(*args), whole)
 
 
 def test_sample_paper_grain_patch_scales_tile_by_texture_scale_and_ss():
@@ -578,11 +578,11 @@ def test_sample_paper_grain_patch_scales_tile_by_texture_scale_and_ss():
         [[10, 30, 200, 220], [50, 70, 150, 170], [0, 0, 0, 0], [0, 0, 0, 0]],
         dtype=np.uint8,
     )
-    g0 = _sample_paper_grain_patch(tex, 1, 1, 0, 0, 0.5, 2, block_average=True)
-    g1 = _sample_paper_grain_patch(tex, 1, 1, 1, 0, 0.5, 2, block_average=True)
-    g2 = _sample_paper_grain_patch(tex, 1, 1, 2, 0, 0.5, 2, block_average=True)
+    g0 = sample_paper_grain_patch(tex, 1, 1, 0, 0, 0.5, 2, block_average=True)
+    g1 = sample_paper_grain_patch(tex, 1, 1, 1, 0, 0.5, 2, block_average=True)
+    g2 = sample_paper_grain_patch(tex, 1, 1, 2, 0, 0.5, 2, block_average=True)
     # Without block averaging the shrunk tile picks single texels.
-    single = _sample_paper_grain_patch(tex, 1, 1, 2, 0, 0.5, 2)
+    single = sample_paper_grain_patch(tex, 1, 1, 2, 0, 0.5, 2)
     assert float(single[0, 0]) == pytest.approx(200 / 255.0)
     assert float(g0[0, 0]) == pytest.approx(40 / 255.0)
     assert float(g1[0, 0]) == pytest.approx(40 / 255.0)
@@ -596,13 +596,13 @@ def test_sample_paper_grain_patch_applies_brightness_and_contrast():
     # With brightness=0.5:
     #   t' = clip(0.502 - 0.5 + 0.5 + 0.5, 0, 1) = 1.0 (clipped)
     tex = np.full((4, 4), 128, dtype=np.uint8)
-    g_contrast = _sample_paper_grain_patch(
+    g_contrast = sample_paper_grain_patch(
         tex, 1, 1, 0, 0, 1.0, 1, brightness=0.0, contrast=2.0
     )
     assert float(g_contrast[0, 0]) == pytest.approx(
         np.clip((128 / 255.0 - 0.5) * 2.0 + 0.5, 0.0, 1.0), abs=1e-5
     )
-    g_bright_clipped = _sample_paper_grain_patch(
+    g_bright_clipped = sample_paper_grain_patch(
         tex, 1, 1, 0, 0, 1.0, 1, brightness=0.5, contrast=1.0
     )
     assert float(g_bright_clipped[0, 0]) == pytest.approx(1.0)
@@ -614,8 +614,8 @@ def test_sample_paper_grain_patch_identity_bc_leaves_tile_as_is():
     # raw tile sample straight from the texture). Fast-path bit-matches
     # the slow path at b=0,c=1, verified via identical output.
     tex = np.array([[10, 200], [50, 150]], dtype=np.uint8)
-    g_fast = _sample_paper_grain_patch(tex, 2, 2, 0, 0, 1.0, 1)
-    g_slow = _sample_paper_grain_patch(
+    g_fast = sample_paper_grain_patch(tex, 2, 2, 0, 0, 1.0, 1)
+    g_slow = sample_paper_grain_patch(
         tex, 2, 2, 0, 0, 1.0, 1, brightness=0.0, contrast=1.0
     )
     assert np.allclose(g_fast, g_slow)
@@ -803,7 +803,7 @@ def test_thin_shaped_tip_averages_the_image_across_its_width(monkeypatch):
 
 def test_thin_tip_keeps_a_faint_row_faint_not_empty():
     # A row whose mean rounds below 1 (one inked pixel in 16) still draws.
-    from clip_tools.rendering import thin_tip_mask
+    from clip_tools.stamp import thin_tip_mask
 
     nib = np.zeros((4, 16), dtype=np.uint8)
     nib[1, 3] = 6  # mean 0.375
@@ -1028,7 +1028,7 @@ def test_shaped_multiply_stroke_keeps_its_color_on_an_empty_layer(monkeypatch):
 
 
 def test_pattern_flips_bits():
-    from clip_tools.rendering import pattern_flips
+    from clip_tools.stamp import pattern_flips
 
     never = lambda: 0.0  # noqa: E731
     assert pattern_flips(0x00, 0, never) == (False, False)
@@ -1915,7 +1915,7 @@ def test_a_hidden_clipped_layer_does_not_change_how_the_others_draw():
 
 
 # ---------------------------------------------------------------------------
-# _soft_pen_multiply_or_fallback — Issue #44 Phase B
+# soft_pen_multiply_or_fallback — Issue #44 Phase B
 #
 # Two bugs with the straight multiply_alpha_onto path for soft-pen MULTIPLY
 # brushes (composite_mode=2 + hardness<0.1):
@@ -1959,7 +1959,7 @@ def test_soft_pen_multiply_preserves_cyan_brush_color():
     buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)  # fully transparent
     stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)  # saturated
     cyan = (113, 198, 210)
-    _soft_pen_multiply_or_fallback(brush, buf, stroke_alpha, cyan)
+    soft_pen_multiply_or_fallback(brush, buf, stroke_alpha, cyan)
     # OVER on transparent → the stroke's own alpha and colour
     r, g, b, a = (float(buf[0, 0, k]) for k in range(4))
     assert a == pytest.approx(1.0)
@@ -1976,7 +1976,7 @@ def test_soft_pen_multiply_keeps_stroke_alpha_unscaled():
     brush = _soft_pen_multiply_brush()
     buf = _mk_rgba(2, 1, 0.0, 0.0, 0.0, 0.0)
     stroke_alpha = np.array([[0.5], [0.2]], dtype=np.float32)
-    _soft_pen_multiply_or_fallback(brush, buf, stroke_alpha, (0, 0, 0))
+    soft_pen_multiply_or_fallback(brush, buf, stroke_alpha, (0, 0, 0))
     assert buf[0, 0, 3] == pytest.approx(0.5)
     assert buf[1, 0, 3] == pytest.approx(0.2)
 
@@ -1988,14 +1988,14 @@ def test_soft_pen_multiply_hard_profile_stays_on_multiply_path():
     brush = _hard_pen_multiply_brush()
     stroke_alpha = np.full((1, 1), 0.5, dtype=np.float32)
     buf2 = _mk_rgba(1, 1, 0.5, 0.5, 0.5, 1.0)
-    _soft_pen_multiply_or_fallback(brush, buf2, stroke_alpha, (128, 128, 128))
+    soft_pen_multiply_or_fallback(brush, buf2, stroke_alpha, (128, 128, 128))
     # multiply: 0.5 * (1 - 0.5 * (1 - 0.502)) ≈ 0.3755; OVER would be 0.501.
     assert buf2[0, 0, 0] == pytest.approx(0.5 * (1 - 0.5 * (1 - 128 / 255)), abs=1e-4)
     assert buf2[0, 0, 3] == pytest.approx(1.0)
 
 
 # ---------------------------------------------------------------------------
-# _soft_pen_multiply_or_fallback cascade damping — Issue #44 Phase B3
+# soft_pen_multiply_or_fallback cascade damping — Issue #44 Phase B3
 # ---------------------------------------------------------------------------
 
 
@@ -2009,9 +2009,9 @@ def test_soft_pen_multiply_no_cascade_is_undamped():
     )
     buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)
     stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)
-    from clip_tools.rendering import _soft_pen_multiply_or_fallback
+    from clip_tools.stamp import soft_pen_multiply_or_fallback
 
-    _soft_pen_multiply_or_fallback(
+    soft_pen_multiply_or_fallback(
         brush, buf, stroke_alpha, (0, 0, 0), multiply_cascade_depth=0
     )
     assert buf[0, 0, 3] == pytest.approx(1.0)
@@ -2019,9 +2019,9 @@ def test_soft_pen_multiply_no_cascade_is_undamped():
 
 def test_soft_pen_multiply_cascade_depth_1_damps_scale():
     """Depth=1 (one MULTIPLY ancestor) damps the scale by one factor."""
-    from clip_tools.rendering import (
+    from clip_tools.stamp import (
         SOFT_PEN_MULTIPLY_CASCADE_DAMPING,
-        _soft_pen_multiply_or_fallback,
+        soft_pen_multiply_or_fallback,
     )
 
     brush = types.SimpleNamespace(
@@ -2032,7 +2032,7 @@ def test_soft_pen_multiply_cascade_depth_1_damps_scale():
     )
     buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)
     stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)
-    _soft_pen_multiply_or_fallback(
+    soft_pen_multiply_or_fallback(
         brush, buf, stroke_alpha, (0, 0, 0), multiply_cascade_depth=1
     )
     expected = SOFT_PEN_MULTIPLY_CASCADE_DAMPING
@@ -2041,9 +2041,9 @@ def test_soft_pen_multiply_cascade_depth_1_damps_scale():
 
 def test_soft_pen_multiply_cascade_depth_2_damps_twice():
     """Depth=2 (two MULTIPLY ancestors, Y4 LOSS case) applies damping squared."""
-    from clip_tools.rendering import (
+    from clip_tools.stamp import (
         SOFT_PEN_MULTIPLY_CASCADE_DAMPING,
-        _soft_pen_multiply_or_fallback,
+        soft_pen_multiply_or_fallback,
     )
 
     brush = types.SimpleNamespace(
@@ -2054,7 +2054,7 @@ def test_soft_pen_multiply_cascade_depth_2_damps_twice():
     )
     buf = _mk_rgba(1, 1, 0.0, 0.0, 0.0, 0.0)
     stroke_alpha = np.full((1, 1), 1.0, dtype=np.float32)
-    _soft_pen_multiply_or_fallback(
+    soft_pen_multiply_or_fallback(
         brush, buf, stroke_alpha, (0, 0, 0), multiply_cascade_depth=2
     )
     expected = SOFT_PEN_MULTIPLY_CASCADE_DAMPING**2
@@ -2130,7 +2130,7 @@ def test_medium_cmode2_stroke_alpha_is_not_boosted(depth):
     buf = np.zeros((1, 1, 4), dtype=np.float32)
     stroke_alpha = np.array([[0.3]], dtype=np.float32)
     color = np.array([0, 0, 0], dtype=np.uint8)
-    _soft_pen_multiply_or_fallback(
+    soft_pen_multiply_or_fallback(
         brush, buf, stroke_alpha, color, multiply_cascade_depth=depth
     )
     assert buf[0, 0, 3] == pytest.approx(0.3, rel=0.05)

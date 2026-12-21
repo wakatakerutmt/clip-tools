@@ -12,6 +12,7 @@ import dataclasses
 
 import numpy as np
 
+from clip_tools import stamp
 from clip_tools.constants import VectorType
 from clip_tools.stroke_path import sample_curve_points
 from clip_tools.structs.vector import STROKE_CLOSED_FLAG, parse_vector_binary
@@ -105,7 +106,7 @@ def test_phased_stamps_of_a_closed_stroke_do_not_double_up():
     samples = sample_curve_points(pts, VectorType.STANDARD, closed=True)
     xy = [
         (round(s.x, 6), round(s.y, 6))
-        for s, _ in R.phased_stamp_samples(samples, pts, closed=True)
+        for s, _ in stamp.phased_stamp_samples(samples, pts, closed=True)
     ]
     assert len(xy) == len(set(xy))
 

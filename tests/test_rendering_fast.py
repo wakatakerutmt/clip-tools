@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from clip_tools import stamp
 import clip_tools.rendering as R
 
 import clip_tools._rendering_fast as fast  # noqa: E402  (required, see rendering.py)
@@ -29,10 +30,10 @@ def test_stamp_patterns_matches_pattern_alpha_into(seed):
         fh, fv = bool(rng.integers(2)), bool(rng.integers(2))
         line = (rng.uniform(0.5, 3.4), rng.uniform(1, 4), rng.uniform(-np.pi, np.pi))
         line = line if i % 2 else None
-        R.pattern_alpha_into(
+        stamp.pattern_alpha_into(
             ref, patterns[k], cx, cy, size, rate, cap, rot, fh, fv, thickness, line, 3.0
         )
-        size_x, size_y = R.pattern_footprint(patterns[k], size, thickness, 3.0)
+        size_x, size_y = stamp.pattern_footprint(patterns[k], size, thickness, 3.0)
         idx.append(k)
         rows.append(
             (cx, cy, size_x, size_y, rate, cap, rot) + (line or (0.0, 0.0, 0.0))
@@ -62,7 +63,7 @@ def test_stamp_discs_elliptical_matches_disc_alpha_into(hardness, accumulate):
         ry = rx if i % 3 == 0 else rng.uniform(0.3, 12)
         rot = rng.uniform(-np.pi, np.pi)
         opacity, cap = rng.uniform(0.05, 1.0), rng.uniform(0.2, 1.0)
-        R.disc_alpha_into(
+        stamp.disc_alpha_into(
             ref, cx, cy, rx, ry, hardness, rot, opacity, accumulate=accumulate, cap=cap
         )
         rows.append((cx, cy, rx, ry, rot, opacity, cap))

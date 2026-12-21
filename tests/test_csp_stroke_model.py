@@ -13,6 +13,7 @@ import dataclasses
 import numpy as np
 import pytest
 
+from clip_tools import stamp
 import clip_tools.rendering as R
 from clip_tools import stroke_cut, stroke_path
 from clip_tools.brush_dynamics import eval_curve_graph
@@ -309,7 +310,9 @@ def test_soft_disc_line_builds_up_exponentially_with_flow(monkeypatch, flow):
     for flow 0.2 / 0.7 at hardness 0.2, size 24); dense full-flow stamps
     used to saturate every line at the ceiling."""
     a = render(monkeypatch, brush(hardness=0.2, flow_base=flow), line(bsize=24.0))
-    d = R.SOFT_DISC_LINE_DENSITY * (1 - np.exp(-24.0 / R.SOFT_DISC_DENSITY_SIZE_PX))
+    d = stamp.SOFT_DISC_LINE_DENSITY * (
+        1 - np.exp(-24.0 / stamp.SOFT_DISC_DENSITY_SIZE_PX)
+    )
     assert a.max() == pytest.approx(1 - np.exp(-flow * d), abs=0.03)
 
 
@@ -323,7 +326,7 @@ def test_thin_soft_disc_line_builds_up_less(monkeypatch):
 
 
 def test_accumulating_soft_disc_tip_table():
-    f = R.accumulating_soft_disc_tip
+    f = stamp.accumulating_soft_disc_tip
     assert f(2.0) == pytest.approx((1.6, 1.4))
     assert f(3.5) == pytest.approx((3.21, 1.185))
     assert f(1.0) == pytest.approx((0.8, 1.4))
@@ -345,7 +348,7 @@ def test_thin_soft_disc_line_is_narrower_at_the_same_ink(monkeypatch):
     b = brush(hardness=0.2, flow_base=1.0)
     peak, spread, ink = column_profile(render(monkeypatch, b, stroke))
     monkeypatch.setattr(
-        R, "ACCUMULATING_SOFT_DISC_TIPS", ((2.0, 2.0, 1.0), (6.0, 6.0, 1.0))
+        stamp, "ACCUMULATING_SOFT_DISC_TIPS", ((2.0, 2.0, 1.0), (6.0, 6.0, 1.0))
     )
     n_peak, n_spread, n_ink = column_profile(render(monkeypatch, b, stroke))
     assert ink == pytest.approx(n_ink, rel=0.03)
@@ -358,13 +361,13 @@ def test_harder_soft_discs_keep_their_nominal_tip(monkeypatch):
     b = brush(hardness=0.6, flow_base=1.0)
     table = render(monkeypatch, b, stroke)
     monkeypatch.setattr(
-        R, "ACCUMULATING_SOFT_DISC_TIPS", ((2.0, 2.0, 1.0), (6.0, 6.0, 1.0))
+        stamp, "ACCUMULATING_SOFT_DISC_TIPS", ((2.0, 2.0, 1.0), (6.0, 6.0, 1.0))
     )
     assert np.array_equal(table, render(monkeypatch, b, stroke))
 
 
 def test_pen_soft_disc_tip_table():
-    f = R.pen_soft_disc_tip
+    f = stamp.pen_soft_disc_tip
     assert f(2.0) == pytest.approx((1.7, 1.9))
     assert f(3.5) == pytest.approx((3.5 * 0.955, 1.875))
     assert f(1.0) == pytest.approx((0.85, 1.9))
@@ -453,11 +456,11 @@ def test_soft_disc_stamps_every_min_step_between_path_samples(monkeypatch):
     monkeypatch.setattr(R, "_stamp_discs_fast", spy)
     render(monkeypatch, brush(hardness=0.01), line(x0=10, x1=150, bsize=4.0))
     length_px = 140.0
-    assert counts and counts[0] >= 0.95 * length_px / R.SOFT_DISC_MIN_STEP_PX
+    assert counts and counts[0] >= 0.95 * length_px / stamp.SOFT_DISC_MIN_STEP_PX
 
 
 def test_hard_disc_render_diameter_table():
-    f = R.hard_disc_render_diameter
+    f = stamp.hard_disc_render_diameter
     assert f(2.52) == pytest.approx(1.55)
     assert f(6.3) == pytest.approx(5.38)
     assert f(20.0) == pytest.approx(20.0 - (12.6 - 11.8))
@@ -477,12 +480,12 @@ def test_hard_line_carries_csp_ink_per_length(monkeypatch):
     "anti_alias, expected", [(1, 5.38), (2, 4.92), (3, 4.64), (0, 5.38), (5, 4.64)]
 )
 def test_stronger_anti_alias_draws_thinner_hard_lines(anti_alias, expected):
-    assert R.hard_disc_render_diameter(6.3, anti_alias) == pytest.approx(expected)
+    assert stamp.hard_disc_render_diameter(6.3, anti_alias) == pytest.approx(expected)
 
 
 def test_hard_disc_tables_agree_below_2_5_px():
     for d in (0.3, 0.63, 1.2, 2.52):
-        assert len({R.hard_disc_render_diameter(d, aa) for aa in (1, 2, 3)}) == 1
+        assert len({stamp.hard_disc_render_diameter(d, aa) for aa in (1, 2, 3)}) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -518,8 +521,8 @@ def test_phased_stamps_start_each_segment_at_its_stored_phase():
     pts = points_at([10, 20, 30], phases=[0.0, 0.5, 0.9])
     samples = stroke_path.sample_curve_points(pts, VectorType.STANDARD)
     x0 = samples[0].x
-    xs = [s.x - x0 for s, _ in R.phased_stamp_samples(samples, pts)]
-    step = 10.0 / round(10.0 / R.HARD_DISC_STAMP_INTERVAL_PX)
+    xs = [s.x - x0 for s, _ in stamp.phased_stamp_samples(samples, pts)]
+    step = 10.0 / round(10.0 / stamp.HARD_DISC_STAMP_INTERVAL_PX)
     first = [x for x in xs if x < 10.0 - 1e-6]
     second = [x for x in xs if x >= 10.0 - 1e-6]
     assert first == pytest.approx([m * step for m in range(len(first))], abs=1e-6)
@@ -533,13 +536,13 @@ def test_a_dot_stroke_gets_one_stamp():
     per (zero-length) segment end."""
     pts = points_at([40, 40, 40], phases=[0.0, 0.3, 0.6])
     samples = stroke_path.sample_curve_points(pts, VectorType.STANDARD)
-    assert len(R.phased_stamp_samples(samples, pts)) == 1
+    assert len(stamp.phased_stamp_samples(samples, pts)) == 1
 
 
 def stamp_xs(xs, phases):
     pts = points_at(xs, phases=phases)
     samples = stroke_path.sample_curve_points(pts, VectorType.STANDARD)
-    return [s.x - samples[0].x for s, _ in R.phased_stamp_samples(samples, pts)]
+    return [s.x - samples[0].x for s, _ in stamp.phased_stamp_samples(samples, pts)]
 
 
 def test_a_repeated_pen_down_point_keeps_the_start_stamp():
@@ -559,9 +562,9 @@ def test_phase_zero_reaches_the_stroke_end(length):
         VectorSample(x=0.0, y=0.0, pressure=1.0),
         VectorSample(x=length, y=0.0, pressure=1.0),
     ]
-    xs = [s.x for s, _ in R.phased_stamp_samples(samples, pts)]
+    xs = [s.x for s, _ in stamp.phased_stamp_samples(samples, pts)]
     assert xs[-1] == pytest.approx(length, abs=1e-9)
-    assert len(xs) == round(length / R.HARD_DISC_STAMP_INTERVAL_PX) + 1
+    assert len(xs) == round(length / stamp.HARD_DISC_STAMP_INTERVAL_PX) + 1
 
 
 def test_a_nan_phase_stamps_from_the_segment_start():
@@ -574,7 +577,7 @@ def accumulating_hard(**kw):
     settings = dict(
         flow_effector=IMPLICIT_FLOW,
         opacity_effector=OPACITY_CURVE,
-        auto_interval_type=R.AUTO_INTERVAL_SIZE,
+        auto_interval_type=stamp.AUTO_INTERVAL_SIZE,
         interval_base=1.0,
     )
     return brush(**{**settings, **kw})
@@ -586,8 +589,8 @@ LINEAR = {7: [(0.0, 0.0), (1.0, 1.0)]}
 @pytest.mark.parametrize(
     "auto_interval_type, interval_base, phased",
     [
-        (R.AUTO_INTERVAL_SIZE, 1.0, True),
-        (R.AUTO_INTERVAL_SIZE, 2.0, False),
+        (stamp.AUTO_INTERVAL_SIZE, 1.0, True),
+        (stamp.AUTO_INTERVAL_SIZE, 2.0, False),
         (0, 1.0, False),
     ],
 )
@@ -595,7 +598,7 @@ def test_only_the_measured_interval_setting_is_phased(
     monkeypatch, auto_interval_type, interval_base, phased
 ):
     calls = []
-    real = R.phased_stamp_samples
+    real = stamp.phased_stamp_samples
     monkeypatch.setattr(
         R, "phased_stamp_samples", lambda *a, **k: calls.append(1) or real(*a, **k)
     )
@@ -608,7 +611,7 @@ def test_only_the_measured_interval_setting_is_phased(
 
 def test_texture_subtract_divides_by_the_brush_flow_not_the_stamp_share(monkeypatch):
     flows = []
-    real = R.subtract_texture
+    real = stamp.subtract_texture
     monkeypatch.setattr(
         R,
         "subtract_texture",
@@ -650,9 +653,9 @@ def test_wide_accumulating_hard_line_is_narrower_than_its_nominal_size(monkeypat
     8.85 px, as CSP draws it; the former 9.916 px entry laid ~9.6 px of
     ink per px of length, the refit ~8.55 (AA edges carry ~0.3 px less
     than the render diameter)."""
-    assert R.hard_disc_render_diameter(10.08, 1, accumulating=True) == pytest.approx(
-        8.85
-    )
+    assert stamp.hard_disc_render_diameter(
+        10.08, 1, accumulating=True
+    ) == pytest.approx(8.85)
     a = render(
         monkeypatch,
         accumulating_hard(),
@@ -667,7 +670,7 @@ def test_wide_accumulating_hard_line_is_narrower_than_its_nominal_size(monkeypat
 def test_accumulating_hard_disc_table_is_increasing():
     for aa in (1, 2, 3):
         ds = np.linspace(0, 30, 301)
-        f = [R.hard_disc_render_diameter(d, aa, accumulating=True) for d in ds]
+        f = [stamp.hard_disc_render_diameter(d, aa, accumulating=True) for d in ds]
         assert np.all(np.diff(f) > 0)
 
 
@@ -698,9 +701,9 @@ def soft_multiply(**kw):
 
 
 def test_is_soft_multiply_pen():
-    assert R.is_soft_multiply_pen(soft_multiply())
-    assert not R.is_soft_multiply_pen(brush(hardness=0.01))
-    assert not R.is_soft_multiply_pen(brush(hardness=0.2, composite_mode=2))
+    assert stamp.is_soft_multiply_pen(soft_multiply())
+    assert not stamp.is_soft_multiply_pen(brush(hardness=0.01))
+    assert not stamp.is_soft_multiply_pen(brush(hardness=0.2, composite_mode=2))
 
 
 @pytest.mark.parametrize("flow", [0.3, 0.6])
@@ -715,7 +718,7 @@ def test_soft_multiply_pen_peak_scales_with_flow(monkeypatch, flow):
 
 
 def test_soft_disc_render_diameter_table():
-    f = R.soft_disc_render_diameter
+    f = stamp.soft_disc_render_diameter
     assert f(2.24) == pytest.approx(1.72)
     assert f(16.0) == pytest.approx(16.0 * 8.6 / 8.0)
     ds = np.linspace(0, 20, 201)
@@ -1285,7 +1288,8 @@ def test_per_point_flow_fades_the_ink(monkeypatch):
 
 def test_locked_flow_is_not_applied_twice():
     locked = VectorSample(x=0.0, y=0.0, pressure=1.0, flow=0.3, flags=0x2000)
-    assert R.sample_flow_factor(locked) == 1.0
+    assert stamp.sample_flow_factor(locked) == 1.0
     assert (
-        R.sample_flow_factor(VectorSample(x=0.0, y=0.0, pressure=1.0, flow=0.3)) == 0.3
+        stamp.sample_flow_factor(VectorSample(x=0.0, y=0.0, pressure=1.0, flow=0.3))
+        == 0.3
     )
