@@ -320,7 +320,9 @@ class Compositor:
             # exposed via draw_color_enable / draw_color_main_* fields).
             solid = _solid_fill_rgba(layer)
             if solid is None:
-                if _drawn_from_settings(layer.metadata):
+                # Not when a hidden layer is read only for the shape it
+                # clips with (_own_alpha): nothing of it is drawn
+                if _drawn_from_settings(layer.metadata) and self.is_shown(layer):
                     warn_unsupported(layer)
                 return None, None, None
             rgba = _crop_to_viewport(solid, self._viewport)

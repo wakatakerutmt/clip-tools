@@ -317,3 +317,22 @@ def test_a_clipped_adjustment_layer_warns_although_nothing_is_drawn(caplog):
     assert [getattr(r, UNSUPPORTED_LOG_KEY)[2] for r in warnings_of(caplog)] == [
         ["adjustment layer"]
     ]
+
+
+@pytest.mark.parametrize(
+    "kind", [dict(layer_type=LayerKind.FILTER), dict(scene_3d=2.0)]
+)
+def test_a_hidden_layer_read_for_its_clipping_shape_does_not_warn(caplog, kind):
+    """composite() reads a hidden layer's alpha as the clipping base of the
+    layers above it (_own_alpha); nothing of it is drawn, so it is not
+    reported (#154). Shown, it is."""
+    comp = Compositor((0, 0, 1, 1), None, None, isolated=True)
+    for visible, warned in [(False, []), (True, [1])]:
+        layer = make_layer(layer_id=1, visible=visible, **kind)
+        layer._raster = {}
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            comp._own_alpha(layer)
+        assert [
+            getattr(r, UNSUPPORTED_LOG_KEY)[0] for r in warnings_of(caplog)
+        ] == warned
