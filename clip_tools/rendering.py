@@ -284,11 +284,9 @@ def render_vector_line_stamp(
 ) -> Tuple[Optional[np.ndarray], List[VectorStroke]]:
     """Line-stamp renderer: walk each stroke's sampled path, stamp brush texture.
 
-    Handles ``SprayFlag == 0`` brushes. Returns ``(rendered, skipped)`` where
-    ``skipped`` is the list of strokes whose brushes can't be line-stamped
-    (currently: any ``SprayFlag != 0`` brush — spray rendering is a future
-    addition). The caller is responsible for rasterizing those skipped
-    strokes via the legacy Bresenham fallback onto the same canvas.
+    ``SprayFlag != 0`` strokes are handed to ``spray.render_spray_stroke``.
+    Returns ``(rendered, skipped)``; ``skipped`` (strokes the caller
+    rasterizes with the Bresenham fallback) is currently always empty.
 
     ``rendered`` is ``None`` only when the input stroke list is empty after
     skipping; otherwise it's a fully-rendered buffer that may also need
@@ -1281,9 +1279,8 @@ def rasterize_vectors(
     original serial path to avoid pickling the ``dfs`` DataFrames when
     we would not recover the cost.
 
-    Uses the line-stamp renderer when the brush is in line-stamp mode
-    (``SprayFlag == 0``). Falls back to the legacy Bresenham-line renderer for
-    spray brushes or when line-stamp cannot resolve a pattern.
+    Every stroke goes through ``render_vector_line_stamp``, which hands
+    spray brushes (``SprayFlag != 0``) to ``spray.render_spray_stroke``.
     """
     brush_styles = dfs.get("BrushStyle")
     pattern_images = extract_brush_pattern_images(clip_data, dfs)
