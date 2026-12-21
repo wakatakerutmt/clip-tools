@@ -31,6 +31,7 @@ import pytest
 
 from clip_tools.api.clip_layer import ClipLayer
 from clip_tools.composite.layer_color import solid_fill_rgba
+from clip_tools.stroke_path import lerp_angle_deg
 from clip_tools.rendering import (
     ROTATION_PEN_AZIMUTH,
     SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD,
@@ -41,7 +42,6 @@ from clip_tools.rendering import (
     _sample_paper_grain_patch,
     _soft_pen_multiply_or_fallback,
     composite_alpha_onto,
-    lerp_angle_deg,
     multiply_alpha_onto,
     stamp_rotation,
 )

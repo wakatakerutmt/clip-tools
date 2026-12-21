@@ -13,7 +13,7 @@ import dataclasses
 import numpy as np
 
 from clip_tools.constants import VectorType
-from clip_tools.rendering import sample_curve_points
+from clip_tools.stroke_path import sample_curve_points
 from clip_tools.structs.vector import STROKE_CLOSED_FLAG, parse_vector_binary
 
 from test_vector_header import stroke_blob

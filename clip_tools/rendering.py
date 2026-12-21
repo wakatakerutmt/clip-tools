@@ -20,7 +20,7 @@ import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import psutil
@@ -32,12 +32,24 @@ from clip_tools.brush_dynamics import (
     MsvcRandom,
     apply_effector,
 )
-from clip_tools.constants import VectorType
 from clip_tools.sqlite_records import BrushEffectorGraphDataRecord
 from clip_tools.structs.blob_parsers import BrushEffector
 from clip_tools.structs import process_layer_blocks
 from clip_tools.structs.brush_attributes import parse_brush_pattern_image_index
 from clip_tools.structs.vector import parse_vector_binary, rasterize_polylines
+from clip_tools.stroke_cut import (
+    clip_to_cut_edges,
+    drop_cut_middles,
+    fade_square_cut_ends,
+    settle_cut_edges,
+    split_cut_ends,
+)
+from clip_tools.stroke_path import (
+    CLIP_SUBPIXEL_OFFSET_AA_OFF,
+    CLIP_SUBPIXEL_OFFSET_AA_ON,
+    lerp_sample,
+    sample_curve_points,
+)
 from clip_tools.types import BrushStyle, VectorPoint, VectorSample, VectorStroke
 
 
@@ -662,30 +674,6 @@ def pressure_alpha_factor(
     if implicit_pressure_flow:
         return cp.pressure
     return 1.0
-
-
-def lerp_angle_deg(a: float, b: float, t: float) -> float:
-    """Interpolate an angle along the shorter arc (359° → 1° passes 0°)."""
-    return a + t * ((b - a + 180.0) % 360.0 - 180.0)
-
-
-def lerp_sample(a: VectorSample, b: VectorSample, t: float) -> VectorSample:
-    """Sample at fraction ``t`` of the way from ``a`` to ``b``."""
-    u = 1.0 - t
-    return VectorSample(
-        x=a.x * u + b.x * t,
-        y=a.y * u + b.y * t,
-        pressure=a.pressure * u + b.pressure * t,
-        velocity=a.velocity * u + b.velocity * t,
-        smooth=a.smooth * u + b.smooth * t,
-        tilt_x=a.tilt_x * u + b.tilt_x * t,
-        angle_deg=lerp_angle_deg(a.angle_deg, b.angle_deg, t),
-        size=a.size * u + b.size * t,
-        flow=a.flow * u + b.flow * t,
-        stroke_opacity=a.stroke_opacity * u + b.stroke_opacity * t,
-        flags=b.flags if t >= 0.5 else a.flags,
-        segment=a.segment,
-    )
 
 
 HARD_DISC_STAMP_INTERVAL_PX = 0.85
@@ -1561,183 +1549,15 @@ def composite_q15_alpha_onto(
 
 
 # -----------------------------------------------------------------------------
-# Vector parsing & curve sampling
+# Spray scatter angles
 # -----------------------------------------------------------------------------
 
-
-CLIP_SUBPIXEL_OFFSET_AA_ON = (-0.001, -0.001)
-CLIP_SUBPIXEL_OFFSET_AA_OFF = (0.499, -0.501)
 
 # 1°-spaced sin/cos LUT for the spray scatter angle. Integer-degree
 # truncation matters for sub-pixel position alignment vs the source
 # renderer's stamp positions.
 SIN_LUT_DEG = np.sin(np.deg2rad(np.arange(360, dtype=np.float64)))
 COS_LUT_DEG = np.cos(np.deg2rad(np.arange(360, dtype=np.float64)))
-"""Sub-pixel offsets applied to vertex coordinates before rasterization.
-
-AA-off: near-half-pixel shift so integer truncation lands at pixel-center.
-AA-on: essentially zero — a tiny nudge avoids exact-boundary numerical edge
-cases while preserving sub-pixel precision on stroke edges."""
-
-
-def standard_spline_point(
-    p0: Tuple[float, float],
-    p1: Tuple[float, float],
-    p2: Tuple[float, float],
-    p3: Tuple[float, float],
-    p4: Tuple[float, float],
-    p5: Tuple[float, float],
-    t: float,
-) -> Tuple[float, float]:
-    """One point on the STANDARD vector spline's segment from p2 → p3.
-
-    6-point local interpolating spline with piecewise-quadratic basis
-    weights split at t = 0.5. Interpolates p2 at t=0 and p3 at t=1; the
-    outer four points only shape the curve. Divisor 99 normalizes the
-    weight sum.
-    """
-    if t >= 0.5:
-        w0 = 2 * t * t - 6 * t + 4
-        w1 = -16 * t * t + 44 * t - 28
-        w2 = 96 * t * t - 260 * t + 164
-        w3 = -164 * t * t + 328 * t - 65
-        w4 = 96 * t * t - 124 * t + 28
-        w5 = -14 * t * t + 18 * t - 4
-    else:
-        w0 = -14 * t * t + 10 * t
-        w1 = 96 * t * t - 68 * t
-        w2 = -164 * t * t + 99
-        w3 = 96 * t * t + 68 * t
-        w4 = -16 * t * t - 12 * t
-        w5 = 2 * t * t + 2 * t
-    inv = 1.0 / 99.0
-    x = (
-        w0 * p0[0] + w1 * p1[0] + w2 * p2[0] + w3 * p3[0] + w4 * p4[0] + w5 * p5[0]
-    ) * inv
-    y = (
-        w0 * p0[1] + w1 * p1[1] + w2 * p2[1] + w3 * p3[1] + w4 * p4[1] + w5 * p5[1]
-    ) * inv
-    return x, y
-
-
-def standard_window(
-    pts: List[VectorPoint], i: int
-) -> Tuple[
-    Tuple[float, float],
-    Tuple[float, float],
-    Tuple[float, float],
-    Tuple[float, float],
-    Tuple[float, float],
-    Tuple[float, float],
-]:
-    """6-point window for the segment from pts[i] → pts[i+1].
-
-    Endpoints are duplicated when the window walks off either end of the
-    polyline (the only convention compatible with the formula's
-    "interpolates p2 and p3" behavior).
-    """
-    n = len(pts)
-    p = lambda j: (pts[max(0, min(n - 1, j))].x, pts[max(0, min(n - 1, j))].y)
-    return p(i - 2), p(i - 1), p(i), p(i + 1), p(i + 2), p(i + 3)
-
-
-def quadratic_bezier_point(
-    p0: Tuple[float, float],
-    p1: Tuple[float, float],
-    p2: Tuple[float, float],
-    t: float,
-) -> Tuple[float, float]:
-    u = 1.0 - t
-    return (
-        u * u * p0[0] + 2 * u * t * p1[0] + t * t * p2[0],
-        u * u * p0[1] + 2 * u * t * p1[1] + t * t * p2[1],
-    )
-
-
-def sample_curve_points(
-    pts: List[VectorPoint],
-    vtype: VectorType,
-    aa_on: bool = True,
-    closed: bool = False,
-) -> List[VectorSample]:
-    """Walk a parsed stroke's points and return densely-interpolated samples.
-
-    Applies the sub-pixel offset used by CLIP's vector-fill rasterizer.
-
-    - STANDARD: 6-point local piecewise-quadratic spline (see
-      `standard_spline_point`).
-    - CURVE: quadratic Bezier chain. Each non-first control point owns one
-      "curve" handle; the segment from control[i] → control[i+1] uses
-      `(control[i], control[i+1].curve, control[i+1])`.
-    - BEZIER: should be a cubic Bezier chain, but the parser currently
-      captures handles only at controls i=1, i=N-2, i=N-1 (over-fit to
-      3-/4-control samples). Until handle parsing is generalized for 5+
-      control strokes, fall back to the STANDARD spline so paths still
-      come out smooth.
-
-    ``closed`` (a stroke with the header flag ``STROKE_CLOSED_FLAG``) adds
-    one more segment, from the last point back to the first, unless they
-    already coincide. On a CURVE stroke that segment is straight: no
-    fixture has a closed CURVE stroke to show which handle CSP uses.
-    """
-    dx, dy = CLIP_SUBPIXEL_OFFSET_AA_ON if aa_on else CLIP_SUBPIXEL_OFFSET_AA_OFF
-    out: List[VectorSample] = []
-    if len(pts) < 2:
-        return out
-
-    use_spline = vtype in (VectorType.STANDARD, VectorType.BEZIER)
-    if closed and (pts[-1].x, pts[-1].y) != (pts[0].x, pts[0].y):
-        # A wrap-around spline window matched CSP no better than this.
-        pts = [*pts, dataclasses.replace(pts[0], curve=None)]
-
-    for i in range(len(pts) - 1):
-        p0, p1 = pts[i], pts[i + 1]
-        seg_len = max(1, int(np.hypot(p1.x - p0.x, p1.y - p0.y)))
-        n = max(2, seg_len)
-
-        window = standard_window(pts, i) if use_spline else None
-
-        for s in range(n):
-            t = s / (n - 1)
-            if vtype == VectorType.CURVE and p1.curve is not None:
-                x, y = quadratic_bezier_point((p0.x, p0.y), p1.curve, (p1.x, p1.y), t)
-            elif window is not None:
-                x, y = standard_spline_point(*window, t)
-            else:
-                x = p0.x + t * (p1.x - p0.x)
-                y = p0.y + t * (p1.y - p0.y)
-            press = p0.pressure + t * (p1.pressure - p0.pressure)
-            vel = p0.velocity + t * (p1.velocity - p0.velocity)
-            smo = p0.smooth + t * (p1.smooth - p0.smooth)
-            tx = p0.tilt_x + t * (p1.tilt_x - p0.tilt_x)
-            ang = lerp_angle_deg(p0.angle_deg, p1.angle_deg, t)
-            sz = p0.size + t * (p1.size - p0.size)
-            fl = p0.flow + t * (p1.flow - p0.flow)
-            sop = p0.stroke_opacity + t * (p1.stroke_opacity - p0.stroke_opacity)
-            # Lock bits: take the endpoint's flags directly when sampled
-            # near it (lock bits don't lerp — an interior sample with a
-            # locked endpoint inherits that endpoint's literal value
-            # downstream).
-            flags = p0.flags if t < 0.5 else p1.flags
-            out.append(
-                VectorSample(
-                    x=x + dx,
-                    y=y + dy,
-                    pressure=press,
-                    velocity=vel,
-                    smooth=smo,
-                    tilt_x=tx,
-                    angle_deg=ang,
-                    size=sz,
-                    flow=fl,
-                    stroke_opacity=sop,
-                    flags=flags,
-                    segment=i,
-                )
-            )
-    return out
-
-
 # -----------------------------------------------------------------------------
 # Top-level renderers
 # -----------------------------------------------------------------------------
@@ -2130,259 +1950,6 @@ def render_spray_stroke(
         erase_alpha_onto(buf, stroke_alpha_q15.astype(np.float32) / 32768.0)
     else:
         composite_q15_alpha_onto(buf, stroke_alpha_q15, color)
-
-
-# Point flags of a stroke end that CSP has cut flat (vector eraser, line
-# split): 0x10 on a first point / 0x20 on a last point marks it as the
-# end of a cut; 0x40 on the point next to it marks that point as carrying
-# the offset to a corner of the cut. See ``split_cut_ends``.
-CUT_START_FLAG = 0x10
-CUT_END_FLAG = 0x20
-CUT_OUTLINE_FLAG = 0x40
-
-
-class CutEdge(NamedTuple):
-    """The flat end of a cut stroke: its corners, in canvas pixels of the
-    stored points (without the stamps' sub-pixel offset)."""
-
-    a: Tuple[float, float]
-    b: Tuple[float, float]
-    at_start: bool
-    # A point on the side the stroke keeps; set by ``settle_cut_edges``
-    # unless the cut itself fixes it.
-    inside: Optional[Tuple[float, float]] = None
-    # The path end was moved onto the edge's middle (``split_cut_ends``),
-    # rather than left on the stored end point.
-    moved: bool = True
-
-    @property
-    def length(self) -> float:
-        return math.hypot(self.b[0] - self.a[0], self.b[1] - self.a[1])
-
-    @property
-    def middle(self) -> Tuple[float, float]:
-        return (self.a[0] + self.b[0]) / 2, (self.a[1] + self.b[1]) / 2
-
-
-def is_cut_outline_point(c: VectorPoint) -> bool:
-    """Whether ``c``, the point next to a cut end, records the cut's
-    outline (see ``split_cut_ends``)."""
-    return bool(c.flags & CUT_OUTLINE_FLAG and c.stroke_opacity > 0)
-
-
-def fade_square_cut_ends(points: List[VectorPoint]) -> List[VectorPoint]:
-    """``points`` with flow 0 at each cut end that has no outline point.
-
-    CSP draws such a square cut end with no ink: the ink fades out over
-    the segment that reaches it, as if the end point stored flow 0. A
-    two-point piece cut square at both ends draws nothing, and a longer
-    piece between two such cuts stays faint (measured on synthetic
-    strokes exported by CSP).
-    """
-    if len(points) < 2:
-        return points
-    pts = points
-    for i, j, flag in ((0, 1, CUT_START_FLAG), (-1, -2, CUT_END_FLAG)):
-        if points[i].flags & flag and not is_cut_outline_point(points[j]):
-            if pts is points:
-                pts = list(points)
-            pts[i] = dataclasses.replace(points[i], flow=0.0)
-    return pts
-
-
-def split_cut_ends(
-    points: List[VectorPoint], width: float
-) -> Tuple[List[VectorPoint], List[CutEdge]]:
-    """The path and flat edges of a stroke's cut ends.
-
-    CSP stores a cut end in one of three ways:
-
-    - The point next to the end is flagged ``CUT_OUTLINE_FLAG``: the
-      centerline stops there, its ``stroke_opacity`` times
-      (``outline_dx``, ``outline_dy``) reaches one corner of the flat
-      end, and the end point (``CUT_START_FLAG`` / ``CUT_END_FLAG``) is
-      the other corner. Drawn as a path point, that corner bent the
-      stroke sideways into a round blob CSP does not draw; the path now
-      ends on the edge's middle instead.
-    - A 3-point stroke cut at both ends, its middle point flagged
-      ``CUT_OUTLINE_FLAG``: a sliver between two cuts that meet at the
-      offset corner. Each end point is the other corner of its cut, and
-      the sliver keeps the side of its middle point.
-    - No outline point: the end point lies on the centerline, and the
-      cut runs square across the drawn path there, ``width`` long. Its
-      ink also fades out (``fade_square_cut_ends``).
-
-    ``points`` itself is returned when the stroke has no cut end.
-    """
-    n = len(points)
-    if n < 2:
-        return points, []
-    start = bool(points[0].flags & CUT_START_FLAG)
-    end = bool(points[-1].flags & CUT_END_FLAG)
-    if not (start or end):
-        return points, []
-
-    def offset_corner(c: VectorPoint) -> Tuple[float, float]:
-        return (
-            c.x + c.stroke_opacity * c.outline_dx,
-            c.y + c.stroke_opacity * c.outline_dy,
-        )
-
-    def middle_point(c: VectorPoint, e: CutEdge) -> VectorPoint:
-        # A straight segment between the middle and ``c``: a CURVE handle
-        # belongs to the segment the corner ended.
-        return dataclasses.replace(c, x=e.middle[0], y=e.middle[1], curve=None)
-
-    # Assumed: a 3-point stroke cut at both ends with an outlined middle is
-    # always a sliver, as every one looked at in the fixtures was; one
-    # outlined cut and one square cut on 3 points has not been seen.
-    if n == 3 and start and end and is_cut_outline_point(points[1]):
-        c = points[1]
-        a = offset_corner(c)
-        inside = (c.x, c.y)
-        e0 = CutEdge(a, (points[0].x, points[0].y), True, inside)
-        e2 = CutEdge(a, (points[2].x, points[2].y), False, inside)
-        straight = dataclasses.replace(c, curve=None)
-        return [middle_point(c, e0), straight, middle_point(c, e2)], [e0, e2]
-
-    pts = list(points)
-    edges: List[CutEdge] = []
-    for at_start, cut in ((True, start), (False, end)):
-        if not cut:
-            continue
-        i, j = (0, 1) if at_start else (-1, -2)
-        corner, c = points[i], points[j]
-        if is_cut_outline_point(c):
-            e = CutEdge(offset_corner(c), (corner.x, corner.y), at_start)
-            edges.append(e)
-            # The middle takes the corner's place, and its flow: ``c`` is
-            # the other end of a two-point stroke, faded if cut square.
-            pts[i] = dataclasses.replace(middle_point(c, e), flow=corner.flow)
-            if at_start:
-                pts[j] = dataclasses.replace(c, curve=None)
-            continue
-        if width <= 0:
-            continue
-        # Square across the drawn path's end: ``settle_cut_edges`` turns
-        # this ``width``-long edge to the path's direction there.
-        edges.append(
-            CutEdge(
-                (corner.x, corner.y - width / 2),
-                (corner.x, corner.y + width / 2),
-                at_start,
-                moved=False,
-            )
-        )
-    if not edges:
-        return points, []
-    return pts, edges
-
-
-def settle_cut_edges(
-    edges: List[CutEdge], xs: np.ndarray, ys: np.ndarray, half_width: float
-) -> List[CutEdge]:
-    """Keep the edges the drawn path (``xs``, ``ys``) can be cut along.
-
-    The path is in the edges' coordinates (without the samples' sub-pixel
-    offset); ``half_width`` bounds half the stroke's width anywhere along
-    it. A square edge is turned to the path's direction at its end.
-
-    An edge is dropped (that end is drawn round instead) when no path
-    point stands clear of the edge's line, so the side to keep is
-    unknown, or when the stroke comes back near its own end: cutting
-    would cut that other pass too. Kept edges get their ``inside``.
-    """
-    kept: List[CutEdge] = []
-    for e in edges:
-        length = e.length
-        if length < 1e-6:
-            continue
-        if e.inside is not None:
-            kept.append(e)
-            continue
-        px, py = (xs, ys) if e.at_start else (xs[::-1], ys[::-1])
-        arc = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(px), np.diff(py)))))
-        if not e.moved:
-            back = min(int(np.searchsorted(arc, 2.0)), len(px) - 1)
-            ux, uy = px[0] - px[back], py[0] - py[back]
-            dist = math.hypot(ux, uy)
-            if dist < 1e-6:
-                continue
-            hx, hy = -uy / dist * length / 2, ux / dist * length / 2
-            corner = e.middle
-            e = e._replace(
-                a=(corner[0] + hx, corner[1] + hy), b=(corner[0] - hx, corner[1] - hy)
-            )
-        nx, ny = (e.b[1] - e.a[1]) / length, -(e.b[0] - e.a[0]) / length
-        clear = np.nonzero(
-            np.abs((px - e.a[0]) * nx + (py - e.a[1]) * ny) > length / 2
-        )[0]
-        if not len(clear):
-            continue
-        # Another pass of the stroke reaches ``half_width`` beyond its
-        # centerline, into the cut zone of 1.5 lengths around the middle.
-        # Along the path, the stroke itself leaves that reach after 1.5
-        # times it.
-        reach = 1.5 * length + half_width
-        far = arc > 1.5 * reach
-        mx, my = e.middle
-        if np.any(np.hypot(px[far] - mx, py[far] - my) < reach):
-            continue
-        kept.append(e._replace(inside=(float(px[clear[0]]), float(py[clear[0]]))))
-    return kept
-
-
-def drop_cut_middles(
-    points: List[VectorPoint], edges: List[CutEdge], kept: List[CutEdge]
-) -> List[VectorPoint]:
-    """The path of ``split_cut_ends`` without the middles of the edges
-    ``settle_cut_edges`` dropped: those ends stop at the centerline."""
-    dropped = {e.at_start for e in edges if e.moved} - {e.at_start for e in kept}
-    lo = 1 if True in dropped else 0
-    hi = len(points) - 1 if False in dropped else len(points)
-    return points[lo:hi]
-
-
-def clip_to_cut_edges(
-    stroke_alpha: np.ndarray,
-    origin: Tuple[int, int],
-    ss: int,
-    edges: List[CutEdge],
-    offset: Tuple[float, float],
-    anti_alias: bool,
-) -> None:
-    """Cut ``stroke_alpha`` flat along each cut edge, near that edge only.
-
-    Pixels within 1.5 edge lengths of the edge's middle and beyond its
-    line are cleared (fading over one supersampled pixel when
-    ``anti_alias``); farther parts of the stroke may lie beyond the line
-    and keep their alpha. ``offset`` is the shift, in canvas pixels, the
-    stamps were placed with.
-    """
-    h, w = stroke_alpha.shape
-    ox, oy = origin
-    for e in edges:
-        length = e.length
-        nx, ny = (e.b[1] - e.a[1]) / length, -(e.b[0] - e.a[0]) / length
-        kx, ky = e.inside
-        if (kx - e.a[0]) * nx + (ky - e.a[1]) * ny < 0:
-            nx, ny = -nx, -ny
-        ax, ay = (e.a[0] + offset[0]) * ss, (e.a[1] + offset[1]) * ss
-        mx = (e.middle[0] + offset[0]) * ss
-        my = (e.middle[1] + offset[1]) * ss
-        r = 1.5 * length * ss
-        x0 = max(0, int(math.floor(mx - r)) - ox)
-        x1 = min(w, int(math.ceil(mx + r)) + 1 - ox)
-        y0 = max(0, int(math.floor(my - r)) - oy)
-        y1 = min(h, int(math.ceil(my + r)) + 1 - oy)
-        if x0 >= x1 or y0 >= y1:
-            continue
-        xs = (np.arange(x0, x1, dtype=np.float32) + ox + 0.5)[None, :]
-        ys = (np.arange(y0, y1, dtype=np.float32) + oy + 0.5)[:, None]
-        d = (xs - ax) * nx + (ys - ay) * ny
-        keep = np.clip(d + 0.5, 0.0, 1.0) if anti_alias else (d >= 0).astype(np.float32)
-        near = (xs - mx) ** 2 + (ys - my) ** 2 < r * r
-        stroke_alpha[y0:y1, x0:x1] *= np.where(near, keep, 1.0)
 
 
 def render_vector_line_stamp(
