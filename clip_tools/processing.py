@@ -7,7 +7,8 @@ import pandas as pd
 from PIL import Image
 
 from clip_tools.constants import DEBUG, LayerFolderBit
-from clip_tools.rendering import (  # re-exported for backwards compat
+from clip_tools.rendering import (
+    # re-exported for backwards compat
     extract_brush_pattern_images,
     rasterize_vectors,
 )

@@ -23,9 +23,11 @@ from clip_tools.brush_dynamics import CurvePoint
 from clip_tools.constants import VectorType
 from clip_tools.rendering import (
     default_brush,
+    render_vector_line_stamp,
+)
+from clip_tools.stamp import (
     has_pressure_opacity_curve,
     pressure_alpha_factor,
-    render_vector_line_stamp,
     sample_size_factor,
 )
 from clip_tools.structs.blob_parsers import BrushEffector, EffectorPressure
