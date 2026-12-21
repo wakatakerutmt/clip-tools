@@ -95,8 +95,7 @@ def line_stroke(size: float, flags: int) -> VectorStroke:
 
 
 def ink(stroke: VectorStroke) -> float:
-    rendered, skipped = render_vector_line_stamp([stroke], (40, 100), None, {}, {})
-    assert not skipped
+    rendered = render_vector_line_stamp([stroke], (40, 100), None, {}, {})
     return float(rendered[..., 3].astype(np.float64).sum())
 
 
@@ -140,12 +139,16 @@ def test_render_uses_opacity_curve_instead_of_implicit_pressure(monkeypatch):
     )
 
     def ink_with(brush) -> float:
-        monkeypatch.setattr(R, "default_brush", lambda bid: brush)
         s = line_stroke(1.0, 0)
         for p in s.points:
             p.pressure = 0.4
-        rendered, _ = render_vector_line_stamp(
-            [s], (40, 100), None, {}, {"BrushEffectorGraphData": graph}
+        rendered = render_vector_line_stamp(
+            [s],
+            (40, 100),
+            None,
+            {},
+            {"BrushEffectorGraphData": graph},
+            brushes={s.brush_id: brush},
         )
         return float(rendered[..., 3].astype(np.float64).sum())
 

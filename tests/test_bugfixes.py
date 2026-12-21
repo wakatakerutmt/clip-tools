@@ -707,6 +707,8 @@ def _render_shaped(
     brush = _mk_shaped_brush(texture_pattern=texture_pattern, interval_base=200.0)
     for k, v in brush_fields.items():
         setattr(brush, k, v)
+    # Through ``default_brush`` (a brush missing from the file's table), not
+    # ``brushes=``: the tests here are laid out on the 2x grid that gives.
     monkeypatch.setattr(rendering, "default_brush", lambda _bid: brush)
     pattern_images = {100: nib}
     if grain_tex is not None:
@@ -721,10 +723,13 @@ def _render_shaped(
             }
         ]
     )
-    rendered, skipped = rendering.render_vector_line_stamp(
-        [stroke], canvas, None, pattern_images, {"BrushPatternStyle": bps}
+    rendered = rendering.render_vector_line_stamp(
+        [stroke],
+        canvas,
+        None,
+        pattern_images,
+        {"BrushPatternStyle": bps},
     )
-    assert not skipped
     return rendered
 
 
@@ -1070,7 +1075,6 @@ def render_tall_disc_line(
     brush.thickness_effector = effector or BrushEffector(
         flags=0x21, velocity=EffectorVelocity(min=1.0, curve_id=999, max=2.5)
     )
-    monkeypatch.setattr(rendering, "default_brush", lambda _bid: brush)
     from clip_tools.constants import VectorType
     from clip_tools.types import VectorPoint, VectorStroke
 
@@ -1088,7 +1092,9 @@ def render_tall_disc_line(
         ],
         random_seed=1,
     )
-    rendered, _ = rendering.render_vector_line_stamp([stroke], (80, 100), None, {}, {})
+    rendered = rendering.render_vector_line_stamp(
+        [stroke], (80, 100), None, {}, {}, brushes={1: brush}
+    )
     painted = rendered[..., 3] > 128
     return int(painted.any(axis=1).sum()), int(painted.any(axis=0).sum())
 
@@ -1134,14 +1140,12 @@ def test_erase_brush_lays_down_no_color(monkeypatch):
     erase_brush.pattern_style = 0
     erase_brush.composite_mode = 27
     erase_brush.hardness = 0.01
-    monkeypatch.setattr(rendering, "default_brush", lambda _bid: erase_brush)
     stroke = _mk_single_stamp_stroke(brush_size=8.0)
     # The stroke's color is (200, 100, 50) — a very visible warm tone
     # that OVER would paint onto the empty canvas.
-    rendered, skipped = rendering.render_vector_line_stamp(
-        [stroke], (60, 100), None, {}, {}
+    rendered = rendering.render_vector_line_stamp(
+        [stroke], (60, 100), None, {}, {}, brushes={stroke.brush_id: erase_brush}
     )
-    assert not skipped
     assert rendered.shape == (60, 100, 4)
     assert rendered[..., 3].max() == 0, (
         f"erase brush left visible paint: max alpha = {rendered[..., 3].max()}"

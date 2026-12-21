@@ -113,7 +113,6 @@ def render(
 
     import pandas as pd
 
-    monkeypatch.setattr(R, "default_brush", lambda bid: brush)
     dfs = {}
     if curves:
         dfs["BrushEffectorGraphData"] = pd.DataFrame(
@@ -130,10 +129,15 @@ def render(
                 for i, (cid, pts) in enumerate(curves.items(), 1)
             ]
         )
-    rendered, skipped = R.render_vector_line_stamp(
-        [stroke], (60, 170), None, patterns or {}, dfs, layer_offset=layer_offset
+    rendered = R.render_vector_line_stamp(
+        [stroke],
+        (60, 170),
+        None,
+        patterns or {},
+        dfs,
+        layer_offset=layer_offset,
+        brushes={stroke.brush_id: brush},
     )
-    assert not skipped
     return rendered[..., 3].astype(np.float64) / 255.0
 
 
@@ -241,7 +245,7 @@ def test_spray_paper_grain_moves_with_the_layer():
 
 def test_line_renderer_hands_spray_brushes_to_the_spray_renderer(monkeypatch):
     """A ``SprayFlag != 0`` stroke goes from ``render_vector_line_stamp`` to
-    ``render_spray_stroke``, once, and is not left to the caller as skipped."""
+    ``render_spray_stroke``, once."""
     calls = []
     monkeypatch.setattr(
         R,

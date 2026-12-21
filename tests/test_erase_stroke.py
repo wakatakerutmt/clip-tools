@@ -17,12 +17,11 @@ PEN, ERASER = 1, 2
 CANVAS = (60, 100)  # (h, w)
 
 
-def set_brushes(monkeypatch):
+def brushes_by_id():
     pen = _mk_shaped_brush(texture_pattern=0, interval_base=1.0)
     pen.pattern_style = 0
     eraser = dataclasses.replace(pen, main_id=ERASER, composite_mode=27, hardness=0.01)
-    by_id = {PEN: pen, ERASER: eraser}
-    monkeypatch.setattr(rendering, "default_brush", lambda bid: by_id[bid])
+    return {PEN: pen, ERASER: eraser}
 
 
 def make_stroke(brush_id, points, size, color=(200, 100, 50)):
@@ -42,11 +41,9 @@ CROSS = ((50.0, 10.0), (50.0, 50.0))  # vertical, x = 50
 
 
 def render(monkeypatch, strokes):
-    set_brushes(monkeypatch)
-    rendered, skipped = rendering.render_vector_line_stamp(
-        strokes, CANVAS, None, {}, {}
+    rendered = rendering.render_vector_line_stamp(
+        strokes, CANVAS, None, {}, {}, brushes=brushes_by_id()
     )
-    assert not skipped
     return rendered
 
 
