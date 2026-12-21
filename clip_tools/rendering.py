@@ -7,7 +7,6 @@ processes are in ``vector_layers``.
 from __future__ import annotations
 
 import dataclasses
-import logging
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -82,9 +81,6 @@ from clip_tools.stroke_path import (
     sample_curve_points,
 )
 from clip_tools.types import BrushStyle, VectorSample, VectorStroke
-
-
-logger = logging.getLogger(__name__)
 
 
 # Cython kernels, built by ``setup.py`` via ``cythonize``. They are
@@ -194,7 +190,7 @@ def render_vector_line_stamp(
     all strokes so the full-canvas buffer can be reused.
 
     ``layer_offset`` is the owning layer's offset (see
-    ``vector_layer_offsets``); it anchors the paper grain, while the strokes
+    ``vector_layers.vector_layer_offsets``); it anchors the paper grain, while the strokes
     themselves are expected in canvas space already (``parse_layer_strokes``).
 
     ``brushes`` gives each stroke's brush by id directly, in place of
