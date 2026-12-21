@@ -113,3 +113,31 @@ def test_rulers_are_dropped_before_vectors_are_drawn(test000_clip_path, monkeypa
         )
     clip_image.ClipImage.open(str(test000_clip_path))
     assert calls == ["drop_rulers", "rasterize_vectors"]
+
+
+def test_selection_layer_columns_are_ignored(test000_clip):
+    """A selection layer (選択範囲レイヤー) marks itself with two columns (#150)."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["LayerType"] = 513
+    row["SelectAreaLayerInfo"] = 1
+    row["SelectAreaQuickMask"] = 0
+    assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
+@pytest.mark.parametrize("select_area, shown", [(1.0, False), (None, True)])
+def test_a_selection_layer_is_not_drawn(select_area, shown):
+    """CSP never exports a selection layer, even when it is shown (#150).
+    Other layers are drawn as before."""
+    from types import SimpleNamespace
+
+    from clip_tools.composite.compositor import Compositor
+
+    meta = SimpleNamespace(layer_type=513, select_area_layer_info=select_area)
+    layer = SimpleNamespace(visible=True, metadata=meta)
+    assert Compositor((0, 0, 1, 1), None, None, isolated=True).is_shown(layer) is shown
+
+
+def test_the_selection_mark_is_read(test000_clip):
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["SelectAreaLayerInfo"] = 1
+    assert LayerRecord.from_row(row).select_area_layer_info == 1.0
