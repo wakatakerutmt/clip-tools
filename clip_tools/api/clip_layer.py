@@ -58,7 +58,6 @@ class ClipLayer:
         self._canvas_record = canvas_record
 
         self._text_attrs = None
-        self._resizable_image_attrs = None
         self._composited = None
 
         # Snapshot the layer's row into a typed LayerRecord once, at
@@ -254,7 +253,7 @@ class ClipLayer:
 
         Falls back to ``LayerComposite.NORMAL`` when the record's
         ``layer_composite`` field holds a value outside the known
-        enum (matches the fallback inside ``composit_layers``).
+        enum.
         """
         try:
             return LayerComposite(self.metadata.layer_composite)
