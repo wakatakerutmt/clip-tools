@@ -15,10 +15,8 @@ import numpy as np
 import pytest
 from test_layer_effect_edge import effect_blob
 
-from clip_tools.composite.compositor import (
-    Compositor,
-    warp_raster_on_canvas,
-)
+from clip_tools.composite.compositor import Compositor
+from clip_tools.composite.placement import warp_raster_on_canvas
 from clip_tools.composite.leaf import image_material_transform
 from clip_tools.composite.unsupported import unsupported_features
 

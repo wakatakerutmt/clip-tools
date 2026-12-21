@@ -14,11 +14,8 @@ import types
 import numpy as np
 import pandas as pd
 
-from clip_tools.composite.compositor import (
-    Compositor,
-    apply_layer_color,
-    layer_color_rgb,
-)
+from clip_tools.composite.compositor import Compositor
+from clip_tools.composite.layer_color import apply_layer_color, layer_color_rgb
 from clip_tools.types import LayerRecord
 
 U32 = 2**32 - 1

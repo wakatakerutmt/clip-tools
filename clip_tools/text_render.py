@@ -59,7 +59,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 import pandas as pd
 
-from clip_tools.composite.compositor import warp_raster_on_canvas
+from clip_tools.composite.placement import warp_raster_on_canvas
 from clip_tools.constants import TextAlignmentType, TextStylingType, TextWindowType
 from clip_tools.structs.text_attributes import (
     TextAttributes,
