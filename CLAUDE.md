@@ -26,12 +26,6 @@ uv run pytest --cov=clip_tools
 
 # Run a single test
 uv run pytest tests/layer_test.py::TestClipFile::test_name -v
-
-# Run the Gradio web interface
-uv run python app/app.py
-
-# CLI tool for processing files
-uv run python scripts/playground.py <file_path> [--find-psds]
 ```
 
 ## Architecture
@@ -40,7 +34,6 @@ Three core classes form the main pipeline:
 
 - **ClipImage** (`clip_tools/api/clip_image.py`) — Parses `.clip` binary files by extracting an embedded SQLite database and compressed image chunks. Entry point for file reading.
 - **ClipLayer** (`clip_tools/api/clip_layer.py`) — Tree structure representing layer hierarchy. Handles compositing child layers into images, with caching. Supports text layers, resizable images, and vector data.
-- **FileProcessor** (`clip_tools/file_processor.py`) — High-level export logic. Classifies folders by Japanese naming conventions (LO/Layout, G/Genga, BG, CAM, Paper) and exports to structured directories (`frames/`, `bg/`, `cam/`, `backing_paper/`, `meta/`).
 
 Binary format parsing lives in `clip_tools/structs/` — chunk parsing, layer block decompression, vector data, text/image attributes. The CLIP file format is documented in `clip_tools/clip.md`.
 
@@ -48,9 +41,8 @@ Binary format parsing lives in `clip_tools/structs/` — chunk parsing, layer bl
 
 - Python 3.9+ (`.python-version` pinned to 3.10.14)
 - Uses `uv` for dependency management
-- Folder type detection relies on Japanese naming conventions with fullwidth↔halfwidth normalization (`utils.py`)
-- Layer compositing uses alpha blending and homography transforms via OpenCV and Pillow
-- The package exports `FileProcessor`, `ClipImage`, `ClipLayer` from `clip_tools/__init__.py`
+- Layer compositing is `clip_tools/composite/` (a port of psd-tools' compositor)
+- The package exports `ClipImage`, `ClipLayer` from `clip_tools/__init__.py`
 
 ## Naming conventions
 

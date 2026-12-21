@@ -8,18 +8,13 @@ from PIL import Image
 
 import logging
 
-from clip_tools.blending import composite_layer
 from clip_tools.composite import composite_pil as _composite_pil
-from clip_tools.constants import DEBUG, LayerComposite, LayerFolderBit, LayerLockBit
+from clip_tools.constants import DEBUG, LayerComposite, LayerFolderBit
 from clip_tools.structs import (
     process_text_attributes,
-    process_resizable_image_attributes,
 )
 from clip_tools.types import LayerEntry, LayerRecord
 from clip_tools.utils import (
-    calculate_homography,
-    backward_mapping,
-    alpha_blend,
     arr_to_pil,
 )
 
@@ -451,7 +446,6 @@ class ClipLayer:
         viewport: Optional[Tuple[int, int, int, int]] = None,
         force: bool = False,
         layer_filter: Optional[Callable[["ClipLayer"], bool]] = None,
-        prepended_layers: Optional[List["ClipLayer"]] = None,
     ) -> Optional[Image.Image]:
         """Composite this layer and return the result as a PIL image.
 
@@ -471,9 +465,6 @@ class ClipLayer:
             Only layers for which it returns True participate. Passed down
             recursively so nested groups also see the filter. ``None``
             means "no filtering" (all layers participate).
-        :param prepended_layers: layers composited UNDER the children,
-            as a base. Kept for backward compat with the internal recursive
-            composite path.
         """
         # Delegate to the new clip_tools.composite engine (port of psd-tools'
         # Compositor). The engine handles leaf / group / pass-through / knockout
@@ -482,11 +473,6 @@ class ClipLayer:
         #   - draw_color_enable solid fills (no raster entry to feed the engine)
         #   - the group-raster fallback (ClipStudio flattens group strokes into
         #     the group's own cached raster and leaves child leaves empty)
-        #
-        # `prepended_layers` is kept for backward compat with the internal
-        # recursion but is no longer used by the engine; a non-empty value
-        # falls back to the old composit_layers path.
-        prepended = list(prepended_layers) if prepended_layers else []
         entry = self._raster.get(self.layer_id)
         meta = self.metadata
 
@@ -501,30 +487,6 @@ class ClipLayer:
             composited[..., :4] = bg_color
             # Apply self.opacity for parity with group-call semantics.
             if self.opacity < 1.0:
-                composited = composited.copy()
-                composited[..., 3] = (
-                    composited[..., 3].astype(np.float32) * float(self.opacity)
-                ).astype(np.uint8)
-            result = arr_to_pil(composited)
-            if viewport is not None:
-                result = result.crop(viewport)
-            return result
-
-        # Prepended-layers path: internal recursive callers rely on the
-        # old composit_layers behaviour (compositing a stack of ad-hoc
-        # layers under the group's children). Keep the pre-engine code
-        # for those cases; external callers never pass prepended_layers.
-        if prepended:
-            children = list(self._children)
-            if layer_filter is not None:
-                children = [c for c in children if layer_filter(c)]
-            if not children:
-                return None
-            layers_to_composit = prepended + children
-            composited = self.composit_layers(
-                layers_to_composit, layer_filter=layer_filter, force=force
-            )
-            if composited.shape[-1] >= 4 and self.opacity < 1.0:
                 composited = composited.copy()
                 composited[..., 3] = (
                     composited[..., 3].astype(np.float32) * float(self.opacity)
@@ -580,158 +542,3 @@ class ClipLayer:
                     result = result.crop(viewport)
 
         return result
-
-    def composit_layers(
-        self,
-        layer_list: List[ClipLayer],
-        layer_filter: Optional[Callable[["ClipLayer"], bool]] = None,
-        force: bool = False,
-    ) -> np.ndarray:
-        """Composite a list of layers against a white backdrop and return RGBA.
-
-        Internal method called by :py:meth:`composite` when a group needs to
-        render its children. ``layer_filter`` and ``force`` are forwarded to
-        each child's own ``composite()`` call so filtering and cache-skipping
-        propagate through nested groups.
-        """
-
-        def layer_composite(meta: LayerRecord) -> LayerComposite:
-            try:
-                return LayerComposite(meta.layer_composite)
-            except ValueError:
-                return LayerComposite.NORMAL
-
-        def layer_alpha_lock(meta: LayerRecord) -> bool:
-            return bool(meta.layer_lock & LayerLockBit.ALPHA)
-
-        def unpremultiply_rgba(arr: np.ndarray) -> np.ndarray:
-            if arr.shape[-1] < 4:
-                return arr
-            a = arr[..., 3:4].astype(np.float32) / 255.0
-            safe_a = np.where(a == 0, 1.0, a)
-            rgb = np.clip(arr[..., :3].astype(np.float32) / safe_a, 0, 255)
-            out = arr.copy()
-            out[..., :3] = np.where(a > 0, rgb, 0).round().astype(np.uint8)
-            return out
-
-        # Transparent backdrop so the output RGBA reflects actual layer
-        # coverage, matching psd-tools's convention (callers flatten onto
-        # white when they want an opaque image — see save_jpg's convert('RGB')).
-        # Previously the buffer was pre-filled with RGB=255, which silently
-        # pre-mixed white into the composite: a semi-transparent BG at 45%
-        # opacity blended with the white backdrop produced
-        # 0.45*BG_rgb + 0.55*white (light pastel) instead of the raw BG
-        # content with alpha=115. When that intermediate was then alpha-
-        # blended with LO on top, the result diverged visibly from
-        # psd-tools's output (seen as mean pixel diff ≈ 45 in the
-        # kakidashi-kun BG_LO parity check).
-        buffer = np.zeros((*self._canvas_size, 4), dtype=np.uint8)
-
-        for i, layer in enumerate(layer_list):
-            layer_id = layer.layer_id
-            layer_type = layer.layer_type
-            layer_img = np.array(
-                layer.composite(layer_filter=layer_filter, force=force)
-            )
-
-            if len(layer_img.shape) == 0:
-                continue
-
-            meta = layer.metadata
-
-            if meta.resizable_image_info is not None:
-                if DEBUG:
-                    if not os.path.exists("temp/resizable_image_info"):
-                        os.makedirs("temp/resizable_image_info")
-                    with open(
-                        f"temp/resizable_image_info/{layer_id}_resizable_image_info.binary",
-                        mode="wb",
-                    ) as f:
-                        f.write(meta.resizable_image_info)
-
-                layer._resizable_image_attrs = process_resizable_image_attributes(
-                    meta.resizable_image_info
-                )
-
-                layer_buffer = np.zeros((*self._canvas_size, 4), dtype=np.uint8)
-
-                source_coords = layer._resizable_image_attrs.source_coords
-                polygon_coords = layer._resizable_image_attrs.polygon_coords
-                transform = calculate_homography(source_coords, polygon_coords)
-                layer_buffer = backward_mapping(
-                    transform, layer_img, layer_buffer, polygon_coords
-                )
-                mode = layer_composite(meta)
-                if mode == LayerComposite.NORMAL:
-                    buffer = alpha_blend(buffer, layer_buffer, premultiplied=False)
-                else:
-                    buffer = composite_layer(
-                        buffer,
-                        layer_buffer,
-                        mode,
-                        preserve_transparency=layer_alpha_lock(meta),
-                    )
-
-            else:
-                if layer_img is None:
-                    logger.debug(f"Skipping None layer idx: {i}, id: {layer_id}")
-                    continue
-
-                if meta.layer_visibility == 0:
-                    logger.debug(f"Skipping {layer.name}")
-                    continue
-
-                layer_offset_x, layer_offset_y = layer.bbox[:2]
-                layer_height, layer_width = layer_img.shape[:2]
-
-                if layer_offset_x < 0:
-                    layer_width = layer_img.shape[1] + layer_offset_x
-                    layer_offset_x = 0
-                    layer_img = layer_img[:, -layer_width:]
-                else:
-                    if layer_width + layer_offset_x > buffer.shape[1]:
-                        layer_width = buffer.shape[1] - layer_offset_x
-                    layer_img = layer_img[:, :layer_width]
-
-                if layer_offset_y < 0:
-                    layer_height = layer_img.shape[0] + layer_offset_y
-                    layer_offset_y = 0
-                    layer_img = layer_img[-layer_height:, :]
-                else:
-                    if layer_height + layer_offset_y > buffer.shape[0]:
-                        layer_height = buffer.shape[0] - layer_offset_y
-                    layer_img = layer_img[:layer_height, :]
-
-                if layer_height > buffer.shape[0]:
-                    layer_height = buffer.shape[0]
-                    layer_img = layer_img[:layer_height]
-                if layer_width > buffer.shape[1]:
-                    layer_width = buffer.shape[1]
-                    layer_img = layer_img[:, :layer_width]
-
-                premultiplied = layer_type == "vector"
-                mode = layer_composite(meta)
-                base_slice = buffer[
-                    layer_offset_y : layer_offset_y + layer_height,
-                    layer_offset_x : layer_offset_x + layer_width,
-                ]
-                if mode == LayerComposite.NORMAL:
-                    composited = alpha_blend(
-                        base_slice, layer_img, premultiplied=premultiplied
-                    )
-                else:
-                    blend_input = (
-                        unpremultiply_rgba(layer_img) if premultiplied else layer_img
-                    )
-                    composited = composite_layer(
-                        base_slice,
-                        blend_input,
-                        mode,
-                        preserve_transparency=layer_alpha_lock(meta),
-                    )
-                buffer[
-                    layer_offset_y : layer_offset_y + layer_height,
-                    layer_offset_x : layer_offset_x + layer_width,
-                ] = composited
-
-        return buffer

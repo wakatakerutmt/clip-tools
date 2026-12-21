@@ -9,7 +9,6 @@ can identify and round-trip them.
 
 import struct
 from dataclasses import dataclass
-from typing import Optional
 
 
 @dataclass
