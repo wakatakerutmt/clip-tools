@@ -144,6 +144,26 @@ def apply_layer_color(layer, color: np.ndarray) -> np.ndarray:
     return (main_a * (1.0 - lum) + sub_a * lum).astype(np.float32)
 
 
+def paper_color_rgb(layer) -> Optional[Tuple[float, float, float]]:
+    """The flat color (0..1 RGB) of a CSP paper ("用紙") layer, or ``None``
+    when ``layer`` is not one (see ``solid_fill_rgba`` for the test).
+
+    The one place that reads ``draw_color_main_*`` (scaled by 2**32-1) as a
+    fill: the compositor and ``ClipLayer.composite`` both use it.
+    """
+    meta = layer.metadata
+    if float(getattr(meta, "draw_color_enable", 0.0) or 0.0) != 1.0:
+        return None
+    if float(getattr(meta, "special_render_type", 0.0) or 0.0) != 20.0:
+        return None
+    scale = 1.0 / (2**32 - 1)
+    return (
+        scale * float(meta.draw_color_main_red or 0.0),
+        scale * float(meta.draw_color_main_green or 0.0),
+        scale * float(meta.draw_color_main_blue or 0.0),
+    )
+
+
 def solid_fill_rgba(layer) -> Optional[np.ndarray]:
     """Return canvas-sized float32 RGBA for a CSP paper ("用紙") solid-fill layer.
 
@@ -163,15 +183,10 @@ def solid_fill_rgba(layer) -> Optional[np.ndarray]:
     sets on the paper-layer type (observed on top-level ``用紙``). Regular
     pixel layers leave that field unset.
     """
-    meta = layer.metadata
-    if float(getattr(meta, "draw_color_enable", 0.0) or 0.0) != 1.0:
+    rgb = paper_color_rgb(layer)
+    if rgb is None:
         return None
-    if float(getattr(meta, "special_render_type", 0.0) or 0.0) != 20.0:
-        return None
-    scale = 1.0 / (2**32 - 1)
-    r = scale * float(meta.draw_color_main_red or 0.0)
-    g = scale * float(meta.draw_color_main_green or 0.0)
-    b = scale * float(meta.draw_color_main_blue or 0.0)
+    r, g, b = rgb
     h, w = layer._canvas_size
     rgba = np.empty((h, w, 4), dtype=np.float32)
     rgba[..., 0] = r

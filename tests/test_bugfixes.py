@@ -2382,3 +2382,53 @@ def test_canvas_nombre_flag_is_ignored():
         }
     )
     assert CanvasRecord.from_row(row).canvas_width == 2340.0
+
+
+# ---------------------------------------------------------------------------
+# ClipLayer.composite: the same paper-only fill as the compositor
+# ---------------------------------------------------------------------------
+
+
+def _pixel_less_leaf(meta_attrs: dict, canvas_size=(5, 3)):
+    """A ``ClipLayer`` stand-in with no raster entry, for the unbound
+    ``ClipLayer.composite``."""
+    from clip_tools.api.clip_layer import ClipLayer
+
+    layer = _layer_with(meta_attrs, canvas_size)
+    layer.layer_id = 7
+    layer._raster = {}
+    layer.opacity = 1.0
+    return ClipLayer, layer
+
+
+PAPER = {
+    "draw_color_enable": 1.0,
+    "draw_color_main_red": 4_294_967_295.0,
+    "draw_color_main_green": 2_147_483_647.0,
+    "draw_color_main_blue": 0.0,
+}
+
+
+def test_layer_composite_fills_a_paper_layer_with_the_compositor_color():
+    cls, layer = _pixel_less_leaf({**PAPER, "special_render_type": 20.0})
+    img = np.asarray(cls.composite(layer))
+    want = (solid_fill_rgba(layer)[0, 0, :3] * 255.0).astype(np.uint8)
+    assert img.shape == (5, 3, 4)
+    assert (img[..., :3] == want).all() and (img[..., 3] == 255).all()
+    assert want.tolist() == [255, 127, 0]
+
+
+def test_layer_composite_does_not_fill_a_layer_that_only_keeps_a_paint_color(
+    monkeypatch,
+):
+    # Not paper: CSP shows nothing for a pixel-less layer that remembers a
+    # paint color. It used to fill the whole canvas when composited alone.
+    import clip_tools.api.clip_layer as clip_layer
+
+    engine = []
+    monkeypatch.setattr(
+        clip_layer, "_composite_pil", lambda *a, **k: engine.append(a) or "engine"
+    )
+    cls, layer = _pixel_less_leaf(PAPER)
+    assert cls.composite(layer) == "engine"
+    assert len(engine) == 1
