@@ -327,6 +327,11 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         # drawing and is not in CSP's export: processing.drop_rulers leaves its
         # shape out, and the layer's own pixels still draw.
         "RulerVectorIndex",
+        # The settings of a colour-correction (adjustment) layer, LayerType
+        # 4096/4098 (#154): the kind first (FilterLayerKind), then its values.
+        # clip-tools cannot apply a correction; the compositor warns when it
+        # composites such a layer (unsupported_features).
+        "FilterLayerInfo",
         # A selection layer's quick-mask state (#150); the layer itself is
         # marked by SelectAreaLayerInfo (LayerRecord.select_area_layer_info).
         "SelectAreaQuickMask",

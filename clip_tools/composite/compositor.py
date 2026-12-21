@@ -320,8 +320,9 @@ class Compositor:
             # exposed via draw_color_enable / draw_color_main_* fields).
             solid = _solid_fill_rgba(layer)
             if solid is None:
-                # CSP draws a 3D layer from its scene; the file holds no image
-                if getattr(layer.metadata, "manager_3d_od", None) is not None:
+                # Not when a hidden layer is read only for the shape it
+                # clips with (_own_alpha): nothing of it is drawn
+                if _drawn_from_settings(layer.metadata) and self.is_shown(layer):
                     warn_unsupported(layer)
                 return None, None, None
             rgba = _crop_to_viewport(solid, self._viewport)
@@ -561,7 +562,8 @@ def unsupported_features(layer) -> list:
     """CSP features ``layer`` uses that clip-tools does not draw (#103): layer
     keyframes (#104) other than a move, layer effects (#105) other than a
     leaf's フチ (not drawn on a moved or resized image material, #115), the
-    preview colour (#114), 3D layers (#116) and layer masks (#120). An audio
+    preview colour (#114), 3D layers (#116), layer masks (#120) and
+    adjustment layers (#154). An audio
     layer's keyframes (#113) change only its sound; a 2D camera's (#118) move
     only its frame, not the drawing."""
     meta = getattr(layer, "metadata", None)
@@ -589,9 +591,23 @@ def unsupported_features(layer) -> list:
         used.append("preview color")
     if getattr(meta, "manager_3d_od", None) is not None:
         used.append("3D layer")
+    if _is_adjustment(meta):
+        used.append("adjustment layer")
     if getattr(meta, "layer_layer_mask_mipmap", None):
         used.append("layer mask")
     return used
+
+
+def _is_adjustment(meta) -> bool:
+    """A colour-correction layer (トーンカーブ etc., #154)."""
+    return int(getattr(meta, "layer_type", 0) or 0) & ~2 == LayerKind.FILTER
+
+
+def _drawn_from_settings(meta) -> bool:
+    """CSP draws this layer from its settings and the file holds no image of
+    it: a 3D layer from its scene (#116), an adjustment layer by correcting
+    what is under it (#154). clip-tools draws nothing for it."""
+    return getattr(meta, "manager_3d_od", None) is not None or _is_adjustment(meta)
 
 
 def _edge_effect(layer) -> Optional[EdgeEffect]:
