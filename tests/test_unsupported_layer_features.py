@@ -336,3 +336,25 @@ def test_a_hidden_layer_read_for_its_clipping_shape_does_not_warn(caplog, kind):
         assert [
             getattr(r, UNSUPPORTED_LOG_KEY)[0] for r in warnings_of(caplog)
         ] == warned
+
+
+def test_gradation_fill_info_is_read(test000_clip):
+    """A べた塗り / グラデーション layer keeps its colours in GradationFillInfo
+    (#155)."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["GradationFillInfo"] = b"\x00\x00\x01\x2c"
+    assert LayerRecord.from_row(row).gradation_fill_info == b"\x00\x00\x01\x2c"
+
+
+def test_a_gradient_layer_warns_although_nothing_is_drawn(caplog):
+    """CSP draws it from its colours; the file holds no image of it (#155)."""
+    layer = make_layer()
+    layer.metadata.gradation_fill_info = b"\x00"
+    assert unsupported_features(layer) == ["gradient layer"]
+    layer._raster = {}
+    comp = Compositor((0, 0, 1, 1), None, None, isolated=True)
+    with caplog.at_level(logging.WARNING):
+        comp.apply(layer)
+    assert [getattr(r, UNSUPPORTED_LOG_KEY)[2] for r in warnings_of(caplog)] == [
+        ["gradient layer"]
+    ]
