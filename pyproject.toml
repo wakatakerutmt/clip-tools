@@ -87,6 +87,7 @@ disable_error_code = [
 [dependency-groups]
 dev = [
     "cython>=3,<3.1",
+    "import-linter>=2.1",
     "mypy>=1.19.1",
     "pre-commit>=4.3.0",
     "pytest>=8.2.2",
@@ -99,3 +100,25 @@ include = ["clip_tools*"]
 
 [tool.setuptools.package-data]
 clip_tools = ["*.pyx"]
+
+# Which module may import which. Kept by tests/test_import_layers.py. The
+# folders stay where they are (fewer differences from upstream); the
+# layers are written per module instead.
+[tool.importlinter]
+root_package = "clip_tools"
+exclude_type_checking_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Modules import only downward"
+type = "layers"
+layers = [
+    "clip_tools.api",
+    "clip_tools.processing | clip_tools.text_render",
+    "clip_tools.vector_layers | clip_tools.composite",
+    "clip_tools.rendering",
+    "clip_tools.spray",
+    "clip_tools.stamp | clip_tools.brush_pattern",
+    "clip_tools.stroke_cut | clip_tools.stroke_path | clip_tools.brush_dynamics | clip_tools.layer_keyframes | clip_tools.sqlite_records",
+    "clip_tools.types : clip_tools.structs",
+    "clip_tools.constants | clip_tools.utils | clip_tools.io | clip_tools._extensions",
+]
