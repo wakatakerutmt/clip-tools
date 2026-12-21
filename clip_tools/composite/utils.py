@@ -10,10 +10,6 @@ def union(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return a + b - a * b
 
 
-def intersect(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    return a * b
-
-
 def divide(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Safe elementwise ``a / b`` returning 1.0 wherever the result is non-finite."""
     with np.errstate(divide="ignore", invalid="ignore"):

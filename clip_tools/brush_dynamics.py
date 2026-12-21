@@ -203,12 +203,3 @@ def apply_effector(
         out *= cp.tilt * (1.0 - eff.tilt.min) + eff.tilt.min
 
     return out
-
-
-def build_effector_curves(
-    effector_graph_records,
-) -> Dict[int, List[Tuple[float, float]]]:
-    """Materialize a `{MainId: control_points}` map from a list of
-    `BrushEffectorGraphDataRecord`. Pass directly to `apply_effector`.
-    """
-    return {r.main_id: list(r.control_points) for r in effector_graph_records}

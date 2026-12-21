@@ -28,27 +28,13 @@ uv sync
 ### As a library
 
 ```python
-from clip_tools import ClipImage, FileProcessor
+from clip_tools import ClipImage
 
 # Parse a CLIP Studio Paint file
-image = ClipImage("path/to/file.clip")
-layers = image.layers
+image = ClipImage.open("path/to/file.clip")
 
-# Export structured layers
-processor = FileProcessor("path/to/file.clip")
-processor.export("output/directory")
-```
-
-### Web interface
-
-```bash
-uv run python app/app.py
-```
-
-### CLI
-
-```bash
-uv run python scripts/playground.py path/to/file.clip
+# Composite it like psd-tools' PSDImage
+image.composite(force=True).save("out.png")
 ```
 
 ## Requirements

@@ -10,20 +10,6 @@ from clip_tools.types import VectorPoint, VectorStroke
 from clip_tools.utils import read_binary_spec
 
 
-def fix_bbox_coords(bbox: List[int]) -> List[int]:
-    """
-    Order: top_left_x, top_left_y, bottom_right_x, bottom_right_y
-    """
-    mask = (1 << bbox[0].bit_length()) - 1
-    bbox_fixed = [0, 0, 0, 0]
-    for i in range(4):
-        if bbox[i] >= (2 << 16):
-            bbox_fixed[i] = -(bbox[i] ^ mask)
-        else:
-            bbox_fixed[i] = bbox[i]
-    return bbox_fixed
-
-
 # Stroke header flag: CSP draws the stroke on from its last point back to
 # its first (a closed path).
 STROKE_CLOSED_FLAG = 0x100

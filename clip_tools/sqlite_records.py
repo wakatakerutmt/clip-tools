@@ -15,7 +15,7 @@ decide whether to lazy-parse.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -23,11 +23,8 @@ import numpy as np
 from clip_tools.structs.blob_parsers import (
     SmallObjectFlag,
     format_uuid,
-    parse_brush_effector,
-    parse_comp_layer_info,
     parse_effector_control_points,
     parse_small_object_flag,
-    parse_track_value_map,
     parse_vanish_point_guide,
 )
 from clip_tools.types import BrushStyle, LayerRecord

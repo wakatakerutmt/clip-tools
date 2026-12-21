@@ -6,15 +6,13 @@ sibling `TextLayerString` column (UTF-8).
 """
 
 import struct
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple, Union
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple, Union
 
 from clip_tools.constants import (
-    DEBUG,
     TextStylingType,
     TextWindowType,
 )
-from clip_tools.utils import read_binary_spec
 
 
 @dataclass

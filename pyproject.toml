@@ -9,7 +9,6 @@ dependencies = [
     "pandas",
     "numpy",
     "Pillow",
-    "tqdm",
     "psd_tools",
     "shortuuid",
     "opencv-python",

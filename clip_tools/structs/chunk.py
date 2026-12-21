@@ -2,12 +2,11 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple, Union
 import struct
 import zlib
-import numpy as np
 import pandas as pd
 import logging
 
 from clip_tools.utils import read_binary_spec
-from clip_tools.constants import DEBUG, BlockMarker, ChunkMagic
+from clip_tools.constants import BlockMarker, ChunkMagic
 from clip_tools.types import ExternalIdEntry
 from clip_tools.structs.binc import BincDocument, is_binc, parse_binc
 
@@ -192,10 +191,9 @@ def process_chunk_binary(
                     )
                     block_idx, has_content = data
                     if has_content > 0:
-                        data, chunk_pos = read_binary_spec(
+                        _, chunk_pos = read_binary_spec(
                             data_binary_str, uint_spec, chunk_pos
-                        )
-                        block_length = data[0]
+                        )  # block length; the data length below is used
                         (data_length,), chunk_pos = read_binary_spec(
                             data_binary_str, uint_spec_alt, chunk_pos
                         )

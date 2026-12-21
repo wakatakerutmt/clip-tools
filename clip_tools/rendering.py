@@ -303,32 +303,6 @@ def pattern_index_for_counter(counter: int, n: int, order_type: int) -> int:
 # -----------------------------------------------------------------------------
 
 
-def make_disc_mask(radius_px: float, hardness: float) -> np.ndarray:
-    """Anti-aliased grayscale disc stamp for pens / brushes without a texture.
-
-    Hardness in [0, 1]: 1.0 = sharp (with a 2-px AA band at the boundary,
-    matching CLIP's observed output); 0.0 = fully-soft radial falloff. Inner
-    ``hardness * radius`` is full-opacity, then falls off linearly to 0 at
-    ``radius``.
-    """
-    r = max(1.5, radius_px)
-    size = max(3, int(np.ceil(r * 2 + 2)))
-    y, x = np.indices((size, size))
-    cy, cx = (size - 1) / 2.0, (size - 1) / 2.0
-    dist = np.hypot(y - cy, x - cx)
-    if hardness >= 1.0:
-        mask = np.clip((r + 1.0 - dist) / 2.0, 0.0, 1.0)
-    else:
-        inner_r = max(0.0, hardness) * r
-        outer_r = r
-        mask = np.where(
-            dist <= inner_r,
-            1.0,
-            np.clip((outer_r - dist) / max(1e-3, outer_r - inner_r), 0, 1),
-        ).astype(np.float32)
-    return (mask * 255).astype(np.uint8)
-
-
 def disc_alpha_into(
     alpha_buf: np.ndarray,
     cx: float,
@@ -1666,7 +1640,6 @@ def render_spray_stroke(
     rng = MsvcRandom(seed=st.random_seed or brush.main_id)
     num_stamps = max(1, int(round(brush.spray_density_base)))
     base_rot = np.deg2rad(brush.rotation_base)
-    use_random_rot = brush.rotation_random > 0
     # Counter-increment toggle: increments per stamp iff ``StyleFlag`` bit 15
     # is clear. When bit 15 is set, the increment is gated by a pressure-
     # derived value (typically held when pressure is high) — holding the
