@@ -286,3 +286,34 @@ def test_layers_of_a_clipping_chain_warn(caplog, monkeypatch):
         ["layer effects"],
         ["layer keyframes"],
     ]
+
+
+def test_filter_layer_info_is_ignored(test000_clip):
+    """A colour-correction layer keeps its settings in FilterLayerInfo (#154)."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["LayerType"] = LayerKind.FILTER_MASKED
+    row["FilterLayerInfo"] = b"\x00\x00\x00\x03"
+    assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
+@pytest.mark.parametrize("layer_type", [LayerKind.FILTER, LayerKind.FILTER_MASKED])
+def test_an_adjustment_layer_is_reported(layer_type):
+    """clip-tools cannot apply a colour correction (#154)."""
+    assert unsupported_features(make_layer(layer_type=layer_type)) == [
+        "adjustment layer"
+    ]
+    assert unsupported_features(make_layer(layer_type=LayerKind.RASTER)) == []
+
+
+def test_a_clipped_adjustment_layer_warns_although_nothing_is_drawn(caplog):
+    """A tone curve is usually clipped onto the layer under it; it holds no
+    image, so the warning comes from the attempt to draw it (#154)."""
+    base = make_layer(layer_id=1)
+    curve = make_layer(layer_id=2, layer_type=LayerKind.FILTER_MASKED)
+    curve._raster = {}
+    comp = Compositor((0, 0, 1, 1), None, None, isolated=True)
+    with caplog.at_level(logging.WARNING):
+        comp.apply_clipping_chain(base, [curve])
+    assert [getattr(r, UNSUPPORTED_LOG_KEY)[2] for r in warnings_of(caplog)] == [
+        ["adjustment layer"]
+    ]
