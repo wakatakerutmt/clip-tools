@@ -301,7 +301,6 @@ def render_vector_line_stamp(
     """
     canvas_h, canvas_w = canvas_shape
 
-    # Resolve each stroke's brush row up front.
     if brushes is None:
         brushes = resolve_brushes(strokes, brush_styles)
 
