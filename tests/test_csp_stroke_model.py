@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 import clip_tools.rendering as R
+from clip_tools import stroke_cut, stroke_path
 from clip_tools.brush_dynamics import eval_curve_graph
 from clip_tools.constants import VectorType
 from clip_tools.structs.blob_parsers import BrushEffector, EffectorPressure
@@ -515,7 +516,7 @@ def test_phased_stamps_start_each_segment_at_its_stored_phase():
     interval, and its first stamp sits the starting point's stored phase
     (a fraction of the step) past the start."""
     pts = points_at([10, 20, 30], phases=[0.0, 0.5, 0.9])
-    samples = R.sample_curve_points(pts, VectorType.STANDARD)
+    samples = stroke_path.sample_curve_points(pts, VectorType.STANDARD)
     x0 = samples[0].x
     xs = [s.x - x0 for s, _ in R.phased_stamp_samples(samples, pts)]
     step = 10.0 / round(10.0 / R.HARD_DISC_STAMP_INTERVAL_PX)
@@ -531,13 +532,13 @@ def test_a_dot_stroke_gets_one_stamp():
     """A stroke whose points all sit on one spot is stamped once, not once
     per (zero-length) segment end."""
     pts = points_at([40, 40, 40], phases=[0.0, 0.3, 0.6])
-    samples = R.sample_curve_points(pts, VectorType.STANDARD)
+    samples = stroke_path.sample_curve_points(pts, VectorType.STANDARD)
     assert len(R.phased_stamp_samples(samples, pts)) == 1
 
 
 def stamp_xs(xs, phases):
     pts = points_at(xs, phases=phases)
-    samples = R.sample_curve_points(pts, VectorType.STANDARD)
+    samples = stroke_path.sample_curve_points(pts, VectorType.STANDARD)
     return [s.x - samples[0].x for s, _ in R.phased_stamp_samples(samples, pts)]
 
 
@@ -847,7 +848,7 @@ def cut_end_points(xs, *, edge_x, half_width=5.0, y=30.0):
 
 
 def drawn_path(points):
-    samples = R.sample_curve_points(points, VectorType.STANDARD)
+    samples = stroke_path.sample_curve_points(points, VectorType.STANDARD)
     return np.array([s.x for s in samples]), np.array([s.y for s in samples])
 
 
@@ -895,8 +896,8 @@ def test_stroke_passing_its_own_cut_end_is_not_cut(monkeypatch):
     """A stroke that turns back over its cut end keeps that other pass;
     the end is drawn round instead of cut along a line the pass crosses."""
     pts = cut_end_points([10, 160, 120, 103], edge_x=106.0)
-    points, edges = R.split_cut_ends(pts, 10.0)
-    assert R.settle_cut_edges(edges, *drawn_path(points), 5.0) == []
+    points, edges = stroke_cut.split_cut_ends(pts, 10.0)
+    assert stroke_cut.settle_cut_edges(edges, *drawn_path(points), 5.0) == []
     a = render(
         monkeypatch,
         accumulating_hard(),
@@ -926,8 +927,8 @@ def test_nearby_pass_keeps_its_ink(monkeypatch, gap):
 
 def test_stroke_without_cut_ends_is_left_alone():
     pts = points_at([10, 60, 150])
-    assert R.split_cut_ends(pts, 10.0) == (pts, [])
-    assert R.split_cut_ends(pts, 10.0)[0] is pts
+    assert stroke_cut.split_cut_ends(pts, 10.0) == (pts, [])
+    assert stroke_cut.split_cut_ends(pts, 10.0)[0] is pts
 
 
 def test_cut_start_is_replaced_by_the_middle_of_its_edge():
@@ -936,10 +937,10 @@ def test_cut_start_is_replaced_by_the_middle_of_its_edge():
         dataclasses.replace(p, flags={0x20: 0x10}.get(p.flags, p.flags))
         for p in reversed(end)
     ]
-    points, edges = R.split_cut_ends(flipped, 10.0)
+    points, edges = stroke_cut.split_cut_ends(flipped, 10.0)
     assert [e.at_start for e in edges] == [True]
     assert (points[0].x, points[0].y) == pytest.approx((100.0, 30.0))
-    (kept,) = R.settle_cut_edges(edges, *drawn_path(points), 5.0)
+    (kept,) = stroke_cut.settle_cut_edges(edges, *drawn_path(points), 5.0)
     assert kept.inside[0] > 100.0
 
 
@@ -951,8 +952,8 @@ def test_cut_end_of_a_curve_stroke_ends_straight():
         dataclasses.replace(p, curve=((q.x + p.x) / 2, 30.0)) if q else p
         for q, p in zip([None] + pts[:-1], pts)
     ]
-    points, _ = R.split_cut_ends(pts, 10.0)
-    samples = R.sample_curve_points(points, VectorType.CURVE)
+    points, _ = stroke_cut.split_cut_ends(pts, 10.0)
+    samples = stroke_path.sample_curve_points(points, VectorType.CURVE)
     last = [s.x for s in samples if s.segment == len(points) - 2]
     assert min(last) > 96.9
     assert np.all(np.diff(last) >= 0)
@@ -975,9 +976,9 @@ def test_only_the_cut_end_itself_is_cut(monkeypatch):
 
 def cut_alpha(anti_alias, offset=(0.0, 0.0)):
     """A 20x20 px block of ink cut by a vertical edge at x = 10.25."""
-    edge = R.CutEdge((10.25, 5.0), (10.25, 15.0), False, inside=(0.0, 10.0))
+    edge = stroke_cut.CutEdge((10.25, 5.0), (10.25, 15.0), False, inside=(0.0, 10.0))
     a = np.ones((20, 20), np.float32)
-    R.clip_to_cut_edges(a, (0, 0), 1, [edge], offset, anti_alias)
+    stroke_cut.clip_to_cut_edges(a, (0, 0), 1, [edge], offset, anti_alias)
     return a[10]
 
 
@@ -1034,7 +1035,7 @@ def sliver():
 def test_sliver_between_two_cuts_is_cut_by_both(monkeypatch):
     """The sliver used to be stamped through both corners as a bent path;
     CSP keeps only the wedge between the two cuts."""
-    points, edges = R.split_cut_ends(sliver(), 10.0)
+    points, edges = stroke_cut.split_cut_ends(sliver(), 10.0)
     assert [e.a for e in edges] == [(100.0, 25.0), (100.0, 25.0)]
     assert [e.inside for e in edges] == [(100.0, 30.0), (100.0, 30.0)]
     a = render(
@@ -1058,8 +1059,8 @@ def test_square_cut_left_uncut_keeps_its_end_point(monkeypatch):
         VectorPoint(x=160.0, y=45.0, pressure=1.0),
         VectorPoint(x=103.0, y=45.0, pressure=1.0, flags=0x20),
     ]
-    points, edges = R.split_cut_ends(pts, 10.0)
-    assert R.settle_cut_edges(edges, *drawn_path(points), 5.0) == []
+    points, edges = stroke_cut.split_cut_ends(pts, 10.0)
+    assert stroke_cut.settle_cut_edges(edges, *drawn_path(points), 5.0) == []
     a = render(
         monkeypatch,
         accumulating_hard(),
@@ -1093,7 +1094,7 @@ def test_cut_side_is_judged_on_the_stored_path(monkeypatch):
     over must be too: with the offset, a thin end could be judged from the
     wrong side and cut on its body."""
     seen = []
-    real = R.settle_cut_edges
+    real = stroke_cut.settle_cut_edges
 
     def spy(edges, xs, ys, half_width):
         seen.append((xs.copy(), ys.copy()))
@@ -1131,13 +1132,15 @@ def test_thin_cut_end_spares_a_thick_pass_nearby():
     """A cut where the line is thin has a short edge (2 px, cut zone 3 px
     around its middle). A pass of the same stroke 6 px away is 10 px wide
     and reaches into that zone, so the end is left round."""
-    edge = R.CutEdge((100.0, 29.0), (100.0, 31.0), at_start=False)
+    edge = stroke_cut.CutEdge((100.0, 29.0), (100.0, 31.0), at_start=False)
     xs = np.concatenate(
         [np.linspace(150, 10, 141), np.full(6, 10.0), np.linspace(10, 99, 90)]
     )
     ys = np.concatenate([np.full(141, 36.0), np.linspace(36, 30, 6), np.full(90, 30.0)])
-    assert R.settle_cut_edges([edge], xs, ys, 5.0) == []
-    assert R.settle_cut_edges([edge], xs, ys + np.where(ys > 30, 6.0, 0.0), 5.0)
+    assert stroke_cut.settle_cut_edges([edge], xs, ys, 5.0) == []
+    assert stroke_cut.settle_cut_edges(
+        [edge], xs, ys + np.where(ys > 30, 6.0, 0.0), 5.0
+    )
 
 
 def test_square_cut_follows_the_drawn_path_not_a_stray_point(monkeypatch):
@@ -1184,13 +1187,13 @@ def test_two_point_stroke_with_outlined_neighbour_is_cut_at_its_edge(monkeypatch
 def test_square_cut_end_fades_to_flow_zero_but_outlined_cut_does_not():
     square = points_at([10, 60, 100])
     square[-1] = dataclasses.replace(square[-1], flags=0x20)
-    assert [p.flow for p in R.fade_square_cut_ends(square)] == [1.0, 1.0, 0.0]
+    assert [p.flow for p in stroke_cut.fade_square_cut_ends(square)] == [1.0, 1.0, 0.0]
     outlined = points_at([10, 60, 100])
     outlined[1] = dataclasses.replace(
         outlined[1], flags=0x40, stroke_opacity=5.0, outline_dx=0.0, outline_dy=1.0
     )
     outlined[-1] = dataclasses.replace(outlined[-1], flags=0x20)
-    assert R.fade_square_cut_ends(outlined) is outlined
+    assert stroke_cut.fade_square_cut_ends(outlined) is outlined
 
 
 def test_two_point_piece_cut_square_at_both_ends_draws_nothing(monkeypatch):
