@@ -493,6 +493,7 @@ _LAYER_RECORD_FIELD_TO_COLUMN = {
     "select_area_layer_info": "SelectAreaLayerInfo",
     "use_preview_color_type": "UsePreviewColorType",
     "manager_3d_od": "Manager3DOd",
+    "gradation_fill_info": "GradationFillInfo",
     "material_content_type": "MaterialContentType",
     "ruler_range": "RulerRange",
     "guide_move": "GuideMove",
@@ -636,6 +637,10 @@ class LayerRecord:
     # Set on a 3D layer (#116): the 3D scene CSP renders when it exports. The
     # file holds no image of it, so clip-tools cannot draw it and warns
     manager_3d_od: Optional[float] = None
+    # Set on a べた塗り / グラデーション layer (#155): the colours and shape CSP
+    # draws it from. The file holds no image of it, so clip-tools cannot draw
+    # it and warns
+    gradation_fill_info: Optional[bytes] = None
 
     # --- Misc ---
     material_content_type: Optional[float] = None
@@ -814,6 +819,7 @@ class LayerRecord:
             select_area_layer_info=opt_float("SelectAreaLayerInfo"),
             use_preview_color_type=opt_float("UsePreviewColorType"),
             manager_3d_od=opt_float("Manager3DOd"),
+            gradation_fill_info=opt_bytes("GradationFillInfo"),
             material_content_type=opt_float("MaterialContentType"),
             ruler_range=opt_float("RulerRange"),
             guide_move=opt_float("GuideMove"),

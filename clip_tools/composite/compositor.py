@@ -562,8 +562,8 @@ def unsupported_features(layer) -> list:
     """CSP features ``layer`` uses that clip-tools does not draw (#103): layer
     keyframes (#104) other than a move, layer effects (#105) other than a
     leaf's フチ (not drawn on a moved or resized image material, #115), the
-    preview colour (#114), 3D layers (#116), layer masks (#120) and
-    adjustment layers (#154). An audio
+    preview colour (#114), 3D layers (#116), layer masks (#120),
+    adjustment layers (#154) and fill / gradient layers (#155). An audio
     layer's keyframes (#113) change only its sound; a 2D camera's (#118) move
     only its frame, not the drawing."""
     meta = getattr(layer, "metadata", None)
@@ -593,6 +593,8 @@ def unsupported_features(layer) -> list:
         used.append("3D layer")
     if _is_adjustment(meta):
         used.append("adjustment layer")
+    if getattr(meta, "gradation_fill_info", None) is not None:
+        used.append("gradient layer")
     if getattr(meta, "layer_layer_mask_mipmap", None):
         used.append("layer mask")
     return used
@@ -606,8 +608,13 @@ def _is_adjustment(meta) -> bool:
 def _drawn_from_settings(meta) -> bool:
     """CSP draws this layer from its settings and the file holds no image of
     it: a 3D layer from its scene (#116), an adjustment layer by correcting
-    what is under it (#154). clip-tools draws nothing for it."""
-    return getattr(meta, "manager_3d_od", None) is not None or _is_adjustment(meta)
+    what is under it (#154), a fill or gradient layer from its colours (#155).
+    clip-tools draws nothing for it."""
+    return (
+        getattr(meta, "manager_3d_od", None) is not None
+        or _is_adjustment(meta)
+        or getattr(meta, "gradation_fill_info", None) is not None
+    )
 
 
 def _edge_effect(layer) -> Optional[EdgeEffect]:
