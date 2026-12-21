@@ -15,7 +15,7 @@ native pass over its data:
 * ``stamp_patterns`` — shaped-brush (pattern image) stamps of one
   stroke, built up toward each stamp's ceiling.
 
-Every kernel has a numpy reference in ``rendering.py``, which runs
+Every kernel has a numpy reference in ``rendering.py`` / ``stamp.py``, which runs
 when the compiled module is missing or stale.
 
 Semantics match the numpy references within float32 LSB (< 1 unit at
@@ -358,7 +358,7 @@ def composite_alpha_onto(
     """Porter-Duff alpha-over a stroke's accumulated alpha plane onto the
     supersampled RGBA buffer.
 
-    Equivalent to the numpy version in ``rendering.py``:
+    Equivalent to the numpy version in ``stamp.composite_alpha_onto``:
 
         dst_a = buffer[..., 3]
         out_a = stroke_alpha + dst_a * (1.0 - stroke_alpha)

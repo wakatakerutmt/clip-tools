@@ -1041,7 +1041,7 @@ def render_vector_line_stamp(
                 size = render_px * ss
             elif thin_soft_tip:
                 # Thin accumulating soft discs draw a narrower line than
-                # their nominal tip (see ``ACCUMULATING_SOFT_DISC_TIPS``).
+                # their nominal tip (see ``stamp.ACCUMULATING_SOFT_DISC_TIPS``).
                 render_px, density_gain = accumulating_soft_disc_tip(size / ss)
                 size = render_px * ss
             alpha = compute_stamp_alpha(per_stamp_alpha, flow_mult, stroke_op)
@@ -1172,7 +1172,7 @@ def render_vector_line_stamp(
                 return size
             # Shaped brushes: the stamp keeps RotationBase (CSP does not turn
             # it with the line), plus a random turn when RotationEffector
-            # has ROTATION_RANDOM. Each stamp builds the stroke alpha up
+            # has ``stamp.ROTATION_RANDOM``. Each stamp builds the stroke alpha up
             # toward stroke opacity × the pressure opacity curve.
             rot = stamp_rotation(brush, base_rot, s.angle_deg, rng)
             counter = pattern_counter[0]

@@ -1,5 +1,6 @@
-"""One stamp of a vector stroke: its size and alpha, the disc and pattern
-tips, the paper grain under it, how many stamps a stroke places, and how a
+"""One stamp of a vector stroke: its size and alpha (with the pressure and
+effector factors), its rotation, the disc and pattern tips (float and q15),
+the paper grain under it, how many stamps a stroke places, and how a
 stroke's alpha is composited onto the buffer (over, multiply, erase).
 
 Split out of ``rendering.py`` (ADR 0087 of the downstream project); the
