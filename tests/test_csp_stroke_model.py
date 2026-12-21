@@ -13,6 +13,7 @@ import dataclasses
 import numpy as np
 import pytest
 
+from clip_tools.spray import render_spray_stroke
 from clip_tools import stamp
 import clip_tools.rendering as R
 from clip_tools import stroke_cut, stroke_path
@@ -226,7 +227,7 @@ def test_spray_paper_grain_moves_with_the_layer():
 
     def spray(grain, layer_offset=None):
         buf = np.zeros((60, 170, 4), dtype=np.float32)
-        R.render_spray_stroke(
+        render_spray_stroke(
             st, b, buf, 1, {}, {}, {5: grain}, {}, layer_offset=layer_offset
         )
         return buf[..., 3]
@@ -236,6 +237,20 @@ def test_spray_paper_grain_moves_with_the_layer():
     assert still.max() > 0.1
     assert np.abs(moved - still).max() > 0.1
     assert np.array_equal(moved, spray(np.roll(STRIPES, 3, axis=1)))
+
+
+def test_line_renderer_hands_spray_brushes_to_the_spray_renderer(monkeypatch):
+    """A ``SprayFlag != 0`` stroke goes from ``render_vector_line_stamp`` to
+    ``render_spray_stroke``, once, and is not left to the caller as skipped."""
+    calls = []
+    monkeypatch.setattr(
+        R,
+        "render_spray_stroke",
+        lambda *a, **k: calls.append(1) or render_spray_stroke(*a, **k),
+    )
+    b = brush(spray_flag=1, spray_size_base=20.0, spray_density_base=4.0)
+    render(monkeypatch, b, line(op=0.6, bsize=12.0))
+    assert calls == [1]
 
 
 def textured(flow, density=0.26, **kw):
