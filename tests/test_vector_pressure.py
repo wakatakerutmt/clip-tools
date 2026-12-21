@@ -112,7 +112,7 @@ def test_locked_size_scales_stamp_once():
     assert 0.33 < half_locked / full < 0.6
 
 
-def test_render_uses_opacity_curve_instead_of_implicit_pressure(monkeypatch):
+def test_render_uses_opacity_curve_instead_of_implicit_pressure():
     """End to end through render_vector_line_stamp: at pressure 0.4 the
     implicit factor is 0.4 (overlapping stamps build a solid line), while
     the brush's opacity curve maps 0.4 to ~0.01 — the rendered line must
@@ -120,8 +120,6 @@ def test_render_uses_opacity_curve_instead_of_implicit_pressure(monkeypatch):
     import struct
 
     import pandas as pd
-
-    import clip_tools.rendering as R
 
     pts = [(0.0, 0.0), (0.8, 0.02), (1.0, 1.0)]
     graph = pd.DataFrame(
