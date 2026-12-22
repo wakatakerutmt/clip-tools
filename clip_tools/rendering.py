@@ -693,11 +693,12 @@ def render_vector_line_stamp(
                         cap=cap,
                     )
                 return size
-            # Shaped brushes: the stamp keeps RotationBase (CSP does not turn
-            # it with the line), plus a random turn when RotationEffector
-            # has ``stamp.ROTATION_RANDOM``. Each stamp builds the stroke alpha up
-            # toward stroke opacity × the pressure opacity curve.
-            rot = stamp_rotation(brush, base_rot, s.angle_deg, rng)
+            # Shaped brushes: the stamp keeps RotationBase, plus the line
+            # direction when RotationEffector has ``stamp.ROTATION_LINE_DIRECTION``
+            # and a random turn when it has ``stamp.ROTATION_RANDOM``. Each
+            # stamp builds the stroke alpha up toward stroke opacity × the
+            # pressure opacity curve.
+            rot = stamp_rotation(brush, base_rot, s.angle_deg, rng, tangent_rad)
             counter = pattern_counter[0]
             n_tex = len(tex_masks)
             if order_type == 3:
@@ -772,12 +773,17 @@ def render_vector_line_stamp(
         else:
             accum = 0.0
             last_sample = samples[0]
-            if len(samples) >= 2:
-                init_tan = float(
-                    np.arctan2(samples[1].y - samples[0].y, samples[1].x - samples[0].x)
-                )
-            else:
-                init_tan = 0.0
+            # The direction of the first segment with any length (a stroke
+            # can start on a repeated point).
+            init_tan = next(
+                (
+                    float(np.arctan2(b.y - a.y, b.x - a.x))
+                    for a, b in zip(samples, samples[1:])
+                    if (a.x, a.y) != (b.x, b.y)
+                ),
+                0.0,
+            )
+            last_tan = init_tan
             last_size = draw_stamp(last_sample, init_tan)
             # Stamping spacing is a function of the *current* stamp's
             # diameter, which varies along the curve when the SizeEffector is
@@ -797,7 +803,7 @@ def render_vector_line_stamp(
                     # need CSP's stamp density, not one stamp per path sample:
                     # place stamps every ``step_px`` along the segment (see
                     # ``SOFT_DISC_MIN_STEP_PX`` and ``SHAPED_STAMP_INTERVAL``).
-                    tangent = float(np.arctan2(dy_, dx_))
+                    tangent = last_tan = float(np.arctan2(dy_, dx_))
                     along = 0.0
                     while accum + (d - along) >= step_px:
                         along += step_px - accum
@@ -810,9 +816,11 @@ def render_vector_line_stamp(
                     last_sample = s
                     continue
                 accum += d
+                if d > 0:
+                    last_tan = float(np.arctan2(dy_, dx_))
                 if accum >= step_px:
-                    tangent = float(np.arctan2(dy_, dx_)) if d > 0 else init_tan
-                    last_size = draw_stamp(s, tangent)
+                    # a repeated point keeps the last direction
+                    last_size = draw_stamp(s, last_tan)
                     step_px = max(1.0, last_size * brush.interval_base / 30.0)
                     accum = 0.0
                 last_sample = s

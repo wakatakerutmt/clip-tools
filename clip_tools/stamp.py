@@ -496,6 +496,16 @@ Re-converting straight lines drawn with an elliptical tip put its long axis
 at azimuth + 90° (azimuth 0 / 60 → 90° / 150°); clearing the bit put it at
 90° whatever the stored azimuth, and RotationBase 60 matched azimuth 60."""
 
+ROTATION_LINE_DIRECTION = 0x40
+"""``BrushStyle.RotationEffector`` bit that turns each stamp with the line:
+the stroke's direction at the stamp, plus 90°, on top of ``RotationBase``.
+A thin shaped tip (ThicknessBase 0.76) then lies along the line with its
+squashed side across it, so the line is as wide as the squashed side: CSP's
+lines were 4 to 5 px wide where an unturned tip drew 7 px, and the turned
+tip matched them (the turn without the 90° drew them wider still). Seen
+only on shaped tips: elliptical disc tips and spray stamps do not take it
+(not checked against CSP)."""
+
 ROTATION_RANDOM = 0x80
 """``BrushStyle.RotationEffector`` bit that adds a random turn of up to
 ``RotationRandom`` × 360° per stamp. Without it a shaped stamp keeps
@@ -1146,13 +1156,21 @@ def subtract_texture(
 
 
 def stamp_rotation(
-    brush: BrushStyle, base_rot: float, angle_deg: float, rng: np.random.Generator
+    brush: BrushStyle,
+    base_rot: float,
+    angle_deg: float,
+    rng: np.random.Generator,
+    line_rad: Optional[float] = None,
 ) -> float:
     """A stamp's turn in radians: ``RotationBase`` plus the pen azimuth
-    (``ROTATION_PEN_AZIMUTH``) plus a random turn (``ROTATION_RANDOM``)."""
+    (``ROTATION_PEN_AZIMUTH``), the line direction ``line_rad``
+    (``ROTATION_LINE_DIRECTION``, only when given) and a random turn
+    (``ROTATION_RANDOM``)."""
     rot = base_rot
     if brush.rotation_effector & ROTATION_PEN_AZIMUTH:
         rot += np.deg2rad(angle_deg)
+    if line_rad is not None and brush.rotation_effector & ROTATION_LINE_DIRECTION:
+        rot += line_rad + np.pi / 2
     if brush.rotation_effector & ROTATION_RANDOM:
         rot += brush.rotation_random * rng.uniform(0, 2 * np.pi)
     return rot
