@@ -138,7 +138,7 @@ def test_layer_record_reads_draw_color_sub(test000_clip):
     assert rec_old.draw_color_sub_red is None
 
 
-def _shim(layer_id, folder, **kw):
+def layer_shim(layer_id, folder, **kw):
     m = meta(
         layer_folder=1 if folder else 0,
         layer_clip=0,
@@ -159,12 +159,12 @@ def test_a_folder_s_layer_color_recolours_what_is_drawn_in_it():
 
     rgba = np.zeros((2, 2, 4), np.uint8)
     rgba[0, 0] = (0, 0, 0, 255)
-    ink = _shim(1, False, draw_color_enable=0.0)
+    ink = layer_shim(1, False, draw_color_enable=0.0)
     ink.bbox = (0, 0, 2, 2)
     ink._raster = {1: types.SimpleNamespace(type="raster", image=rgba)}
-    folder = _shim(2, True)  # layer color red, sub white
+    folder = layer_shim(2, True)  # layer color red, sub white
     folder._children = [ink]
-    root = _shim(3, True, draw_color_enable=0.0)
+    root = layer_shim(3, True, draw_color_enable=0.0)
     root._children = [folder]
     color, _, alpha = composite(root)
     np.testing.assert_allclose(color[0, 0], [1.0, 0.0, 0.0], atol=1e-6)
