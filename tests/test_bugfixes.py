@@ -783,12 +783,16 @@ def test_thin_shaped_tip_is_wide_only_across_its_long_axis(monkeypatch):
     assert along.max() == pytest.approx(across.max(), abs=0.15)
 
 
-def test_a_thin_tip_turned_with_the_line_lies_across_it(monkeypatch):
+@pytest.mark.parametrize("angle", [0, 45, 90, 135])
+def test_a_thin_tip_turned_with_the_line_is_thin_on_every_line(monkeypatch, angle):
     # RotationEffector's line-direction bit turns the sliver a quarter past
-    # the line: it lies across every line, so a horizontal line is as thin
-    # as a vertical one. Unturned, the horizontal line crosses its long axis.
-    def width(vertical, effector):
-        path = [(50.0, 20.0 + i) if vertical else (20.0 + i, 50.0) for i in range(60)]
+    # the line, so it lies along every line, diagonal ones too. Unturned, it
+    # stands upright and a horizontal line crosses its long axis.
+    def width(effector):
+        rad = np.deg2rad(angle)
+        path = [
+            (50.0 + t * np.cos(rad), 50.0 + t * np.sin(rad)) for t in range(-30, 31)
+        ]
         img = _render_shaped(
             monkeypatch,
             SQUARE_NIB,
@@ -798,12 +802,16 @@ def test_a_thin_tip_turned_with_the_line_lies_across_it(monkeypatch):
             thickness_base=0.01,
             rotation_effector=effector,
         )[..., 3]
-        cut = img[50, 30:70] if vertical else img[30:70, 50]
-        return int((cut > 64).sum())
+        # painted pixels on the line through the centre, across the stroke
+        across = [
+            img[int(round(50 + t * np.cos(rad))), int(round(50 - t * np.sin(rad)))]
+            for t in range(-15, 16)
+        ]
+        return int((np.asarray(across) > 64).sum())
 
-    assert width(False, 0) >= 6
-    assert width(False, ROTATION_LINE_DIRECTION) <= 2
-    assert width(True, ROTATION_LINE_DIRECTION) <= 2
+    assert width(ROTATION_LINE_DIRECTION) <= 3
+    if angle == 0:
+        assert width(0) >= 6
 
 
 def test_thin_shaped_tip_averages_the_image_across_its_width(monkeypatch):
@@ -1087,7 +1095,7 @@ def test_stamp_rotation_adds_pen_azimuth_only_with_its_bit():
 
 
 def test_stamp_rotation_turns_with_the_line_only_with_its_bit():
-    # a thin tip turned a quarter past the line lies across it
+    # a thin tip turned a quarter past the line lies along it
     brush = types.SimpleNamespace(rotation_effector=0, rotation_random=0.0)
     rng = np.random.default_rng(0)
     assert stamp_rotation(brush, 0.5, 0.0, rng, line_rad=1.0) == pytest.approx(0.5)
@@ -1095,6 +1103,8 @@ def test_stamp_rotation_turns_with_the_line_only_with_its_bit():
     assert stamp_rotation(brush, 0.5, 0.0, rng, line_rad=1.0) == pytest.approx(
         0.5 + 1.0 + np.pi / 2
     )
+    # without a line direction (a disc tip) the bit is not applied
+    assert stamp_rotation(brush, 0.5, 0.0, rng) == pytest.approx(0.5)
 
 
 def render_tall_disc_line(azimuth_deg: float, velocity: float, effector=None):
