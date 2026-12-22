@@ -1,0 +1,369 @@
+"""Vector layers: turn each layer's raw vector binary into its rendered
+RGBA image, in worker processes when there are many.
+
+Integration point: :func:`rasterize_vectors` mutates ``clip_data`` in place,
+replacing each raw-bytes vector entry with its rendered ``np.ndarray``. Call it
+after ``process_chunk_binary`` and before ``process_clip_data``.
+
+Split out of ``rendering.py`` (ADR 0087 of the downstream project), which
+keeps the drawing of one layer's strokes (``render_vector_line_stamp``).
+"""
+
+from __future__ import annotations
+
+import logging
+import multiprocessing
+import os
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+import numpy as np
+import pandas as pd
+import psutil
+
+from clip_tools.brush_pattern import extract_brush_pattern_images
+from clip_tools.rendering import ANTI_ALIAS_TO_SS, render_vector_line_stamp
+from clip_tools.structs.vector import parse_vector_binary
+from clip_tools.types import VectorStroke
+
+
+logger = logging.getLogger(__name__)
+
+# Shared per-worker context for ProcessPoolExecutor. Populated once by
+# ``_rasterize_vectors_worker_init``, consumed by ``_rasterize_one``. Keeping
+# ``brush_styles`` / ``pattern_images`` / ``dfs`` in globals avoids pickling
+# them with every task (DataFrame pickling is the dominant per-task cost).
+_WORKER_CTX: Dict[str, Any] = {}
+
+
+GIB = 1024**3
+# Besides the supersampled RGBA buffer, rendering one vector layer holds
+# per-stroke alpha planes, the reduced uint8 result and the parsed strokes.
+# Measured on two large pages (traced peak / buffer, per layer): median
+# 1.3-1.5, max 2.5-2.8. Sized for the max.
+_VECTOR_PEAK_OVER_BUFFER = 3.0
+# Share of the free memory the workers may take; the main process keeps
+# the composite and the other layers.
+_WORKER_MEMORY_SHARE = 0.8
+
+
+def vector_layer_peak_bytes(
+    canvas_shape: Tuple[int, int], brush_styles: Optional[pd.DataFrame]
+) -> int:
+    """Estimated peak memory to render one vector layer.
+
+    ``render_vector_line_stamp`` draws into a ``canvas * ss`` float32 RGBA
+    buffer, ``ss`` being the largest supersampling among the layer's
+    brushes. Every brush in the file is counted, so this errs on the safe
+    side.
+    """
+    ss = 2
+    if brush_styles is not None and "AntiAlias" in brush_styles:
+        levels = brush_styles["AntiAlias"].dropna().astype(int)
+        ss = max((ANTI_ALIAS_TO_SS.get(level, 2) for level in levels), default=2)
+    h, w = canvas_shape
+    return int(h * ss * w * ss * 4 * 4 * _VECTOR_PEAK_OVER_BUFFER)
+
+
+def vector_worker_count(
+    n_tasks: int, per_layer_bytes: int, available_bytes: int, cpus: int
+) -> int:
+    """Worker processes for ``n_tasks`` vector layers: no more than the CPUs,
+    and no more than fit in ``_WORKER_MEMORY_SHARE`` of the free memory."""
+    by_memory = int(available_bytes * _WORKER_MEMORY_SHARE // max(per_layer_bytes, 1))
+    return max(1, min(n_tasks, cpus, by_memory))
+
+
+def _rasterize_vectors_worker_init(
+    canvas_shape,
+    brush_styles,
+    pattern_images,
+    dfs,
+    multiply_cascade_depths,
+    layer_offsets,
+) -> None:
+    _WORKER_CTX["canvas_shape"] = canvas_shape
+    _WORKER_CTX["brush_styles"] = brush_styles
+    _WORKER_CTX["pattern_images"] = pattern_images
+    _WORKER_CTX["dfs"] = dfs
+    _WORKER_CTX["multiply_cascade_depths"] = multiply_cascade_depths
+    _WORKER_CTX["layer_offsets"] = layer_offsets
+
+
+def _rasterize_one(args):
+    """Rasterize a single vector blob. Called in a worker process; reads shared
+    state (canvas / brush_styles / pattern_images / dfs) from ``_WORKER_CTX``.
+    """
+    key, value = args
+    canvas_shape = _WORKER_CTX["canvas_shape"]
+    brush_styles = _WORKER_CTX["brush_styles"]
+    pattern_images = _WORKER_CTX["pattern_images"]
+    dfs = _WORKER_CTX["dfs"]
+    multiply_cascade_depths = _WORKER_CTX.get("multiply_cascade_depths", {})
+    depth = multiply_cascade_depths.get(key, 0)
+
+    offset = _WORKER_CTX.get("layer_offsets", {}).get(key)
+    strokes = parse_layer_strokes(value, offset)
+    rendered = render_vector_line_stamp(
+        strokes,
+        canvas_shape,
+        brush_styles,
+        pattern_images,
+        dfs,
+        multiply_cascade_depth=depth,
+        layer_offset=offset,
+    )
+    return key, rendered
+
+
+def vector_layer_offsets(dfs: Dict[str, pd.DataFrame]) -> Dict[str, Tuple[int, int]]:
+    """Return ``{vector_data_key: (LayerOffsetX, LayerOffsetY)}`` for vectors
+    whose owning layer has been moved.
+
+    Stroke coordinates are stored in layer space; moving a vector layer
+    only updates the layer's offset, which CSP adds when it draws the
+    strokes (``LayerRenderOffscrOffsetX/Y`` describes the cached raster
+    and does not move them). ``ClipLayer.bbox`` places the resulting
+    canvas-sized vector render unshifted. Zero offsets are omitted.
+    """
+    layer_df = dfs.get("Layer")
+    vector_df = dfs.get("VectorObjectList")
+    if layer_df is None or vector_df is None or len(vector_df) == 0:
+        return {}
+    if "LayerOffsetX" not in layer_df or "LayerOffsetY" not in layer_df:
+        return {}
+    offsets: Dict[int, Tuple[int, int]] = {}
+    for mid, ox, oy in zip(
+        layer_df["MainId"], layer_df["LayerOffsetX"], layer_df["LayerOffsetY"]
+    ):
+        if pd.isna(mid) or pd.isna(ox) or pd.isna(oy) or (ox, oy) == (0, 0):
+            continue
+        offsets[int(mid)] = (int(ox), int(oy))
+    out: Dict[str, Tuple[int, int]] = {}
+    for key, lid in zip(vector_df["VectorData"], vector_df["LayerId"]):
+        if key is None or pd.isna(lid):
+            continue
+        off = offsets.get(int(lid))
+        if off is None:
+            continue
+        try:
+            out[key.decode("ascii") if isinstance(key, bytes) else str(key)] = off
+        except UnicodeDecodeError:
+            continue
+    return out
+
+
+def parse_layer_strokes(
+    blob: bytes, offset: Optional[Tuple[int, int]] = None
+) -> List[VectorStroke]:
+    """Parse a vector blob and move its strokes to canvas space by the
+    owning layer's ``offset`` (see ``vector_layer_offsets``)."""
+    strokes = parse_vector_binary(blob)
+    if offset:
+        dx, dy = offset
+        for stroke in strokes:
+            for p in stroke.points:
+                p.x += dx
+                p.y += dy
+    return strokes
+
+
+def _compute_multiply_cascade_depths(
+    dfs: Dict[str, pd.DataFrame],
+) -> Dict[str, int]:
+    """Return ``{vector_data_key: number of MULTIPLY blend ancestors}``.
+
+    Keys are the ``clip_data`` dict keys that ``rasterize_vectors``
+    iterates (``VectorObjectList.VectorData`` external-id strings).
+    Depth counts MULTIPLY (``LayerComposite == 2``) on the vector's
+    owning layer itself and every ancestor group. A leaf under
+    ``LOSS[MUL] -> A[MUL]`` returns 2; under a single MULTIPLY group
+    returns 1; otherwise 0.
+
+    Used by ``soft_pen_multiply_or_fallback`` to dampen colored stroke
+    saturation under MULTIPLY cascades, countering the compositor's
+    hue-amplification effect on non-black sources (Y4 LOSS/A2 cyan
+    appeared over-saturated vs CSP GT; Issue #44 Phase B3).
+
+    Returns ``{}`` on missing tables; callers treat a miss as depth 0.
+    """
+    layer_df = dfs.get("Layer")
+    vector_df = dfs.get("VectorObjectList")
+    if (
+        layer_df is None
+        or len(layer_df) == 0
+        or vector_df is None
+        or len(vector_df) == 0
+    ):
+        return {}
+
+    main_ids = layer_df["MainId"].to_list()
+    layer_folder = layer_df["LayerFolder"].to_list()
+    first_child = layer_df["LayerFirstChildIndex"].to_list()
+    next_idx = layer_df["LayerNextIndex"].to_list()
+    composite = layer_df["LayerComposite"].to_list()
+
+    id_to_pos = {mid: i for i, mid in enumerate(main_ids)}
+    parent_of: Dict[int, int] = {}
+    for i, mid in enumerate(main_ids):
+        if not (int(layer_folder[i]) & 0x10):  # LayerFolderBit.IS_FOLDER
+            continue
+        child_id = int(first_child[i])
+        while child_id != 0:
+            parent_of[child_id] = mid
+            pos = id_to_pos.get(child_id)
+            if pos is None:
+                break
+            child_id = int(next_idx[pos])
+
+    MULTIPLY_VALUE = 2  # LayerComposite.MULTIPLY
+
+    def count_cascade(mid: int) -> int:
+        n = 0
+        pos = id_to_pos.get(mid)
+        if pos is not None and int(composite[pos]) == MULTIPLY_VALUE:
+            n += 1
+        parent = parent_of.get(mid, 0)
+        while parent != 0:
+            p_pos = id_to_pos.get(parent)
+            if p_pos is None:
+                break
+            if int(composite[p_pos]) == MULTIPLY_VALUE:
+                n += 1
+            parent = parent_of.get(parent, 0)
+        return n
+
+    layer_id_to_depth = {mid: count_cascade(mid) for mid in main_ids}
+    result: Dict[str, int] = {}
+    for vdata, lid in zip(
+        vector_df["VectorData"].to_list(), vector_df["LayerId"].to_list()
+    ):
+        if vdata is None:
+            continue
+        try:
+            key = (
+                vdata.decode("ascii")
+                if isinstance(vdata, (bytes, bytearray))
+                else str(vdata)
+            )
+        except UnicodeDecodeError:
+            continue
+        result[key] = layer_id_to_depth.get(int(lid), 0)
+    return result
+
+
+def rasterize_vectors(
+    clip_data: Dict[str, Union[Dict[int, bytes], bytes, np.ndarray]],
+    dfs: Dict[str, pd.DataFrame],
+    canvas_shape: Tuple[int, int],
+) -> None:
+    """Mutate ``clip_data`` in place: each raw-bytes vector entry becomes an
+    ``np.ndarray`` render.
+
+    Vectors are independent (each raw-bytes entry maps to a single output
+    ndarray on its own key), so when there are enough of them to amortize
+    the process-pool startup cost, we fan them out across worker
+    processes. Thresholds + worker count are tuned on the Y4 fixture
+    (18 vectors, ~8 s sequential). Below the threshold we stay on the
+    original serial path to avoid pickling the ``dfs`` DataFrames when
+    we would not recover the cost.
+
+    Every stroke goes through ``render_vector_line_stamp``, which hands
+    spray brushes (``SprayFlag != 0``) to ``spray.render_spray_stroke``.
+    """
+    brush_styles = dfs.get("BrushStyle")
+    pattern_images = extract_brush_pattern_images(clip_data, dfs)
+    multiply_cascade_depths = _compute_multiply_cascade_depths(dfs)
+    layer_offsets = vector_layer_offsets(dfs)
+
+    # Collect vector tasks up front so we know whether to parallelize.
+    tasks = [
+        (key, value)
+        for key, value in list(clip_data.items())
+        if isinstance(value, bytes)
+    ]
+    if not tasks:
+        return
+
+    # Serial path for small vector counts: process spawn + dfs pickling
+    # dominates the Y4 bench once vector count drops below ~4.
+    #
+    # Also force serial when we are *already* inside a spawned worker:
+    # on macOS Python 3.13+ ``multiprocessing`` defaults to the ``spawn``
+    # start method, which re-imports the caller's script. If a caller
+    # that invokes ``rasterize_vectors`` lacks an ``if __name__ ==
+    # "__main__":`` guard, each worker would recursively spawn more
+    # workers and the whole run deadlocks or thrashes. The MainProcess
+    # check keeps the parallel path reachable from top-level scripts
+    # (the standard Python multiprocessing contract) while making the
+    # recursion impossible even when a caller script is malformed.
+    is_main_process = multiprocessing.current_process().name == "MainProcess"
+    use_parallel = (
+        is_main_process
+        and len(tasks) >= 4
+        and os.environ.get("CLIP_TOOLS_NO_PARALLEL_VECTORS") != "1"
+    )
+    ctx_args = (
+        canvas_shape,
+        brush_styles,
+        pattern_images,
+        dfs,
+        multiply_cascade_depths,
+        layer_offsets,
+    )
+
+    if use_parallel:
+        # Each worker holds a full-canvas supersampled float32 buffer per
+        # layer (about 1 GiB for a large page), so the pool is sized by
+        # free memory as well as by CPUs.
+        per_layer = vector_layer_peak_bytes(canvas_shape, brush_styles)
+        available = psutil.virtual_memory().available
+        cpus = os.cpu_count() or 1
+        workers = vector_worker_count(len(tasks), per_layer, available, cpus)
+        logger.info(
+            "vector layers: %d, workers: %d (cpus %d, available %.1f GiB, "
+            "about %.2f GiB per layer)",
+            len(tasks),
+            workers,
+            cpus,
+            available / GIB,
+            per_layer / GIB,
+        )
+        if workers > 1:
+            try:
+                # Workers share ``brush_styles`` / ``pattern_images`` / ``dfs``
+                # via the initializer so each task payload is just the
+                # per-vector bytes blob (cheap to pickle).
+                with ProcessPoolExecutor(
+                    max_workers=workers,
+                    initializer=_rasterize_vectors_worker_init,
+                    initargs=ctx_args,
+                ) as pool:
+                    try:
+                        for key, rendered in pool.map(_rasterize_one, tasks):
+                            clip_data[key] = rendered
+                    except BaseException:
+                        # Leaving the ``with`` would otherwise wait for every
+                        # queued layer, still short of memory.
+                        pool.shutdown(cancel_futures=True)
+                        raise
+                return
+            except (MemoryError, BrokenProcessPool) as e:
+                tasks = [(k, v) for k, v in tasks if isinstance(clip_data[k], bytes)]
+                logger.warning(
+                    "parallel vector rendering failed (%s: %s); rendering the "
+                    "remaining %d layers in this process",
+                    type(e).__name__,
+                    e,
+                    len(tasks),
+                )
+
+    # Serial path: the same per-layer function as the workers, run here.
+    _rasterize_vectors_worker_init(*ctx_args)
+    try:
+        for task in tasks:
+            key, rendered = _rasterize_one(task)
+            clip_data[key] = rendered
+    finally:
+        _WORKER_CTX.clear()

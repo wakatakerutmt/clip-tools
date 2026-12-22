@@ -2066,7 +2066,7 @@ def test_soft_pen_multiply_cascade_depth_2_damps_twice():
 def test_compute_multiply_cascade_depths_empty_dfs():
     """Missing Layer or VectorObjectList returns empty dict (safe default)."""
     import pandas as pd
-    from clip_tools.rendering import _compute_multiply_cascade_depths
+    from clip_tools.vector_layers import _compute_multiply_cascade_depths
 
     assert _compute_multiply_cascade_depths({}) == {}
     assert _compute_multiply_cascade_depths({"Layer": pd.DataFrame()}) == {}
@@ -2076,7 +2076,7 @@ def test_compute_multiply_cascade_depths_single_vector_in_cascade():
     """Minimal synthetic layer tree: vector under MULTIPLY + MULTIPLY cascade
     returns depth 2 for that vector's key."""
     import pandas as pd
-    from clip_tools.rendering import _compute_multiply_cascade_depths
+    from clip_tools.vector_layers import _compute_multiply_cascade_depths
 
     # Layer tree: root(folder) -> LOSS(MUL folder) -> A(MUL folder) -> leaf
     layer_df = pd.DataFrame(

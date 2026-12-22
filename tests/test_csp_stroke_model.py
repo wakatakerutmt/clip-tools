@@ -13,6 +13,7 @@ import dataclasses
 import numpy as np
 import pytest
 
+from clip_tools import vector_layers
 from clip_tools.spray import render_spray_stroke
 from clip_tools import stamp
 import clip_tools.rendering as R
@@ -776,27 +777,31 @@ def offset_tables(offset):
 
 
 def test_vector_layer_offsets_maps_moved_layers_only():
-    assert R.vector_layer_offsets(offset_tables((-3, 5))) == {"moved": (-3, 5)}
-    assert R.vector_layer_offsets({}) == {}
+    assert vector_layers.vector_layer_offsets(offset_tables((-3, 5))) == {
+        "moved": (-3, 5)
+    }
+    assert vector_layers.vector_layer_offsets({}) == {}
 
 
 def test_vector_layer_offsets_skips_incomplete_rows():
     """NULL offsets or ids (NaN after loading) and missing VectorData are
     skipped instead of failing every vector layer of the file."""
     tables = offset_tables((float("nan"), 5))
-    assert R.vector_layer_offsets(tables) == {}
+    assert vector_layers.vector_layer_offsets(tables) == {}
     tables = offset_tables((-3, 5))
     vectors = tables["VectorObjectList"]
     vectors.loc[len(vectors)] = {"VectorData": None, "LayerId": 7}
     vectors.loc[len(vectors)] = {"VectorData": b"orphan", "LayerId": float("nan")}
-    assert R.vector_layer_offsets(tables) == {"moved": (-3, 5)}
+    assert vector_layers.vector_layer_offsets(tables) == {"moved": (-3, 5)}
 
 
 def test_parse_layer_strokes_moves_points_by_offset(monkeypatch):
-    monkeypatch.setattr(R, "parse_vector_binary", lambda blob: [line(x0=10, x1=20)])
-    moved = R.parse_layer_strokes(b"", (4, -2))[0].points
+    monkeypatch.setattr(
+        vector_layers, "parse_vector_binary", lambda blob: [line(x0=10, x1=20)]
+    )
+    moved = vector_layers.parse_layer_strokes(b"", (4, -2))[0].points
     assert (moved[0].x, moved[0].y) == (14.0, 28.0)
-    assert R.parse_layer_strokes(b"", None)[0].points[0].x == 10.0
+    assert vector_layers.parse_layer_strokes(b"", None)[0].points[0].x == 10.0
 
 
 def test_rasterize_vectors_draws_moved_layer_at_its_offset(monkeypatch):
@@ -805,11 +810,13 @@ def test_rasterize_vectors_draws_moved_layer_at_its_offset(monkeypatch):
     pen = brush()
     monkeypatch.setattr(R, "default_brush", lambda bid: pen)
     monkeypatch.setattr(
-        R, "parse_vector_binary", lambda blob: [line(x0=10, x1=150, y=130.0, bsize=6.0)]
+        vector_layers,
+        "parse_vector_binary",
+        lambda blob: [line(x0=10, x1=150, y=130.0, bsize=6.0)],
     )
     monkeypatch.setenv("CLIP_TOOLS_NO_PARALLEL_VECTORS", "1")
     clip_data = {"moved": b"", "still": b""}
-    R.rasterize_vectors(clip_data, offset_tables((0, -100)), (60, 170))
+    vector_layers.rasterize_vectors(clip_data, offset_tables((0, -100)), (60, 170))
     rows = np.nonzero(clip_data["moved"][..., 3].sum(axis=1))[0]
     assert rows.size and abs(rows.mean() - 30.0) < 1.0
     assert clip_data["still"][..., 3].max() == 0  # y = 130 is off this canvas
