@@ -9,6 +9,7 @@ from PIL import Image
 import logging
 
 from clip_tools.composite import composite_pil as _composite_pil
+from clip_tools.composite.layer_color import paper_color_rgb
 from clip_tools.constants import DEBUG, LayerComposite, LayerFolderBit
 from clip_tools.structs import (
     process_text_attributes,
@@ -469,19 +470,17 @@ class ClipLayer:
         # Compositor). The engine handles leaf / group / pass-through / knockout
         # uniformly with (color, shape, alpha) float32 + Porter-Duff over, so
         # the only paths we still inline here are:
-        #   - draw_color_enable solid fills (no raster entry to feed the engine)
+        #   - paper (用紙) solid fills (no raster entry to feed the engine)
         #   - the group-raster fallback (ClipStudio flattens group strokes into
         #     the group's own cached raster and leaves child leaves empty)
         entry = self._raster.get(self.layer_id)
-        meta = self.metadata
 
-        # Solid-color fill: no raster to feed the engine.
-        if entry is None and meta.draw_color_enable == 1.0:
-            scale = 255.0 / (2**32 - 1)
-            red = scale * (meta.draw_color_main_red or 0.0)
-            green = scale * (meta.draw_color_main_green or 0.0)
-            blue = scale * (meta.draw_color_main_blue or 0.0)
-            bg_color = np.array([red, green, blue, 255], dtype=np.uint8)
+        # Paper (用紙) fill: no raster to feed the engine. Same test as the
+        # engine's: a pixel-less layer that only remembers a paint color in
+        # draw_color_* draws nothing.
+        paper_rgb = paper_color_rgb(self) if entry is None else None
+        if paper_rgb is not None:
+            bg_color = np.array([c * 255.0 for c in paper_rgb] + [255], dtype=np.uint8)
             composited = np.zeros((*self._canvas_size, 4), dtype=np.uint8)
             composited[..., :4] = bg_color
             # Apply self.opacity for parity with group-call semantics.
