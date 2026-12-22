@@ -10,8 +10,11 @@ What was checked against CSP (text layers that do keep a raster, and CSP
 "flatten and export" images):
 
 - ``TextAttributes.text_bbox``, moved by the layer offset, is the box the
-  text sits in, in canvas pixels. It is one line height (the font's ascent
-  + descent) per line: 1.0 em for the MS fonts, 1.41 em for Arial Black.
+  text sits in, in canvas pixels. A box of one line is one line height
+  (the font's ascent + descent): 1.0 em for the MS fonts, 1.41 em for Arial
+  Black. A box of several lines adds one line pitch per further line; the
+  pitch takes the line spacing too (#180). The em is ``font_size`` (1/100
+  pt) at the canvas resolution.
 - The fill colour is TLV 34 (``text_color``). Window type SPECIAL is
   outlined text: fill in the font style's colour, black edge.
 - The font style's font name, when set, is the one drawn (outlined titles
@@ -264,17 +267,38 @@ def warn_unsupported(attrs: TextAttributes, layer_label) -> None:
         )
 
 
+def line_layout(font_size, n_lines, box_h, height_em, resolution):
+    """(line height, line pitch) in canvas pixels. The box is one line height
+    tall plus one pitch per further line; the pitch takes the line spacing,
+    so it is longer than the line height. The line height comes from the
+    font size (1/100 pt at the canvas resolution) when the box has several
+    lines; a box of one line is one line height (#180).
+
+    Checked boxes have a pitch of 1.19 to 1.28 line heights. A pitch shorter
+    than the line height or over twice it means a case not checked (line
+    spacing under 100%, a scaled box, another unit): the lines then share
+    the box evenly, as before."""
+    even = box_h / n_lines, box_h / n_lines
+    if n_lines == 1 or not resolution or not font_size:
+        return even
+    line_h = font_size / 100 * resolution / 72 * height_em
+    pitch = (box_h - line_h) / (n_lines - 1)
+    return (line_h, pitch) if line_h <= pitch <= 2 * line_h else even
+
+
 def render_text(
     text: str,
     attrs: TextAttributes,
     canvas_size: Tuple[int, int],
     offset: Tuple[int, int] = (0, 0),
+    resolution: Optional[float] = None,
 ) -> Optional[np.ndarray]:
     """``text`` drawn into a canvas-sized RGBA uint8 array, or None when
     there is nothing to draw. ``canvas_size`` is ``(height, width)``;
     ``offset`` is the layer's ``(LayerOffsetX, LayerOffsetY)``, which moves
     the box (a text layer moved with the move tool keeps its box and gets
-    an offset)."""
+    an offset). ``resolution`` is the canvas resolution (dpi); without it a
+    box of several lines is shared evenly between them."""
     if attrs.text_bbox is None or not text.strip():
         return None
     x0, y0, x1, y1 = attrs.text_bbox
@@ -283,7 +307,6 @@ def render_text(
     if box_w <= 0 or box_h <= 0:
         return None
     lines = split_lines(text)
-    line_h = box_h / len(lines)
     style = attrs.font_styles[0] if attrs.font_styles else None
     font_name = (style.font_name if style else "") or attrs.default_font_name or ""
     # CSP's bold is only a weight step (coverage like the next heavier
@@ -296,6 +319,9 @@ def render_text(
     if font is None:
         return None
     asc, desc = font_metrics(font_name, font)
+    line_h, pitch = line_layout(
+        attrs.font_size, len(lines), box_h, asc + desc, resolution
+    )
     px = max(1, int(round(line_h / (asc + desc))))
     font = font.font_variant(size=px)
     fill_rgb, outline_rgb = text_colors(attrs)
@@ -320,7 +346,7 @@ def render_text(
                 TextAlignmentType.CENTER.value: (widest - width) / 2,
             }.get(align, 0.0)
             draw.text(
-                (PAD + stroke + shift, PAD + i * line_h + asc * px),
+                (PAD + stroke + shift, PAD + i * pitch + asc * px),
                 line,
                 font=font,
                 anchor="ls",
@@ -479,7 +505,9 @@ def cell(row, column, default=None):
     return value
 
 
-def add_text_layers(raster, layer_df, canvas_size, touched_layer_ids=None) -> None:
+def add_text_layers(
+    raster, layer_df, canvas_size, touched_layer_ids=None, resolution=None
+) -> None:
     """Put a drawn raster into ``raster`` for each text layer that has none.
 
     Layers outside ``touched_layer_ids`` (when given) are skipped, as
@@ -501,7 +529,7 @@ def add_text_layers(raster, layer_df, canvas_size, touched_layer_ids=None) -> No
             image = None
             for text, attrs in text_blocks(row, lid):
                 warn_unsupported(attrs, lid)
-                drawn = render_text(text, attrs, canvas_size, offset)
+                drawn = render_text(text, attrs, canvas_size, offset, resolution)
                 if drawn is not None:
                     image = drawn if image is None else over(drawn, image)
         except Exception:

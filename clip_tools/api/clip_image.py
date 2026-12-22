@@ -91,7 +91,13 @@ class ClipImage(ClipLayer):
             external_id_map,
             touched_layer_ids=touched_layer_ids,
         )
-        add_text_layers(raster, dfs["Layer"], canvas_size, touched_layer_ids)
+        add_text_layers(
+            raster,
+            dfs["Layer"],
+            canvas_size,
+            touched_layer_ids,
+            canvas.canvas_resolution,
+        )
         attach_offsets(raster, keyframe_offsets)
 
         return cls(record, 0, raster, canvas_size, canvas_record=canvas)
