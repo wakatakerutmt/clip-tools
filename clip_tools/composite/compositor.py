@@ -420,6 +420,12 @@ class Compositor:
             color = np.broadcast_to(
                 np.asarray(tint, dtype=np.float32), color.shape
             ).copy()
+        elif child_isolated:
+            # A folder's layer color recolours everything drawn in it, as a
+            # leaf's does its own pixels (checked against CSP flatten export).
+            # A pass-through folder's colour also holds its backdrop, so it
+            # is left alone (no sample yet).
+            color = apply_layer_color(group, color)
         return color, shape, alpha
 
     def _get_mask(self, layer) -> Tuple[np.ndarray, np.ndarray]:

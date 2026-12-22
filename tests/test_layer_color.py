@@ -136,3 +136,36 @@ def test_layer_record_reads_draw_color_sub(test000_clip):
     # Absent column (older files): stays None, which layer_color_rgb reads as white.
     rec_old = LayerRecord.from_row(list(test000_clip)[0]._record.iloc[0])
     assert rec_old.draw_color_sub_red is None
+
+
+def layer_shim(layer_id, folder, **kw):
+    m = meta(
+        layer_folder=1 if folder else 0,
+        layer_clip=0,
+        layer_composite=0,
+        layer_opacity=256,
+        layer_visibility=1,
+    )
+    for k, v in kw.items():
+        setattr(m, k, v)
+    return types.SimpleNamespace(
+        layer_id=layer_id, metadata=m, visible=True, _canvas_size=(2, 2)
+    )
+
+
+def test_a_folder_s_layer_color_recolours_what_is_drawn_in_it():
+    # CSP draws the black ink inside a folder with layer color in that color (#181)
+    from clip_tools.composite.compositor import composite
+
+    rgba = np.zeros((2, 2, 4), np.uint8)
+    rgba[0, 0] = (0, 0, 0, 255)
+    ink = layer_shim(1, False, draw_color_enable=0.0)
+    ink.bbox = (0, 0, 2, 2)
+    ink._raster = {1: types.SimpleNamespace(type="raster", image=rgba)}
+    folder = layer_shim(2, True)  # layer color red, sub white
+    folder._children = [ink]
+    root = layer_shim(3, True, draw_color_enable=0.0)
+    root._children = [folder]
+    color, _, alpha = composite(root)
+    np.testing.assert_allclose(color[0, 0], [1.0, 0.0, 0.0], atol=1e-6)
+    assert alpha[0, 0, 0] == 1.0 and alpha[1, 1, 0] == 0.0
