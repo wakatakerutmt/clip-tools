@@ -202,6 +202,5 @@ def test_line_stamp(brush, path, size):
     if brush == "erase":  # erase from a wide line drawn first with brush 2
         styles = pd.DataFrame([{**_BASE, "MainId": 2}, {**_BASE, **BRUSHES[brush]}])
         strokes.insert(0, _stroke("line", 30.0, brush_id=2))
-    rendered, skipped = render_vector_line_stamp(strokes, (60, 170), styles, {}, {})
-    assert skipped == []
+    rendered = render_vector_line_stamp(strokes, (60, 170), styles, {}, {})
     check(f"line_stamp brush={brush} path={path} size={size}", rendered)

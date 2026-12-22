@@ -17,12 +17,11 @@ PEN, ERASER = 1, 2
 CANVAS = (60, 100)  # (h, w)
 
 
-def set_brushes(monkeypatch):
+def brushes_by_id():
     pen = _mk_shaped_brush(texture_pattern=0, interval_base=1.0)
     pen.pattern_style = 0
     eraser = dataclasses.replace(pen, main_id=ERASER, composite_mode=27, hardness=0.01)
-    by_id = {PEN: pen, ERASER: eraser}
-    monkeypatch.setattr(rendering, "default_brush", lambda bid: by_id[bid])
+    return {PEN: pen, ERASER: eraser}
 
 
 def make_stroke(brush_id, points, size, color=(200, 100, 50)):
@@ -41,18 +40,15 @@ LINE = ((10.0, 30.0), (90.0, 30.0))  # horizontal, y = 30
 CROSS = ((50.0, 10.0), (50.0, 50.0))  # vertical, x = 50
 
 
-def render(monkeypatch, strokes):
-    set_brushes(monkeypatch)
-    rendered, skipped = rendering.render_vector_line_stamp(
-        strokes, CANVAS, None, {}, {}
+def render(strokes):
+    rendered = rendering.render_vector_line_stamp(
+        strokes, CANVAS, None, {}, {}, brushes=brushes_by_id()
     )
-    assert not skipped
     return rendered
 
 
-def test_eraser_removes_the_line_drawn_before_it(monkeypatch):
+def test_eraser_removes_the_line_drawn_before_it():
     out = render(
-        monkeypatch,
         [
             make_stroke(PEN, LINE, 6.0),
             make_stroke(ERASER, CROSS, 12.0, color=(242, 130, 225)),
@@ -66,9 +62,8 @@ def test_eraser_removes_the_line_drawn_before_it(monkeypatch):
     assert out[15, 50, 3] == 0 and out[45, 50, 3] == 0
 
 
-def test_eraser_keeps_the_color_of_what_it_partly_erases(monkeypatch):
+def test_eraser_keeps_the_color_of_what_it_partly_erases():
     out = render(
-        monkeypatch,
         [
             make_stroke(PEN, LINE, 6.0),
             make_stroke(ERASER, CROSS, 12.0, color=(242, 130, 225)),
@@ -81,9 +76,8 @@ def test_eraser_keeps_the_color_of_what_it_partly_erases(monkeypatch):
     assert np.all(np.abs(partial[:, :3].astype(int) - (200, 100, 50)) <= 2)
 
 
-def test_eraser_does_not_touch_strokes_drawn_after_it(monkeypatch):
+def test_eraser_does_not_touch_strokes_drawn_after_it():
     out = render(
-        monkeypatch,
         [make_stroke(ERASER, CROSS, 12.0), make_stroke(PEN, LINE, 6.0)],
     )
     assert out[30, 50, 3] > 200

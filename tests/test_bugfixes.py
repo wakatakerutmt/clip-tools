@@ -707,6 +707,9 @@ def _render_shaped(
     brush = _mk_shaped_brush(texture_pattern=texture_pattern, interval_base=200.0)
     for k, v in brush_fields.items():
         setattr(brush, k, v)
+    # Through ``default_brush`` (a brush missing from the file's table), not
+    # ``brushes=``: the 0.3 px offset test below is laid out on the 2x grid
+    # that gives (a brush's own AntiAlias gives 4x).
     monkeypatch.setattr(rendering, "default_brush", lambda _bid: brush)
     pattern_images = {100: nib}
     if grain_tex is not None:
@@ -721,10 +724,13 @@ def _render_shaped(
             }
         ]
     )
-    rendered, skipped = rendering.render_vector_line_stamp(
-        [stroke], canvas, None, pattern_images, {"BrushPatternStyle": bps}
+    rendered = rendering.render_vector_line_stamp(
+        [stroke],
+        canvas,
+        None,
+        pattern_images,
+        {"BrushPatternStyle": bps},
     )
-    assert not skipped
     return rendered
 
 
@@ -1056,9 +1062,7 @@ def test_stamp_rotation_adds_pen_azimuth_only_with_its_bit():
     assert stamp_rotation(brush, 0.5, 90.0, rng) == pytest.approx(0.5 + np.pi / 2)
 
 
-def render_tall_disc_line(
-    monkeypatch, azimuth_deg: float, velocity: float, effector=None
-):
+def render_tall_disc_line(azimuth_deg: float, velocity: float, effector=None):
     """A horizontal line with a hard round pen whose thickness effector
     stretches the tip's y axis by 1 + 1.5 × velocity (identity curve), or
     ``effector`` when given. Returns the painted row and column counts."""
@@ -1070,7 +1074,6 @@ def render_tall_disc_line(
     brush.thickness_effector = effector or BrushEffector(
         flags=0x21, velocity=EffectorVelocity(min=1.0, curve_id=999, max=2.5)
     )
-    monkeypatch.setattr(rendering, "default_brush", lambda _bid: brush)
     from clip_tools.constants import VectorType
     from clip_tools.types import VectorPoint, VectorStroke
 
@@ -1088,15 +1091,17 @@ def render_tall_disc_line(
         ],
         random_seed=1,
     )
-    rendered, _ = rendering.render_vector_line_stamp([stroke], (80, 100), None, {}, {})
+    rendered = rendering.render_vector_line_stamp(
+        [stroke], (80, 100), None, {}, {}, brushes={1: brush}
+    )
     painted = rendered[..., 3] > 128
     return int(painted.any(axis=1).sum()), int(painted.any(axis=0).sum())
 
 
-def test_thickness_effector_stretches_the_tip_along_its_rotated_y_axis(monkeypatch):
-    rows_round, cols_round = render_tall_disc_line(monkeypatch, 0.0, velocity=0.0)
-    rows_tall, _ = render_tall_disc_line(monkeypatch, 0.0, velocity=1.0)
-    rows_turned, cols_turned = render_tall_disc_line(monkeypatch, 90.0, velocity=1.0)
+def test_thickness_effector_stretches_the_tip_along_its_rotated_y_axis():
+    rows_round, cols_round = render_tall_disc_line(0.0, velocity=0.0)
+    rows_tall, _ = render_tall_disc_line(0.0, velocity=1.0)
+    rows_turned, cols_turned = render_tall_disc_line(90.0, velocity=1.0)
     # Azimuth 0: the 2.5x y axis stands across the horizontal line.
     assert rows_tall == pytest.approx(2.5 * rows_round, abs=1.5)
     # Azimuth 90 lays the long axis along the line: the width is round
@@ -1105,12 +1110,11 @@ def test_thickness_effector_stretches_the_tip_along_its_rotated_y_axis(monkeypat
     assert cols_turned - cols_round == pytest.approx(1.5 * rows_round, abs=1.5)
 
 
-def test_tilt_only_thickness_effector_squashes_the_tip(monkeypatch):
+def test_tilt_only_thickness_effector_squashes_the_tip():
     # A tilt modulator alone (min 0.25, no pen tilt) makes the tip 0.25 x
     # as tall; the round fast path used to ignore it.
-    rows_round, _ = render_tall_disc_line(monkeypatch, 0.0, velocity=0.0)
+    rows_round, _ = render_tall_disc_line(0.0, velocity=0.0)
     rows_flat, _ = render_tall_disc_line(
-        monkeypatch,
         0.0,
         velocity=0.0,
         effector=BrushEffector(flags=0x01, tilt=EffectorTilt(min=0.25)),
@@ -1118,7 +1122,7 @@ def test_tilt_only_thickness_effector_squashes_the_tip(monkeypatch):
     assert rows_flat <= 0.5 * rows_round
 
 
-def test_erase_brush_lays_down_no_color(monkeypatch):
+def test_erase_brush_lays_down_no_color():
     # Regression (kakidashi-kun #96 Y4 LOSS/A2 nuri 眼下の黒):
     # CSP's CompositeMode 27 is the "Erase" brush — it reduces dst alpha
     # by the stamp's src alpha without laying down any color. Drawn as
@@ -1134,21 +1138,19 @@ def test_erase_brush_lays_down_no_color(monkeypatch):
     erase_brush.pattern_style = 0
     erase_brush.composite_mode = 27
     erase_brush.hardness = 0.01
-    monkeypatch.setattr(rendering, "default_brush", lambda _bid: erase_brush)
     stroke = _mk_single_stamp_stroke(brush_size=8.0)
     # The stroke's color is (200, 100, 50) — a very visible warm tone
     # that OVER would paint onto the empty canvas.
-    rendered, skipped = rendering.render_vector_line_stamp(
-        [stroke], (60, 100), None, {}, {}
+    rendered = rendering.render_vector_line_stamp(
+        [stroke], (60, 100), None, {}, {}, brushes={stroke.brush_id: erase_brush}
     )
-    assert not skipped
     assert rendered.shape == (60, 100, 4)
     assert rendered[..., 3].max() == 0, (
         f"erase brush left visible paint: max alpha = {rendered[..., 3].max()}"
     )
 
 
-def test_ss_reduce_preserves_edge_color_at_low_alpha(monkeypatch):
+def test_ss_reduce_preserves_edge_color_at_low_alpha():
     # Regression (kakidashi-kun #96 Y4 LOSS/A2, user-reported "縁に黒"):
     # the supersample-reduce step used to average ``buf`` in straight-RGB
     # space, so a single painted sub-pixel surrounded by three never-

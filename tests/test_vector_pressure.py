@@ -95,8 +95,7 @@ def line_stroke(size: float, flags: int) -> VectorStroke:
 
 
 def ink(stroke: VectorStroke) -> float:
-    rendered, skipped = render_vector_line_stamp([stroke], (40, 100), None, {}, {})
-    assert not skipped
+    rendered = render_vector_line_stamp([stroke], (40, 100), None, {}, {})
     return float(rendered[..., 3].astype(np.float64).sum())
 
 
@@ -113,7 +112,7 @@ def test_locked_size_scales_stamp_once():
     assert 0.33 < half_locked / full < 0.6
 
 
-def test_render_uses_opacity_curve_instead_of_implicit_pressure(monkeypatch):
+def test_render_uses_opacity_curve_instead_of_implicit_pressure():
     """End to end through render_vector_line_stamp: at pressure 0.4 the
     implicit factor is 0.4 (overlapping stamps build a solid line), while
     the brush's opacity curve maps 0.4 to ~0.01 — the rendered line must
@@ -121,8 +120,6 @@ def test_render_uses_opacity_curve_instead_of_implicit_pressure(monkeypatch):
     import struct
 
     import pandas as pd
-
-    import clip_tools.rendering as R
 
     pts = [(0.0, 0.0), (0.8, 0.02), (1.0, 1.0)]
     graph = pd.DataFrame(
@@ -140,12 +137,16 @@ def test_render_uses_opacity_curve_instead_of_implicit_pressure(monkeypatch):
     )
 
     def ink_with(brush) -> float:
-        monkeypatch.setattr(R, "default_brush", lambda bid: brush)
         s = line_stroke(1.0, 0)
         for p in s.points:
             p.pressure = 0.4
-        rendered, _ = render_vector_line_stamp(
-            [s], (40, 100), None, {}, {"BrushEffectorGraphData": graph}
+        rendered = render_vector_line_stamp(
+            [s],
+            (40, 100),
+            None,
+            {},
+            {"BrushEffectorGraphData": graph},
+            brushes={s.brush_id: brush},
         )
         return float(rendered[..., 3].astype(np.float64).sum())
 

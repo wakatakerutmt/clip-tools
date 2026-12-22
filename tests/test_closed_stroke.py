@@ -61,7 +61,7 @@ def test_closing_segment_blends_pressure_from_last_to_first_point():
     assert abs(tail[-1].pressure - 0.2) < 1e-6
 
 
-def test_closed_stroke_renders_ink_across_the_gap(monkeypatch):
+def test_closed_stroke_renders_ink_across_the_gap():
     from test_erase_stroke import PEN, make_stroke, render
 
     # A "U" open at the top: start (20, 10), end (80, 10).
@@ -72,8 +72,8 @@ def test_closed_stroke_renders_ink_across_the_gap(monkeypatch):
     # Column x=50 above the U's bottom: crossed only by the segment from
     # the end back to the start (the spline bows it a few pixels upward).
     gap = (slice(0, 25), 50, 3)
-    assert render(monkeypatch, [open_])[gap].max() == 0
-    assert render(monkeypatch, [closed])[gap].max() > 200
+    assert render([open_])[gap].max() == 0
+    assert render([closed])[gap].max() > 200
 
 
 def test_closing_segment_is_skipped_when_the_ends_already_meet():

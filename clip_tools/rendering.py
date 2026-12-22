@@ -80,7 +80,7 @@ from clip_tools.stamp import (
     subtract_texture,
     thin_tip_mask,
 )
-from clip_tools.structs.vector import parse_vector_binary, rasterize_polylines
+from clip_tools.structs.vector import parse_vector_binary
 from clip_tools.stroke_cut import (
     clip_to_cut_edges,
     drop_cut_middles,
@@ -174,7 +174,7 @@ def _rasterize_one(args):
 
     offset = _WORKER_CTX.get("layer_offsets", {}).get(key)
     strokes = parse_layer_strokes(value, offset)
-    rendered, skipped = render_vector_line_stamp(
+    rendered = render_vector_line_stamp(
         strokes,
         canvas_shape,
         brush_styles,
@@ -183,24 +183,6 @@ def _rasterize_one(args):
         multiply_cascade_depth=depth,
         layer_offset=offset,
     )
-    if skipped:
-        poly = rasterize_polylines(skipped, canvas_shape, brush_styles)
-        if rendered is None:
-            rendered = poly
-        else:
-            src = poly.astype(np.float32) / 255.0
-            dst = rendered.astype(np.float32) / 255.0
-            src_a = src[..., 3:4]
-            out_a = src_a + dst[..., 3:4] * (1.0 - src_a)
-            safe = np.where(out_a > 1e-6, out_a, 1.0)
-            out_rgb = (
-                src[..., :3] * src_a + dst[..., :3] * dst[..., 3:4] * (1.0 - src_a)
-            ) / safe
-            rendered = (np.concatenate([out_rgb, out_a], axis=-1) * 255.0).astype(
-                np.uint8
-            )
-    if rendered is None:
-        rendered = np.zeros((canvas_shape[0], canvas_shape[1], 4), dtype=np.uint8)
     return key, rendered
 
 
@@ -273,35 +255,12 @@ def default_brush(brush_id: int) -> BrushStyle:
     )
 
 
-def render_vector_line_stamp(
-    strokes: List[VectorStroke],
-    canvas_shape: Tuple[int, int],
-    brush_styles: Optional[pd.DataFrame],
-    pattern_images: Dict[int, np.ndarray],
-    dfs: Dict[str, pd.DataFrame],
-    multiply_cascade_depth: int = 0,
-    layer_offset: Optional[Tuple[int, int]] = None,
-) -> Tuple[Optional[np.ndarray], List[VectorStroke]]:
-    """Line-stamp renderer: walk each stroke's sampled path, stamp brush texture.
-
-    ``SprayFlag != 0`` strokes are handed to ``spray.render_spray_stroke``.
-    Returns ``(rendered, skipped)``; ``skipped`` (strokes the caller
-    rasterizes with the Bresenham fallback) is currently always empty.
-
-    ``rendered`` is ``None`` only when the input stroke list is empty after
-    skipping; otherwise it's a fully-rendered buffer that may also need
-    overlay from skipped strokes.
-
-    Supersampling factor is chosen from the max ``AntiAlias`` level across
-    all strokes so the full-canvas buffer can be reused.
-
-    ``layer_offset`` is the owning layer's offset (see
-    ``vector_layer_offsets``); it anchors the paper grain, while the strokes
-    themselves are expected in canvas space already (``parse_layer_strokes``).
-    """
-    canvas_h, canvas_w = canvas_shape
-
-    # Resolve each stroke's brush row up front.
+def resolve_brushes(
+    strokes: List[VectorStroke], brush_styles: Optional[pd.DataFrame]
+) -> Dict[int, BrushStyle]:
+    """Each stroke's brush by id, from the file's ``BrushStyle`` table; ids
+    missing from the table use ``default_brush``. Empty without a table
+    (every stroke then uses ``default_brush``)."""
     brushes: Dict[int, BrushStyle] = {}
     if brush_styles is not None and len(brush_styles) > 0:
         for st in strokes:
@@ -312,6 +271,38 @@ def render_vector_line_stamp(
             brushes[bid] = (
                 BrushStyle.from_row(match.iloc[0]) if len(match) else default_brush(bid)
             )
+    return brushes
+
+
+def render_vector_line_stamp(
+    strokes: List[VectorStroke],
+    canvas_shape: Tuple[int, int],
+    brush_styles: Optional[pd.DataFrame],
+    pattern_images: Dict[int, np.ndarray],
+    dfs: Dict[str, pd.DataFrame],
+    multiply_cascade_depth: int = 0,
+    layer_offset: Optional[Tuple[int, int]] = None,
+    brushes: Optional[Dict[int, BrushStyle]] = None,
+) -> np.ndarray:
+    """Line-stamp renderer: walk each stroke's sampled path, stamp brush texture.
+
+    ``SprayFlag != 0`` strokes are handed to ``spray.render_spray_stroke``.
+    Returns the canvas-sized uint8 RGBA layer (all zero without strokes).
+
+    Supersampling factor is chosen from the max ``AntiAlias`` level across
+    all strokes so the full-canvas buffer can be reused.
+
+    ``layer_offset`` is the owning layer's offset (see
+    ``vector_layer_offsets``); it anchors the paper grain, while the strokes
+    themselves are expected in canvas space already (``parse_layer_strokes``).
+
+    ``brushes`` gives each stroke's brush by id directly, in place of
+    looking it up in ``brush_styles``; ids not in it use ``default_brush``.
+    """
+    canvas_h, canvas_w = canvas_shape
+
+    if brushes is None:
+        brushes = resolve_brushes(strokes, brush_styles)
 
     # Effector curve graphs: {graph_id: control_points}. Effector chains
     # reference these by id; missing ids fall back to identity linear.
@@ -327,7 +318,6 @@ def render_vector_line_stamp(
         default=2,
     )
     buf = np.zeros((canvas_h * ss, canvas_w * ss, 4), dtype=np.float32)
-    skipped: List[VectorStroke] = []
 
     # Union bbox across every stroke that actually paints into ``buf`` (in
     # supersampled coords). Used at the end to skip the ss-reduce + uint8
@@ -1124,7 +1114,7 @@ def render_vector_line_stamp(
                 ub_y0 // ss : ub_y0 // ss + region_h,
                 ub_x0 // ss : ub_x0 // ss + region_w,
             ] = np.minimum(255, (reduced * 256).astype(np.int32)).astype(np.uint8)
-    return rendered, skipped
+    return rendered
 
 
 def vector_layer_offsets(dfs: Dict[str, pd.DataFrame]) -> Dict[str, Tuple[int, int]]:
