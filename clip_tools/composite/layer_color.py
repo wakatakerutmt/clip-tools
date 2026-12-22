@@ -128,7 +128,8 @@ def layer_color_rgb(
 
 
 def apply_layer_color(layer, color: np.ndarray) -> np.ndarray:
-    """Remap a leaf's RGB (0..1) to its CSP layer color, if one is set.
+    """Remap a leaf's RGB (0..1), or a folder's composited RGB, to its CSP
+    layer color, if one is set.
 
     Each pixel's luminance (RGB mean) picks a point between the layer
     color's main (luminance 0) and sub (luminance 1) colors, so black ink
