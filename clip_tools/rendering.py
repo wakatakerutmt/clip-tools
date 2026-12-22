@@ -653,7 +653,7 @@ def render_vector_line_stamp(
                         * tip_aspect
                         * apply_effector(thick, 1.0, cp, effector_curves)
                     )
-                    rot = stamp_rotation(brush, base_rot, s.angle_deg, rng)
+                    rot = stamp_rotation(brush, base_rot, s.angle_deg, rng, tangent_rad)
                 # Accumulating strokes build up toward ``cap``; the rest
                 # (hard pens, soft multiply pens) keep the per-pixel MAX.
                 #
@@ -697,7 +697,7 @@ def render_vector_line_stamp(
             # it with the line), plus a random turn when RotationEffector
             # has ``stamp.ROTATION_RANDOM``. Each stamp builds the stroke alpha up
             # toward stroke opacity × the pressure opacity curve.
-            rot = stamp_rotation(brush, base_rot, s.angle_deg, rng)
+            rot = stamp_rotation(brush, base_rot, s.angle_deg, rng, tangent_rad)
             counter = pattern_counter[0]
             n_tex = len(tex_masks)
             if order_type == 3:
