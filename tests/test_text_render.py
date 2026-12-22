@@ -559,8 +559,13 @@ def test_line_spacing_is_kept_out_of_the_glyph_size():
 
 
 def test_a_box_of_one_line_is_one_line_height():
-    attrs = _attrs(bbox=(10, 10, 190, 40))
-    attrs.font_size = 2000
-    assert line_layout(attrs, 1, 30, 1.0, 72) == (30, 30)
+    assert line_layout(2000, 1, 30, 1.0, 72) == (30, 30)
     # without the canvas resolution the lines share the box evenly, as before
-    assert line_layout(attrs, 3, 90, 1.0, None) == (30, 30)
+    assert line_layout(2000, 3, 90, 1.0, None) == (30, 30)
+
+
+@pytest.mark.parametrize("box_h", [50, 120], ids=["lines overlap", "box scaled up"])
+def test_a_pitch_out_of_the_checked_range_shares_the_box_evenly(box_h):
+    # 20 px lines: a 50 px box of three would overlap them (pitch 15), a 120 px
+    # one would space them 50 px apart; neither is a box CSP was seen to make
+    assert line_layout(2000, 3, box_h, 1.0, 72) == (box_h / 3, box_h / 3)

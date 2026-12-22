@@ -267,16 +267,23 @@ def warn_unsupported(attrs: TextAttributes, layer_label) -> None:
         )
 
 
-def line_layout(attrs, n_lines, box_h, height_em, resolution):
+def line_layout(font_size, n_lines, box_h, height_em, resolution):
     """(line height, line pitch) in canvas pixels. The box is one line height
     tall plus one pitch per further line; the pitch takes the line spacing,
     so it is longer than the line height. The line height comes from the
     font size (1/100 pt at the canvas resolution) when the box has several
-    lines; a box of one line is one line height (#180)."""
-    if n_lines == 1 or not resolution or not attrs.font_size:
-        return box_h / n_lines, box_h / n_lines
-    line_h = attrs.font_size / 100 * resolution / 72 * height_em
-    return line_h, (box_h - line_h) / (n_lines - 1)
+    lines; a box of one line is one line height (#180).
+
+    Checked boxes have a pitch of 1.19 to 1.28 line heights. A pitch shorter
+    than the line height or over twice it means a case not checked (line
+    spacing under 100%, a scaled box, another unit): the lines then share
+    the box evenly, as before."""
+    even = box_h / n_lines, box_h / n_lines
+    if n_lines == 1 or not resolution or not font_size:
+        return even
+    line_h = font_size / 100 * resolution / 72 * height_em
+    pitch = (box_h - line_h) / (n_lines - 1)
+    return (line_h, pitch) if line_h <= pitch <= 2 * line_h else even
 
 
 def render_text(
@@ -312,7 +319,9 @@ def render_text(
     if font is None:
         return None
     asc, desc = font_metrics(font_name, font)
-    line_h, pitch = line_layout(attrs, len(lines), box_h, asc + desc, resolution)
+    line_h, pitch = line_layout(
+        attrs.font_size, len(lines), box_h, asc + desc, resolution
+    )
     px = max(1, int(round(line_h / (asc + desc))))
     font = font.font_variant(size=px)
     fill_rgb, outline_rgb = text_colors(attrs)
