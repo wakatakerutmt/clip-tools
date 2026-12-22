@@ -27,6 +27,7 @@ from clip_tools.text_render import (
     add_text_layers,
     find_font_file,
     font_candidates,
+    line_layout,
     render_text,
 )
 from clip_tools.types import LayerEntry
@@ -540,3 +541,26 @@ def test_only_mirrored_or_reshaped_boxes_warn(caplog):
     warn_unsupported(attrs, 3)
     assert "Text layer 2 is mirrored" in caplog.text
     assert "Text layer 3 is mirrored" in caplog.text
+
+
+@needs_font
+def test_line_spacing_is_kept_out_of_the_glyph_size():
+    # 20 pt at 72 dpi is a 20 px line; three lines 30 px apart make a box
+    # 20 + 2 * 30 = 80 px tall. The glyphs stay 20 px and the space between
+    # the lines stays blank (#180).
+    attrs = _attrs(bbox=(10, 10, 190, 90))
+    attrs.font_size = 2000
+    img = render_text("あいう\r\nあいう\r\nあいう", attrs, CANVAS, resolution=72)
+    rows = np.nonzero((img[..., 3] > 64).any(axis=1))[0]
+    bands = np.split(rows, np.nonzero(np.diff(rows) > 1)[0] + 1)
+    assert len(bands) == 3
+    for top, band in zip((10, 40, 70), bands):
+        assert top <= band[0] and band[-1] < top + 20
+
+
+def test_a_box_of_one_line_is_one_line_height():
+    attrs = _attrs(bbox=(10, 10, 190, 40))
+    attrs.font_size = 2000
+    assert line_layout(attrs, 1, 30, 1.0, 72) == (30, 30)
+    # without the canvas resolution the lines share the box evenly, as before
+    assert line_layout(attrs, 3, 90, 1.0, None) == (30, 30)
