@@ -878,6 +878,43 @@ def test_shaped_stroke_ink_grows_with_size_at_the_same_peak(monkeypatch):
     assert peak6 == pytest.approx(peak2, abs=0.05)
 
 
+def _type2_line(monkeypatch, **brush_fields):
+    a = (
+        _render_shaped(
+            monkeypatch,
+            SQUARE_NIB,
+            _mk_single_stamp_stroke(
+                brush_size=4.0, points=[(20.0 + i, 50.0) for i in range(61)]
+            ),
+            canvas=(100, 100),
+            interval_base=1.0,
+            auto_interval_type=2,
+            **brush_fields,
+        )[..., 3]
+        / 255.0
+    )[:, 30:70]
+    return float(a.sum()), float(a.max())
+
+
+def test_a_thin_type2_tip_builds_up_like_a_full_one(monkeypatch):
+    # A hard type-2 pencil tip at ThicknessBase 0.85 (also 0.5 and 0.7)
+    # built up in CSP like a full tip, with a solid core. Drawn as a thin
+    # tip (averaged image, dense stamping) its line stayed soft and faint.
+    full_ink, _ = _type2_line(monkeypatch, thickness_base=1.0)
+    ink, peak = _type2_line(monkeypatch, thickness_base=0.85)
+    assert ink / full_ink > 0.95
+    assert peak > 0.94
+
+
+def test_a_low_flow_type2_line_builds_up_more_than_its_flow(monkeypatch):
+    # CSP re-converted at flow 0.4 built the line up as if at 1 - 0.6^1.4
+    # (SHAPED_FLOW_EXPONENT); flow 1.0 is unchanged.
+    _, peak_full = _type2_line(monkeypatch, flow_base=1.0)
+    _, peak = _type2_line(monkeypatch, flow_base=0.4)
+    assert peak_full > 0.97
+    assert peak > 0.6
+
+
 def test_type2_shaped_stroke_is_even_along_its_length(monkeypatch):
     # CSP's line is evenly grainy. Stamps spaced out at a fraction of their
     # size left each round stamp's edge as a bead along the line's sides.

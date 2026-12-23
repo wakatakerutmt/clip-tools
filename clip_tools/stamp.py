@@ -899,7 +899,7 @@ Type-1 brushes keep one stamp per path sample: a size-12.6 paper brush
 built up this way kept only 0.75× of its ground-truth ink, against 0.99×
 per sample. (Rewriting the type-2 brush's column to 1 or 3 did not change
 CSP's output, so the column may stand in for another setting.) Thin tips
-(ThicknessBase < 1) keep their own spacing."""
+(ThicknessBase < 1) of other types keep their own spacing."""
 
 SHAPED_BUILD_UP_RATE_MAX = 0.94
 """Most of the way one type-2 shaped stamp moves a pixel toward the ceiling.
@@ -914,9 +914,21 @@ shows. With the texture loss in ``render_vector_line_stamp``, 0.94 put seven
 such layers at 0.96-1.03× CSP's ink. Solid tips reach the ceiling within two
 stamps either way."""
 
+SHAPED_FLOW_EXPONENT = 1.4
+"""How a type-2 shaped stamp's flow turns into its rate: ``1 - (1 - flow)^1.4``
+before ``SHAPED_BUILD_UP_RATE_MAX``. CSP builds a low-flow line up more than
+the flow itself: a pencil tip (hard, ThicknessBase 0.85) re-converted at
+flows 0.2 / 0.4 / 0.7 / 1.0 came out 0.79 / 0.82 / 0.90 / 0.99x of CSP's ink
+with the flow used as the rate, and 0.96 / 0.99 / 1.03 / 0.99x with this
+exponent. Flow 1.0 is unchanged (its rate is the cap either way)."""
+
 AUTO_INTERVAL_SIZE = 2
 """``BrushStyle.AutoIntervalType`` of the shaped brushes built up per
-``SHAPED_STAMP_INTERVAL``."""
+``SHAPED_STAMP_INTERVAL``, thin tips (ThicknessBase < 1) included: a hard
+pencil tip re-converted at ThicknessBase 0.5 / 0.7 / 0.85 came out at
+0.95-0.97x of CSP's ink built up this way, and 0.63-0.71x drawn as a thin
+tip (``thin_tip_mask`` and dense stamping), a soft line without CSP's solid
+core. The thin-tip handling was measured on types 1 and 3."""
 
 PATTERN_STAMP_OFFSET_PX = 0.3
 """CSP places a shaped (pattern-image) stamp about 0.3 canvas px right of
