@@ -141,3 +141,25 @@ def test_the_selection_mark_is_read(test000_clip):
     row = list(test000_clip)[0]._record.iloc[0].copy()
     row["SelectAreaLayerInfo"] = 1
     assert LayerRecord.from_row(row).select_area_layer_info == 1.0
+
+
+@pytest.mark.parametrize(
+    "output_attribute, shown",
+    [(1.0, False), (3.0, False), (2.0, True), (0.0, True), (None, True)],
+)
+def test_a_layer_left_out_of_the_output_is_not_drawn(output_attribute, shown):
+    """CSP leaves a layer whose output attribute has bit 0 set out of its
+    export, even when it is shown (#189)."""
+    from types import SimpleNamespace
+
+    from clip_tools.composite.compositor import Compositor
+
+    meta = SimpleNamespace(layer_type=1, output_attribute=output_attribute)
+    layer = SimpleNamespace(visible=True, metadata=meta)
+    assert Compositor((0, 0, 1, 1), None, None, isolated=True).is_shown(layer) is shown
+
+
+def test_the_output_attribute_is_read(test000_clip):
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["OutputAttribute"] = 1
+    assert LayerRecord.from_row(row).output_attribute == 1.0

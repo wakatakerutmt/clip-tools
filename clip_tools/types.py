@@ -345,9 +345,8 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         "LinkLayerStatus",
         "CropFrame",
         "LightTableReferCell",
-        # Layer-level output attribute flag (出力属性) + comic-story metadata
-        # type. Both are workflow/export-targeting metadata, not render inputs.
-        "OutputAttribute",
+        # Comic-story metadata type: workflow metadata, not a render input.
+        # (OutputAttribute is read: LayerRecord.output_attribute.)
         "ComicStoryInfoType",
         # Data of features clip-tools cannot draw yet. The compositor warns when
         # a layer using them is composited (`clip_tools.composite.unsupported`, #103).
@@ -495,6 +494,7 @@ _LAYER_RECORD_FIELD_TO_COLUMN = {
     "layer_effect_edge_new_render": "LayerEffectEdgeNewRender",
     "audio_layer": "AudioLayer",
     "select_area_layer_info": "SelectAreaLayerInfo",
+    "output_attribute": "OutputAttribute",
     "use_preview_color_type": "UsePreviewColorType",
     "use_preview_mask_color_type": "UsePreviewMaskColorType",
     "manager_3d_od": "Manager3DOd",
@@ -636,6 +636,11 @@ class LayerRecord:
     # 1 on a selection layer (選択範囲レイヤー, #150): a saved selection, which
     # CSP never exports; the compositor does not draw it (Compositor.is_shown)
     select_area_layer_info: Optional[float] = None
+    # The layer's output attribute (出力属性). Bit 0 set: CSP leaves the layer
+    # out of every export, even when it is shown; the compositor does not draw
+    # it (Compositor.is_shown). Seen as 1 on raster layers, 3 on comic-story
+    # info layers.
+    output_attribute: Optional[float] = None
     # 1 when the layer's preview colour is on (#114), which clip-tools does
     # not draw: the compositor warns (``clip_tools.composite.unsupported``)
     use_preview_color_type: Optional[float] = None
@@ -824,6 +829,7 @@ class LayerRecord:
             layer_effect_edge_new_render=opt_float("LayerEffectEdgeNewRender"),
             audio_layer=opt_float("AudioLayer"),
             select_area_layer_info=opt_float("SelectAreaLayerInfo"),
+            output_attribute=opt_float("OutputAttribute"),
             use_preview_color_type=opt_float("UsePreviewColorType"),
             use_preview_mask_color_type=opt_float("UsePreviewMaskColorType"),
             manager_3d_od=opt_float("Manager3DOd"),
