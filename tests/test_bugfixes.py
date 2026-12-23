@@ -915,6 +915,71 @@ def test_a_low_flow_type2_line_builds_up_more_than_its_flow(monkeypatch):
     assert peak > 0.6
 
 
+def test_a_type2_stroke_opacity_clamps_the_line_not_scales_it(monkeypatch):
+    # CSP builds a type-2 stroke toward full alpha and clamps it at the
+    # stroke opacity: a faint line at opacity 0.9 keeps all its ink, a
+    # solid one stops at 0.9. Building toward 0.9 scaled every pixel.
+    def line(opacity, flow):
+        a = (
+            _render_shaped(
+                monkeypatch,
+                SQUARE_NIB,
+                _mk_single_stamp_stroke(
+                    brush_size=4.0,
+                    points=[(20.0 + i, 50.0) for i in range(61)],
+                    stroke_opacity=opacity,
+                ),
+                canvas=(100, 100),
+                interval_base=1.0,
+                auto_interval_type=2,
+                flow_base=flow,
+            )[..., 3]
+            / 255.0
+        )[:, 30:70]
+        return float(a.sum()), float(a.max())
+
+    faint_full, _ = line(1.0, 0.05)
+    faint, peak = line(0.9, 0.05)
+    assert peak < 0.85
+    assert faint / faint_full > 0.98
+    _, solid_peak = line(0.9, 1.0)
+    assert solid_peak == pytest.approx(0.9, abs=0.01)
+
+
+def test_a_type2_tip_thinned_under_2px_builds_up_as_a_2px_one(monkeypatch):
+    # A pressure curve can shrink a type-2 pencil tip far below 1 px. Spaced
+    # by its own size, each such stamp set its pixels at nearly the full rate
+    # and light strokes came out too dark; spaced as a 2 px tip
+    # (SHAPED_BUILD_UP_MIN_SIZE_PX) a 0.8 px tip builds up a weaker line.
+    from clip_tools.structs.blob_parsers import BrushEffector, EffectorPressure
+    from clip_tools.types import VectorPoint
+
+    def peak(brush_size, pressure):
+        st = _mk_single_stamp_stroke(
+            brush_size=brush_size, points=[(20.0 + i, 50.0) for i in range(61)]
+        )
+        st.points = [VectorPoint(x=p.x, y=p.y, pressure=pressure) for p in st.points]
+        by_pressure = BrushEffector(
+            flags=0x11, pressure=EffectorPressure(min=0.0, curve_id=9)
+        )
+        a = (
+            _render_shaped(
+                monkeypatch,
+                SQUARE_NIB,
+                st,
+                canvas=(100, 100),
+                interval_base=1.0,
+                auto_interval_type=2,
+                flow_base=0.1,
+                size_effector=by_pressure,
+            )[..., 3]
+            / 255.0
+        )
+        return float(a[:, 30:70].max())
+
+    assert peak(8.0, 0.1) / peak(2.0, 1.0) < 0.5
+
+
 def test_type2_shaped_stroke_is_even_along_its_length(monkeypatch):
     # CSP's line is evenly grainy. Stamps spaced out at a fraction of their
     # size left each round stamp's edge as a bead along the line's sides.

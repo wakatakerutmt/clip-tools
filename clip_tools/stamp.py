@@ -487,7 +487,15 @@ SHAPED_OPACITY_CEILING_GAIN = 1.0
 opacity-curve value itself. Re-converting a file with a shaped brush's
 stroke opacity at 0.3 / 0.6 / 1.0 gave line peaks of 0.24 / 0.46 / 0.78,
 proportional to the opacity (the 0.78 is its paper texture), however many
-stamps overlapped; color and composite mode left the alpha unchanged."""
+stamps overlapped; color and composite mode left the alpha unchanged.
+
+Type-2 strokes (``AUTO_INTERVAL_SIZE``) build up toward full alpha and are
+clamped at the ceiling afterwards, so a stroke opacity below 1 lowers only
+the pixels that would pass it. Building toward the ceiling (every stamp
+moving a pixel ``rate × (ceiling − alpha)``) scaled the whole line: the
+pencil strokes at stroke opacity 0.9 in one key-animation layer carried
+0.80x of CSP's own layer pixels against 0.98x for opacity 1.0, and
+1.00x / 0.97x clamped."""
 
 ROTATION_PEN_AZIMUTH = 0x10
 """``BrushStyle.RotationEffector`` bit that turns each stamp by the pen
@@ -878,20 +886,24 @@ def sample_pattern_stamp(
     return (dy0, dy1, dx0, dx1), np.where(valid, pattern[sy, sx], 0)
 
 
-SHAPED_STAMP_INTERVAL = 0.7
+SHAPED_STAMP_INTERVAL = 0.62
 """Build-up of shaped (pattern-image) stamps along the path, for brushes
 with ``AutoIntervalType`` 2: the stroke puts down what one stamp every
-``0.7 × size`` (× ``IntervalBase``, 1.0 in every file seen) would. CSP's
+``0.62 × size`` (× ``IntervalBase``, 1.0 in every file seen) would. CSP's
 ink for such a stroke grows in proportion to its size (sizes 2 / 6 / 12 put
 down 1 : 2.9 : 6.1 the ink, at the same peak), so the build-up over a pixel
 does not depend on the size; stamping once per path sample (~1 px) built up
 three times as much at size 6 and drew it 2.2× too dark.
 
+0.62 (0.7 before) keeps the ink of four re-conversions of one key-animation
+layer at flows 0.2-1.0 within 0.94-1.04x of CSP's, with
+``SHAPED_BUILD_UP_MIN_SIZE_PX``.
+
 The stamps are laid every supersampled pixel, each at its share of the
 rate (``1 - (1 - rate)^(step / spacing)``): CSP's line is evenly grainy,
 where stamps spaced out show their edges as beads. Spread over more
 positions the grain saturates less, so the share is of a wider spacing
-(0.7, ink 0.97-1.03× at sizes 3 / 6 / 12) than the one that matches when
+(0.7 gave ink 0.97-1.03× at sizes 3 / 6 / 12) than the one that matches when
 the stamps are actually spaced out (0.37). One stamp per canvas pixel
 needs a size-dependent share (0.82× at size 3, 0.99× at 6 and 12).
 
@@ -900,6 +912,16 @@ built up this way kept only 0.75× of its ground-truth ink, against 0.99×
 per sample. (Rewriting the type-2 brush's column to 1 or 3 did not change
 CSP's output, so the column may stand in for another setting.) Thin tips
 (ThicknessBase < 1) of other types keep their own spacing."""
+
+SHAPED_BUILD_UP_MIN_SIZE_PX = 2.0
+"""Smallest size (canvas px) a type-2 stamp is spaced by in
+``SHAPED_STAMP_INTERVAL``. A steep pressure curve shrinks a pencil tip to
+well under 1 px on light strokes, where every stamp was spaced as if one
+supersampled pixel wide and set its pixels at the full rate: three
+key-animation layers came out 1.12x of CSP's own layer pixels at mean
+pressures below 0.55 and 0.93x above 0.85. From 2 px they are 0.95-1.02x
+at every pressure; tips of 2 px and more, as in the correction layers
+measured for the interval, keep their spacing."""
 
 SHAPED_BUILD_UP_RATE_MAX = 0.94
 """Most of the way one type-2 shaped stamp moves a pixel toward the ceiling.

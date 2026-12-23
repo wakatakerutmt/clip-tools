@@ -32,6 +32,7 @@ from clip_tools.stamp import (
     PATTERN_STAMP_OFFSET_PX,
     PEN_SOFT_DISC_TEXTURE_ASPECT_CUT,
     PEN_SOFT_DISC_TIPS,
+    SHAPED_BUILD_UP_MIN_SIZE_PX,
     SHAPED_BUILD_UP_RATE_MAX,
     SHAPED_FLOW_EXPONENT,
     SHAPED_OPACITY_CEILING_GAIN,
@@ -731,9 +732,14 @@ def render_vector_line_stamp(
             )
             rate = min(1.0, per_stamp_alpha * flow_mult)
             if size_build_up:
+                # Type-2 stamps build toward full alpha; the stroke's
+                # ceiling clamps the finished stroke (see
+                # ``SHAPED_OPACITY_CEILING_GAIN``).
+                cap = 1.0
                 rate = 1.0 - (1.0 - rate) ** SHAPED_FLOW_EXPONENT
                 rate = min(rate, SHAPED_BUILD_UP_RATE_MAX)
-                spacing = max(1.0, size * brush.interval_base * SHAPED_STAMP_INTERVAL)
+                build_size = max(size, SHAPED_BUILD_UP_MIN_SIZE_PX * ss)
+                spacing = build_size * brush.interval_base * SHAPED_STAMP_INTERVAL
                 rate = 1.0 - (1.0 - rate) ** (stamp_step(size) / spacing)
             cx = (s.x + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[0]
             cy = (s.y + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[1]
@@ -871,6 +877,8 @@ def render_vector_line_stamp(
                 (cut_dx + shift, cut_dy + shift),
                 brush.anti_alias != 0,
             )
+        if size_build_up:
+            np.minimum(stroke_alpha, min(1.0, stroke_stats["cap"]), out=stroke_alpha)
         sh, sw = stroke_alpha.shape
         # Apply the brush's paper-grain texture per-pixel to the
         # stroke alpha plane before compositing.
