@@ -314,9 +314,13 @@ class Compositor:
     def is_shown(self, layer) -> bool:
         if self._layer_filter is not None and not self._layer_filter(layer):
             return False
+        meta = getattr(layer, "metadata", None)
         # A selection layer keeps a saved selection: CSP tints it on screen
         # but never exports it, even when shown (#150).
-        if flag_on(getattr(layer, "metadata", None), "select_area_layer_info"):
+        if flag_on(meta, "select_area_layer_info"):
+            return False
+        # Nor a layer whose output attribute (出力属性) has bit 0 set (#189).
+        if flag_on(meta, "output_attribute") and int(meta.output_attribute) & 1:
             return False
         return bool(getattr(layer, "visible", True) or self._force)
 
