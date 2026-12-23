@@ -134,11 +134,22 @@ def apply_layer_color(layer, color: np.ndarray) -> np.ndarray:
     Each pixel's luminance (RGB mean) picks a point between the layer
     color's main (luminance 0) and sub (luminance 1) colors, so black ink
     becomes the main color and white stays the sub color.
+
+    A monochrome layer (expression color ``LayerColorTypeIndex`` 1) that
+    does not draw white (``LayerColorTypeWhiteChecked`` 0) has only black
+    ink, so every pixel takes the main color: CSP drew light gray, orange
+    and black strokes on such layers all in the main color.
     """
     lc = layer_color_rgb(layer)
     if lc is None:
         return color
     main, sub = lc
+    meta = layer.metadata
+    if (
+        getattr(meta, "layer_color_type_index", None) == 1.0
+        and getattr(meta, "layer_color_type_white_checked", None) == 0.0
+    ):
+        return np.broadcast_to(np.asarray(main, dtype=np.float32), color.shape).copy()
     lum = color.mean(axis=-1, keepdims=True)
     main_a = np.asarray(main, dtype=np.float32)
     sub_a = np.asarray(sub, dtype=np.float32)
