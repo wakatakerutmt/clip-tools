@@ -77,6 +77,29 @@ def test_apply_layer_color_maps_black_to_main_white_to_sub():
     np.testing.assert_allclose(out[0, 2], [1.0, 0.5, 0.5])
 
 
+def test_a_monochrome_layer_without_white_paints_everything_main():
+    # Expression color monochrome (type 1) with white off: CSP draws every
+    # pixel in the main color, a light gray stroke too.
+    layer = types.SimpleNamespace(
+        metadata=meta(layer_color_type_index=1.0, layer_color_type_white_checked=0.0)
+    )
+    color = np.array(
+        [[[0.0, 0.0, 0.0], [0.84, 0.84, 0.84], [1.0, 0.26, 0.0]]], np.float32
+    )
+    out = apply_layer_color(layer, color)
+    assert out.dtype == np.float32
+    np.testing.assert_allclose(out[0], [[1.0, 0.0, 0.0]] * 3)
+
+
+def test_a_monochrome_layer_drawing_white_still_blends():
+    # White on: not checked against CSP yet, so the luminance blend stays.
+    layer = types.SimpleNamespace(
+        metadata=meta(layer_color_type_index=1.0, layer_color_type_white_checked=1.0)
+    )
+    color = np.array([[[0.5, 0.5, 0.5]]], np.float32)
+    np.testing.assert_allclose(apply_layer_color(layer, color)[0, 0], [1.0, 0.5, 0.5])
+
+
 def test_apply_layer_color_noop_without_layer_color():
     layer = types.SimpleNamespace(metadata=meta(draw_color_enable=0.0))
     color = np.zeros((1, 1, 3), np.float32)
