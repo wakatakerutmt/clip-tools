@@ -490,8 +490,11 @@ proportional to the opacity (the 0.78 is its paper texture), however many
 stamps overlapped; color and composite mode left the alpha unchanged.
 
 Type-2 strokes (``AUTO_INTERVAL_SIZE``) build up toward full alpha and are
-clamped at the ceiling afterwards, so a stroke opacity below 1 lowers only
-the pixels that would pass it. Building toward the ceiling (every stamp
+clipped at the ceiling afterwards, so a stroke opacity below 1 lowers only
+the pixels that would pass it. Brushes whose opacity follows the pen
+pressure, whose ceiling changes along the stroke, still build toward each
+stamp's ceiling (not measured in CSP; no such type-2 brush in the files
+seen). Building toward the ceiling (every stamp
 moving a pixel ``rate × (ceiling − alpha)``) scaled the whole line: the
 pencil strokes at stroke opacity 0.9 in one key-animation layer carried
 0.80x of CSP's own layer pixels against 0.98x for opacity 1.0, and
@@ -924,7 +927,9 @@ at every pressure; tips of 2 px and more, as in the correction layers
 measured for the interval, keep their spacing."""
 
 SHAPED_BUILD_UP_RATE_MAX = 0.94
-"""Most of the way one type-2 shaped stamp moves a pixel toward the ceiling.
+"""Most of the way one type-2 shaped stamp moves a pixel toward full alpha
+(toward the ceiling before the stroke opacity became a clip, see
+``SHAPED_OPACITY_CEILING_GAIN``; the fit below was at stroke opacity 1).
 At flow 1.0 the share in ``SHAPED_STAMP_INTERVAL`` is 1 whatever the
 spacing, so every stamp sets the pixels it covers to the ceiling × its
 coverage: a grainy tip (an image averaging 0.4) then fills in solid. Its

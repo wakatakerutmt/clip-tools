@@ -49,6 +49,7 @@ from clip_tools.stamp import (
     erase_alpha_onto,
     hard_disc_render_diameter,
     has_implicit_pressure_flow,
+    has_pressure_opacity_curve,
     is_soft_multiply_pen,
     pattern_alpha_into,
     pattern_flips,
@@ -502,6 +503,10 @@ def render_vector_line_stamp(
         # Type-2 shaped tips build up in proportion to their size, thin
         # ones too (AUTO_INTERVAL_SIZE).
         size_build_up = shaped and brush.auto_interval_type == AUTO_INTERVAL_SIZE
+        # Type-2 stamps build toward full alpha and the finished stroke is
+        # clipped at its ceiling (``SHAPED_OPACITY_CEILING_GAIN``), when the
+        # ceiling is one value for the whole stroke.
+        clip_at_ceiling = size_build_up and not has_pressure_opacity_curve(brush)
         # Other thin shaped tips (ThicknessBase < 1) need stamps closer than
         # their squashed width, not one per path sample.
         dense_shaped = shaped and not size_build_up and brush.thickness_base < 1.0
@@ -696,7 +701,7 @@ def render_vector_line_stamp(
             # direction when RotationEffector has ``stamp.ROTATION_LINE_DIRECTION``
             # and a random turn when it has ``stamp.ROTATION_RANDOM``. Each
             # stamp builds the stroke alpha up toward stroke opacity × the
-            # pressure opacity curve.
+            # pressure opacity curve (toward 1 when ``clip_at_ceiling``).
             rot = stamp_rotation(brush, base_rot, s.angle_deg, rng, tangent_rad)
             counter = pattern_counter[0]
             n_tex = len(tex_masks)
@@ -731,15 +736,15 @@ def render_vector_line_stamp(
                 thick, 1.0, cp, effector_curves
             )
             rate = min(1.0, per_stamp_alpha * flow_mult)
-            if size_build_up:
-                # Type-2 stamps build toward full alpha; the stroke's
-                # ceiling clamps the finished stroke (see
-                # ``SHAPED_OPACITY_CEILING_GAIN``).
+            if clip_at_ceiling:
                 cap = 1.0
+            if size_build_up:
                 rate = 1.0 - (1.0 - rate) ** SHAPED_FLOW_EXPONENT
                 rate = min(rate, SHAPED_BUILD_UP_RATE_MAX)
                 build_size = max(size, SHAPED_BUILD_UP_MIN_SIZE_PX * ss)
-                spacing = build_size * brush.interval_base * SHAPED_STAMP_INTERVAL
+                spacing = max(
+                    1.0, build_size * brush.interval_base * SHAPED_STAMP_INTERVAL
+                )
                 rate = 1.0 - (1.0 - rate) ** (stamp_step(size) / spacing)
             cx = (s.x + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[0]
             cy = (s.y + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[1]
@@ -877,7 +882,7 @@ def render_vector_line_stamp(
                 (cut_dx + shift, cut_dy + shift),
                 brush.anti_alias != 0,
             )
-        if size_build_up:
+        if clip_at_ceiling:
             np.minimum(stroke_alpha, min(1.0, stroke_stats["cap"]), out=stroke_alpha)
         sh, sw = stroke_alpha.shape
         # Apply the brush's paper-grain texture per-pixel to the

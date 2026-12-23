@@ -946,6 +946,39 @@ def test_a_type2_stroke_opacity_clamps_the_line_not_scales_it(monkeypatch):
     assert solid_peak == pytest.approx(0.9, abs=0.01)
 
 
+def test_a_type2_stroke_whose_opacity_follows_pressure_keeps_a_faint_tail(
+    monkeypatch,
+):
+    # The ceiling of a brush whose opacity follows the pen pressure changes
+    # along the stroke; clipping the whole stroke at its highest ceiling
+    # drew a light-pressure tail as dark as the body.
+    from clip_tools.structs.blob_parsers import BrushEffector, EffectorPressure
+    from clip_tools.types import VectorPoint
+
+    st = _mk_single_stamp_stroke(
+        brush_size=4.0, points=[(10.0 + i, 50.0) for i in range(81)]
+    )
+    st.points = [
+        VectorPoint(x=p.x, y=p.y, pressure=1.0 if p.x < 50 else 0.2) for p in st.points
+    ]
+    a = (
+        _render_shaped(
+            monkeypatch,
+            SQUARE_NIB,
+            st,
+            canvas=(100, 100),
+            interval_base=1.0,
+            auto_interval_type=2,
+            opacity_effector=BrushEffector(
+                flags=0x11, pressure=EffectorPressure(min=0.0, curve_id=9)
+            ),
+        )[..., 3]
+        / 255.0
+    )
+    assert a[:, 20:40].max() > 0.9
+    assert a[:, 65:85].max() < 0.3
+
+
 def test_a_type2_tip_thinned_under_2px_builds_up_as_a_2px_one(monkeypatch):
     # A pressure curve can shrink a type-2 pencil tip far below 1 px. Spaced
     # by its own size, each such stamp set its pixels at nearly the full rate
