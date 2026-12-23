@@ -72,6 +72,26 @@ def test_ruler_index_is_ignored(test000_clip):
     assert LayerRecord.from_row(row).layer_name == row["LayerName"]
 
 
+def test_draw_upper_mipmap_for_line_is_ignored(test000_clip):
+    """Newer CSP writes two columns on some raster layers (#195): a flag,
+    0 (off) in every file seen, and a small kind number that is not an index
+    into Mipmap. With the flag off the layer draws from its own pixels."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["DrawUpperMipmapForLineFlag"] = 0
+    row["DrawUpperMipmapForLineIndex"] = 2
+    assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
+def test_draw_upper_mipmap_for_line_turned_on_still_raises(test000_clip):
+    """Only the off state is known: a layer with the flag on stops the load
+    instead of drawing without the feature."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["DrawUpperMipmapForLineFlag"] = 1
+    row["DrawUpperMipmapForLineIndex"] = 2
+    with pytest.raises(ValueError, match="DrawUpperMipmapForLineFlag"):
+        LayerRecord.from_row(row)
+
+
 def test_a_ruler_shape_is_not_drawn():
     """The ruler's VectorObjectList row carries its host layer's id, so it would
     replace the layer's strokes if drawn (#149). Other vectors stay."""

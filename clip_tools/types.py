@@ -504,6 +504,18 @@ _LAYER_RECORD_FIELD_TO_COLUMN = {
     "guide_move": "GuideMove",
 }
 
+# Columns ignored only while the feature they belong to is off: column ->
+# the flag column that switches it on. With the flag on they count as
+# unknown, so a file that uses the feature still stops at parse time.
+# DrawUpperMipmapForLine* (#195): written by newer CSP on some raster layers,
+# the flag 0 in every file seen and the kind number 2 (not an index into
+# Mipmap). With the flag off the layer draws from its own pixels.
+LAYER_RECORD_OFF_FEATURE_COLUMNS = {
+    "DrawUpperMipmapForLineFlag": "DrawUpperMipmapForLineFlag",
+    "DrawUpperMipmapForLineIndex": "DrawUpperMipmapForLineFlag",
+}
+
+
 LAYER_RECORD_KNOWN_COLUMNS = (
     frozenset(_LAYER_RECORD_FIELD_TO_COLUMN.values()) | LAYER_RECORD_IGNORED_COLUMNS
 )
@@ -675,6 +687,9 @@ class LayerRecord:
         unknown = []
         for col in row.index:
             if col in LAYER_RECORD_KNOWN_COLUMNS or VERSION_FLAG_COLUMN.fullmatch(col):
+                continue
+            flag = LAYER_RECORD_OFF_FEATURE_COLUMNS.get(col)
+            if flag is not None and not row.get(flag):
                 continue
             v = row[col]
             if v is None:
