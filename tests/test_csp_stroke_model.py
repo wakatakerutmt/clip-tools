@@ -237,6 +237,58 @@ def test_spray_paper_grain_moves_with_the_layer():
     assert np.array_equal(moved, spray(np.roll(STRIPES, 3, axis=1)))
 
 
+def test_spray_soft_discs_blend_around_each_particle(monkeypatch):
+    """A spray brush without a pattern draws soft discs. Each particle is
+    blended over its own box, not over the whole canvas: a dense spray on a
+    large canvas took hours when every particle touched every pixel."""
+    import clip_tools.spray as spray_mod
+
+    sizes = []
+
+    class CountingNumpy:
+        def __getattr__(self, name):
+            return getattr(np, name)
+
+        @staticmethod
+        def where(cond, *a):
+            sizes.append(np.asarray(cond).size)
+            return np.where(cond, *a)
+
+    monkeypatch.setattr(spray_mod, "np", CountingNumpy())
+    b = brush(spray_flag=1, spray_size_base=3.0, spray_density_base=5.0)
+    buf = np.zeros((300, 400, 4), dtype=np.float32)
+    render_spray_stroke(line(op=0.6, bsize=12.0), b, buf, 1, {}, {}, {}, {})
+    assert buf[..., 3].max() > 0.1
+    assert sizes and max(sizes) < 100 * 100
+
+
+def test_spray_composites_only_the_box_it_covered(monkeypatch):
+    """The paper grain and the composite at the end of a spray stroke run
+    on the box the particles covered. On the whole canvas they took about a
+    second per stroke, hours on a file with thousands of spray strokes."""
+    import clip_tools.spray as spray_mod
+
+    shapes = []
+    real = spray_mod.composite_q15_alpha_onto
+    monkeypatch.setattr(
+        spray_mod,
+        "composite_q15_alpha_onto",
+        lambda buf, a, color: shapes.append(a.shape) or real(buf, a, color),
+    )
+    b = brush(
+        spray_flag=1,
+        spray_size_base=3.0,
+        spray_density_base=2.0,
+        texture_pattern=5,
+        texture_density_base=1.0,
+    )
+    buf = np.zeros((600, 800, 4), dtype=np.float32)
+    render_spray_stroke(line(op=0.6, bsize=12.0), b, buf, 1, {}, {}, {5: STRIPES}, {})
+    assert buf[..., 3].max() > 0.1
+    ((h, w),) = shapes
+    assert h < 100 and w < 200
+
+
 def test_line_renderer_hands_spray_brushes_to_the_spray_renderer(monkeypatch):
     """A ``SprayFlag != 0`` stroke goes from ``render_vector_line_stamp`` to
     ``render_spray_stroke``, once."""

@@ -47,9 +47,10 @@ def disc_alpha_into(
     opacity: float,
     accumulate: bool = False,
     cap: float = 1.0,
-) -> None:
+) -> Optional[Tuple[slice, slice]]:
     """Accumulate an analytic elliptical soft stamp into an alpha buffer using
-    MAX (not over-composite), or with ``accumulate`` toward ``cap``.
+    MAX (not over-composite), or with ``accumulate`` toward ``cap``. Returns
+    the (rows, columns) box it wrote, or None when the stamp is off the buffer.
 
     Separate x/y radii + rotation support chisel / brush-tip brushes where
     ``ThicknessBase`` is an aspect ratio (short-axis / long-axis) and
@@ -71,7 +72,7 @@ def disc_alpha_into(
     dx1 = min(alpha_buf.shape[1], x1)
     dy1 = min(alpha_buf.shape[0], y1)
     if dx1 <= dx0 or dy1 <= dy0:
-        return
+        return None
     # World-coords relative to stamp center.
     yy = np.arange(dy0, dy1) + 0.5 - cy
     xx = np.arange(dx0, dx1) + 0.5 - cx
@@ -127,6 +128,7 @@ def disc_alpha_into(
         # Hard brushes: overlapping stamps form a single silhouette via MAX
         # (avoids per-stamp AA boundaries in the interior).
         np.maximum(region, src_a, out=region)
+    return slice(dy0, dy1), slice(dx0, dx1)
 
 
 def compute_stamp_dimensions(
