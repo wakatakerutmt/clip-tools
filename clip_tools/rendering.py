@@ -33,6 +33,7 @@ from clip_tools.stamp import (
     PEN_SOFT_DISC_TEXTURE_ASPECT_CUT,
     PEN_SOFT_DISC_TIPS,
     SHAPED_BUILD_UP_RATE_MAX,
+    SHAPED_FLOW_EXPONENT,
     SHAPED_OPACITY_CEILING_GAIN,
     SHAPED_STAMP_INTERVAL,
     SOFT_DISC_MIN_STEP_PX,
@@ -497,17 +498,14 @@ def render_vector_line_stamp(
             "pen_n": 0,
         }
 
-        # Thin shaped tips (ThicknessBase < 1) need stamps closer than
+        # Type-2 shaped tips build up in proportion to their size, thin
+        # ones too (AUTO_INTERVAL_SIZE).
+        size_build_up = shaped and brush.auto_interval_type == AUTO_INTERVAL_SIZE
+        # Other thin shaped tips (ThicknessBase < 1) need stamps closer than
         # their squashed width, not one per path sample.
-        dense_shaped = shaped and brush.thickness_base < 1.0
+        dense_shaped = shaped and not size_build_up and brush.thickness_base < 1.0
         if dense_shaped:
             tex_masks = [thin_tip_mask(m) for m in tex_masks]
-
-        size_build_up = (
-            shaped
-            and not dense_shaped
-            and brush.auto_interval_type == AUTO_INTERVAL_SIZE
-        )
         # Soft discs, thin shaped tips and type-2 shaped tips are laid
         # at their own spacing along the path, between path samples too.
         interpolate = dense_soft or dense_shaped or size_build_up
@@ -733,6 +731,7 @@ def render_vector_line_stamp(
             )
             rate = min(1.0, per_stamp_alpha * flow_mult)
             if size_build_up:
+                rate = 1.0 - (1.0 - rate) ** SHAPED_FLOW_EXPONENT
                 rate = min(rate, SHAPED_BUILD_UP_RATE_MAX)
                 spacing = max(1.0, size * brush.interval_base * SHAPED_STAMP_INTERVAL)
                 rate = 1.0 - (1.0 - rate) ** (stamp_step(size) / spacing)
