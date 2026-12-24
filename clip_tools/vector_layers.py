@@ -158,7 +158,8 @@ def parse_layer_strokes(
     blob: bytes, offset: Optional[Tuple[int, int]] = None
 ) -> List[VectorStroke]:
     """Parse a vector blob and move its strokes to canvas space by the
-    owning layer's ``offset`` (see ``vector_layer_offsets``)."""
+    owning layer's ``offset`` (see ``vector_layer_offsets``). A CURVE point's
+    handle (``curve``) is a position too, so it moves with the point."""
     strokes = parse_vector_binary(blob)
     if offset:
         dx, dy = offset
@@ -166,6 +167,8 @@ def parse_layer_strokes(
             for p in stroke.points:
                 p.x += dx
                 p.y += dy
+                if p.curve is not None:
+                    p.curve = (p.curve[0] + dx, p.curve[1] + dy)
     return strokes
 
 

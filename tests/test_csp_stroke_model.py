@@ -856,6 +856,23 @@ def test_parse_layer_strokes_moves_points_by_offset(monkeypatch):
     assert vector_layers.parse_layer_strokes(b"", None)[0].points[0].x == 10.0
 
 
+def test_parse_layer_strokes_moves_curve_handles_with_the_points(monkeypatch):
+    """A CURVE point's handle is a position in layer space like the point
+    itself. Left unmoved, a straight curve stroke on a moved layer bowed
+    far off its line toward the handles' old place."""
+
+    def curve_line(blob):
+        st = line(x0=10, x1=20)
+        st.vtype = VectorType.CURVE
+        for p in st.points:
+            p.curve = (p.x, p.y)
+        return [st]
+
+    monkeypatch.setattr(vector_layers, "parse_vector_binary", curve_line)
+    moved = vector_layers.parse_layer_strokes(b"", (4, -2))[0].points
+    assert [p.curve for p in moved] == [(p.x, p.y) for p in moved]
+
+
 def test_rasterize_vectors_draws_moved_layer_at_its_offset(monkeypatch):
     """A stroke stored off-canvas in layer space must still be drawn when
     the layer offset moves it onto the canvas."""
