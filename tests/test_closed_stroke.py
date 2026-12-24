@@ -84,11 +84,11 @@ def test_closing_segment_is_skipped_when_the_ends_already_meet():
 
 
 def test_closing_segment_of_a_curve_stroke_is_straight():
-    # The first point's handle sits far off; the closing segment ignores it.
+    # The last point's handle sits far off; the closing segment ignores it.
     pts = parse_vector_binary(stroke_blob(88, VectorType.CURVE, points=SQUARE))[
         0
     ].points
-    pts[0] = dataclasses.replace(pts[0], curve=(500.0, 500.0))
+    pts[-1] = dataclasses.replace(pts[-1], curve=(500.0, 500.0))
     closed = sample_curve_points(pts, VectorType.CURVE, aa_on=False, closed=True)
     closing = [s for s in closed if s.segment == len(pts) - 1]
     assert max(abs(s.x - 10.0) for s in closing) < 1.0

@@ -47,9 +47,10 @@ def disc_alpha_into(
     opacity: float,
     accumulate: bool = False,
     cap: float = 1.0,
-) -> None:
+) -> Optional[Tuple[slice, slice]]:
     """Accumulate an analytic elliptical soft stamp into an alpha buffer using
-    MAX (not over-composite), or with ``accumulate`` toward ``cap``.
+    MAX (not over-composite), or with ``accumulate`` toward ``cap``. Returns
+    the (rows, columns) box it wrote, or None when the stamp is off the buffer.
 
     Separate x/y radii + rotation support chisel / brush-tip brushes where
     ``ThicknessBase`` is an aspect ratio (short-axis / long-axis) and
@@ -71,7 +72,7 @@ def disc_alpha_into(
     dx1 = min(alpha_buf.shape[1], x1)
     dy1 = min(alpha_buf.shape[0], y1)
     if dx1 <= dx0 or dy1 <= dy0:
-        return
+        return None
     # World-coords relative to stamp center.
     yy = np.arange(dy0, dy1) + 0.5 - cy
     xx = np.arange(dx0, dx1) + 0.5 - cx
@@ -127,6 +128,7 @@ def disc_alpha_into(
         # Hard brushes: overlapping stamps form a single silhouette via MAX
         # (avoids per-stamp AA boundaries in the interior).
         np.maximum(region, src_a, out=region)
+    return slice(dy0, dy1), slice(dx0, dx1)
 
 
 def compute_stamp_dimensions(
@@ -480,7 +482,18 @@ opacity-curve value), clamped to 1. Measured by re-converting a file with
 the opacity curve flattened to 0.1 / 0.25 / 0.5 / 0.75 and the stroke
 opacity at 0.8 and 1.0: the rendered line peak was 1.49 × the product in
 every case (0.118 / 0.298 / 0.596 / 0.894 at 0.8; 0.745 for 0.5 at 1.0),
-with and without the paper texture."""
+with and without the paper texture. Those were brushes with a pressure
+opacity curve. A hard pen without one (hardness 1.0, its opacity the stroke
+opacity alone) peaked at the stroke opacity itself, 127 / 255 at opacity
+0.5, so a hard disc (``HARD_CEILING_MIN_HARDNESS`` or more) without the
+curve gets no gain. A soft one without the curve (hardness 0.6, stroke
+opacity 0.7) kept the gain: its light lines matched CSP's own layer pixels
+with it and nearly vanished without."""
+
+HARD_CEILING_MIN_HARDNESS = 0.9
+"""Hardness from which a disc without a pressure opacity curve levels off
+at the stroke opacity (see ``OPACITY_CEILING_GAIN``); the same line between
+hard and soft discs as the renderer's."""
 
 SHAPED_OPACITY_CEILING_GAIN = 1.0
 """Shaped (pattern-image) strokes level off at the stroke opacity × the
@@ -488,6 +501,37 @@ opacity-curve value itself. Re-converting a file with a shaped brush's
 stroke opacity at 0.3 / 0.6 / 1.0 gave line peaks of 0.24 / 0.46 / 0.78,
 proportional to the opacity (the 0.78 is its paper texture), however many
 stamps overlapped; color and composite mode left the alpha unchanged."""
+
+PLAIN_TIP_INTERVAL_TYPE = 3
+PLAIN_TIP_FULL_WIDTH_PX = 2.8
+PLAIN_TIP_SATURATION_PX = 0.27
+"""An image tip of ``AutoIntervalType`` 3 (not squashed thin) is drawn at
+least ``PLAIN_TIP_FULL_WIDTH_PX × (1 − exp(−size / PLAIN_TIP_SATURATION_PX))``
+across, unsquashed (see ``plain_tip_size``). Below about 2.8 px this floor
+is what is drawn; above it the tip's own size and thickness take over
+without a step, as the floor levels off. No CSP line wider than 2 px was
+measured with such a tip.
+
+Measured on a pencil whose size curve takes the tip to 0.05-2 px, over
+about 9,000 cross-sections of its lines in CSP's export: the ink across
+the line levels off at about 1.55 above 0.6 px and falls off below it,
+as ``1.55 × (1 − exp(−size / 0.27))``. The tip's thickness (0.68-1.36
+there) did not show in CSP's lines. Drawn this way the ink is 0.93-1.08×
+CSP's from 0.15 px up (0.73× below). Drawn at its own size the tip gave
+0.53× CSP's ink; at least 1 px and 1 px wider, 1.6× on the lightest
+strokes and 0.74× at 0.6-1 px. Type 1 tips are left at their size: grown,
+lines of 3-8 px drawn with them came out wider and darker than CSP's."""
+
+
+def plain_tip_size(size: float, ss: int) -> float:
+    """Size, in supersampled px, a plain image tip of ``size`` is drawn at
+    (see ``PLAIN_TIP_FULL_WIDTH_PX``)."""
+    return (
+        PLAIN_TIP_FULL_WIDTH_PX
+        * (1.0 - math.exp(-size / ss / PLAIN_TIP_SATURATION_PX))
+        * ss
+    )
+
 
 ROTATION_PEN_AZIMUTH = 0x10
 """``BrushStyle.RotationEffector`` bit that turns each stamp by the pen
@@ -587,13 +631,14 @@ def stroke_opacity_ceiling(
     CSP treats the OpacityEffector output as a ceiling on how far the
     stroke's flow can build up, not as a per-stamp flow: a stroke whose
     opacity curve is flat at ``a`` renders at a fixed level however many
-    stamps overlap (see ``OPACITY_CEILING_GAIN``).
+    stamps overlap (see ``OPACITY_CEILING_GAIN``). A hard disc without a
+    pressure opacity curve levels off at the stroke opacity, with no gain.
     """
-    curve = (
-        apply_effector(brush.opacity_effector, 1.0, cp, effector_curves)
-        if has_pressure_opacity_curve(brush)
-        else 1.0
-    )
+    if not has_pressure_opacity_curve(brush):
+        if brush.hardness >= HARD_CEILING_MIN_HARDNESS:
+            return stroke_op
+        return gain * stroke_op
+    curve = apply_effector(brush.opacity_effector, 1.0, cp, effector_curves)
     return gain * stroke_op * curve
 
 
@@ -958,14 +1003,22 @@ def thin_tip_mask(pattern: np.ndarray) -> np.ndarray:
 
 
 def pattern_footprint(
-    pattern: np.ndarray, size: float, thickness: float, min_width: float
+    pattern: np.ndarray,
+    size: float,
+    thickness: float,
+    min_width: float,
+    min_size: float = 0.0,
 ) -> Tuple[float, float]:
     """``(width, height)`` a shaped stamp covers before rotation: the long
     side of the image at ``size``, the width squashed by ``thickness`` but
-    never below ``min_width``."""
+    never below ``min_width``, and neither side below the image drawn
+    unsquashed at ``min_size`` (see ``plain_tip_size``)."""
     th, tw = pattern.shape
     long_side = float(max(th, tw))
-    return max(min_width, size * tw / long_side * thickness), size * th / long_side
+    return (
+        max(min_width, size * tw / long_side * thickness, min_size * tw / long_side),
+        max(size, min_size) * th / long_side,
+    )
 
 
 def pattern_alpha_into(
@@ -982,6 +1035,7 @@ def pattern_alpha_into(
     thickness: float = 1.0,
     line: Optional[Tuple[float, float, float]] = None,
     min_width: float = 1.0,
+    min_size: float = 0.0,
 ) -> None:
     """Build a shaped-brush stamp up toward ``cap`` in a stroke alpha plane.
 
@@ -996,7 +1050,7 @@ def pattern_alpha_into(
     the line's center reaches ``K = rate × k_line`` (see
     ``SOFT_DISC_LINE_DENSITY``) however thin or turned the stamp is.
     """
-    size_x, size_y = pattern_footprint(pattern, size, thickness, min_width)
+    size_x, size_y = pattern_footprint(pattern, size, thickness, min_width, min_size)
     sampled = sample_pattern_stamp(
         alpha_buf.shape,
         pattern,

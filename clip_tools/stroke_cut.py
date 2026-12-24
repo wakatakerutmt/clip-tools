@@ -111,7 +111,8 @@ def split_cut_ends(
 
     def middle_point(c: VectorPoint, e: CutEdge) -> VectorPoint:
         # A straight segment between the middle and ``c``: a CURVE handle
-        # belongs to the segment the corner ended.
+        # shapes the segment leaving its point, so the start's middle
+        # takes none, and ``c`` loses its own at the end.
         return dataclasses.replace(c, x=e.middle[0], y=e.middle[1], curve=None)
 
     # Assumed: a 3-point stroke cut at both ends with an outlined middle is
@@ -139,7 +140,7 @@ def split_cut_ends(
             # The middle takes the corner's place, and its flow: ``c`` is
             # the other end of a two-point stroke, faded if cut square.
             pts[i] = dataclasses.replace(middle_point(c, e), flow=corner.flow)
-            if at_start:
+            if not at_start:
                 pts[j] = dataclasses.replace(c, curve=None)
             continue
         if width <= 0:

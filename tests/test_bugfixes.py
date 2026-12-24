@@ -22,6 +22,7 @@ CSP native output on the reported fixture.
 
 from __future__ import annotations
 
+import math
 import types
 from typing import List
 
@@ -2516,3 +2517,48 @@ def test_layer_composite_does_not_fill_a_layer_that_only_keeps_a_paint_color(
     cls, layer = _pixel_less_leaf(PAPER)
     assert cls.composite(layer) == "engine"
     assert len(engine) == 1
+
+
+def test_a_thin_plain_image_tip_levels_off_in_width(monkeypatch):
+    # A pencil's size curve can take its image tip down to a fraction of a
+    # pixel; CSP's lines from such a tip level off at about 2.8 px wide and
+    # thin out below 0.6 px (PLAIN_TIP_FULL_WIDTH_PX). A wider tip keeps
+    # its size.
+    def ink(size):
+        a = (
+            _render_shaped(
+                monkeypatch,
+                SQUARE_NIB,
+                _mk_single_stamp_stroke(
+                    brush_size=size,
+                    points=[(20.0 + i, 50.0 + 0.05 * i) for i in range(61)],
+                ),
+                canvas=(100, 100),
+                interval_base=1.0,
+                auto_interval_type=3,
+            )[..., 3]
+            / 255.0
+        )[:, 30:70]
+        return float(a.sum()) / 40
+
+    def width(size):
+        return 2.8 * (1.0 - math.exp(-size / 0.27))
+
+    for size in (0.2, 0.5, 1.0):
+        assert ink(size) == pytest.approx(width(size), rel=0.1)
+    assert ink(4.0) == pytest.approx(4.0, rel=0.1)
+
+
+def test_a_squashed_plain_tip_has_no_width_step():
+    # Where the tip's own size overtakes PLAIN_TIP_FULL_WIDTH_PX, the
+    # footprint changes smoothly, whatever the thickness.
+    from clip_tools.stamp import pattern_footprint, plain_tip_size
+
+    nib = np.ones((8, 8))
+    for thickness in (0.45, 1.0, 1.4):
+        widths = [
+            pattern_footprint(nib, s, thickness, 0.0, plain_tip_size(s, 1))
+            for s in np.linspace(2.5, 3.1, 61)
+        ]
+        steps = np.abs(np.diff(np.array(widths), axis=0))
+        assert steps.max() < 0.05

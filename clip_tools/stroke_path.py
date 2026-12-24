@@ -62,6 +62,13 @@ def standard_spline_point(
     return x, y
 
 
+CORNER_POINT_FLAG = 0x1
+"""A point flag that marks a corner: CSP's line turns sharply there, so the
+spline on either side does not reach past it. A line drawn as one stroke
+with corners overshot each corner by up to 45 px when the window ran past
+it, and matched CSP's export once it stopped there."""
+
+
 def standard_window(
     pts: List[VectorPoint], i: int
 ) -> Tuple[
@@ -76,10 +83,13 @@ def standard_window(
 
     Endpoints are duplicated when the window walks off either end of the
     polyline (the only convention compatible with the formula's
-    "interpolates p2 and p3" behavior).
+    "interpolates p2 and p3" behavior), or past a corner point
+    (``CORNER_POINT_FLAG``) on either side of the segment.
     """
     n = len(pts)
-    p = lambda j: (pts[max(0, min(n - 1, j))].x, pts[max(0, min(n - 1, j))].y)
+    lo = next((j for j in range(i, -1, -1) if pts[j].flags & CORNER_POINT_FLAG), 0)
+    hi = next((j for j in range(i + 1, n) if pts[j].flags & CORNER_POINT_FLAG), n - 1)
+    p = lambda j: (pts[max(lo, min(hi, j))].x, pts[max(lo, min(hi, j))].y)
     return p(i - 2), p(i - 1), p(i), p(i + 1), p(i + 2), p(i + 3)
 
 
@@ -108,9 +118,11 @@ def sample_curve_points(
 
     - STANDARD: 6-point local piecewise-quadratic spline (see
       `standard_spline_point`).
-    - CURVE: quadratic Bezier chain. Each non-first control point owns one
-      "curve" handle; the segment from control[i] → control[i+1] uses
-      `(control[i], control[i+1].curve, control[i+1])`.
+    - CURVE: quadratic Bezier chain. A point's "curve" handle shapes the
+      segment leaving it: control[i] → control[i+1] uses
+      `(control[i], control[i].curve, control[i+1])`. The handles lie
+      between the two points, and CSP's lines follow this reading (the
+      last point's handle shapes no segment).
     - BEZIER: should be a cubic Bezier chain, but the parser currently
       captures handles only at controls i=1, i=N-2, i=N-1 (over-fit to
       3-/4-control samples). Until handle parsing is generalized for 5+
@@ -120,7 +132,8 @@ def sample_curve_points(
     ``closed`` (a stroke with the header flag ``STROKE_CLOSED_FLAG``) adds
     one more segment, from the last point back to the first, unless they
     already coincide. On a CURVE stroke that segment is straight: no
-    fixture has a closed CURVE stroke to show which handle CSP uses.
+    fixture has a closed CURVE stroke to show whether CSP uses the last
+    point's handle for it.
     """
     dx, dy = CLIP_SUBPIXEL_OFFSET_AA_ON if aa_on else CLIP_SUBPIXEL_OFFSET_AA_OFF
     out: List[VectorSample] = []
@@ -130,7 +143,7 @@ def sample_curve_points(
     use_spline = vtype in (VectorType.STANDARD, VectorType.BEZIER)
     if closed and (pts[-1].x, pts[-1].y) != (pts[0].x, pts[0].y):
         # A wrap-around spline window matched CSP no better than this.
-        pts = [*pts, dataclasses.replace(pts[0], curve=None)]
+        pts = [*pts[:-1], dataclasses.replace(pts[-1], curve=None), pts[0]]
 
     for i in range(len(pts) - 1):
         p0, p1 = pts[i], pts[i + 1]
@@ -141,8 +154,8 @@ def sample_curve_points(
 
         for s in range(n):
             t = s / (n - 1)
-            if vtype == VectorType.CURVE and p1.curve is not None:
-                x, y = quadratic_bezier_point((p0.x, p0.y), p1.curve, (p1.x, p1.y), t)
+            if vtype == VectorType.CURVE and p0.curve is not None:
+                x, y = quadratic_bezier_point((p0.x, p0.y), p0.curve, (p1.x, p1.y), t)
             elif window is not None:
                 x, y = standard_spline_point(*window, t)
             else:

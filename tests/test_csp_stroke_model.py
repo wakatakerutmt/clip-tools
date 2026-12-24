@@ -18,7 +18,7 @@ from clip_tools.spray import render_spray_stroke
 from clip_tools import stamp
 import clip_tools.rendering as R
 from clip_tools import stroke_cut, stroke_path
-from clip_tools.brush_dynamics import eval_curve_graph
+from clip_tools.brush_dynamics import CurvePoint, eval_curve_graph
 from clip_tools.constants import VectorType
 from clip_tools.structs.blob_parsers import BrushEffector, EffectorPressure
 from clip_tools.types import VectorPoint, VectorSample, VectorStroke
@@ -166,9 +166,19 @@ def test_accumulating_stroke_levels_off_at_the_opacity_ceiling(level):
 @pytest.mark.parametrize("pressure", [0.3, 0.6, 1.0])
 def test_pressure_does_not_scale_flow_of_accumulating_disc(pressure):
     """CSP draws the same peak at pressure 0.3 and 1.0 for an implicit
-    flow brush; the peak is the 1.5 × stroke-opacity ceiling."""
+    flow brush; a hard one without an opacity curve peaks at the stroke
+    opacity itself (``stroke_opacity_ceiling``)."""
     a = render(brush(flow_effector=IMPLICIT_FLOW), line(op=0.4, pressure=pressure))
-    assert a.max() == pytest.approx(0.6, abs=2 / 255)
+    assert a.max() == pytest.approx(0.4, abs=2 / 255)
+
+
+def test_a_soft_disc_without_an_opacity_curve_keeps_the_ceiling_gain():
+    """Only hard discs without an opacity curve drop the 1.5 gain: CSP's
+    light lines from a soft one (hardness 0.6) matched it."""
+    hard = stamp.stroke_opacity_ceiling(brush(hardness=1.0), 0.4, CurvePoint(), {})
+    soft = stamp.stroke_opacity_ceiling(brush(hardness=0.6), 0.4, CurvePoint(), {})
+    assert hard == pytest.approx(0.4)
+    assert soft == pytest.approx(1.5 * 0.4)
 
 
 # ---------------------------------------------------------------------------
@@ -191,7 +201,7 @@ def test_texture_density_scales_the_grain_on_the_ceiling(composite, density, exp
         texture_density_base=density,
         texture_composite=composite,
     )
-    a = render(b, line(op=1 / 3), patterns={5: grain})
+    a = render(b, line(op=0.5), patterns={5: grain})
     assert a.max() == pytest.approx(expected, abs=3 / 255)
 
 
@@ -235,6 +245,58 @@ def test_spray_paper_grain_moves_with_the_layer():
     assert still.max() > 0.1
     assert np.abs(moved - still).max() > 0.1
     assert np.array_equal(moved, spray(np.roll(STRIPES, 3, axis=1)))
+
+
+def test_spray_soft_discs_blend_around_each_particle(monkeypatch):
+    """A spray brush without a pattern draws soft discs. Each particle is
+    blended over its own box, not over the whole canvas: a dense spray on a
+    large canvas took hours when every particle touched every pixel."""
+    import clip_tools.spray as spray_mod
+
+    sizes = []
+
+    class CountingNumpy:
+        def __getattr__(self, name):
+            return getattr(np, name)
+
+        @staticmethod
+        def where(cond, *a):
+            sizes.append(np.asarray(cond).size)
+            return np.where(cond, *a)
+
+    monkeypatch.setattr(spray_mod, "np", CountingNumpy())
+    b = brush(spray_flag=1, spray_size_base=3.0, spray_density_base=5.0)
+    buf = np.zeros((300, 400, 4), dtype=np.float32)
+    render_spray_stroke(line(op=0.6, bsize=12.0), b, buf, 1, {}, {}, {}, {})
+    assert buf[..., 3].max() > 0.1
+    assert sizes and max(sizes) < 100 * 100
+
+
+def test_spray_composites_only_the_box_it_covered(monkeypatch):
+    """The paper grain and the composite at the end of a spray stroke run
+    on the box the particles covered. On the whole canvas they took about a
+    second per stroke, hours on a file with thousands of spray strokes."""
+    import clip_tools.spray as spray_mod
+
+    shapes = []
+    real = spray_mod.composite_q15_alpha_onto
+    monkeypatch.setattr(
+        spray_mod,
+        "composite_q15_alpha_onto",
+        lambda buf, a, color: shapes.append(a.shape) or real(buf, a, color),
+    )
+    b = brush(
+        spray_flag=1,
+        spray_size_base=3.0,
+        spray_density_base=2.0,
+        texture_pattern=5,
+        texture_density_base=1.0,
+    )
+    buf = np.zeros((600, 800, 4), dtype=np.float32)
+    render_spray_stroke(line(op=0.6, bsize=12.0), b, buf, 1, {}, {}, {5: STRIPES}, {})
+    assert buf[..., 3].max() > 0.1
+    ((h, w),) = shapes
+    assert h < 100 and w < 200
 
 
 def test_line_renderer_hands_spray_brushes_to_the_spray_renderer(monkeypatch):
@@ -804,6 +866,23 @@ def test_parse_layer_strokes_moves_points_by_offset(monkeypatch):
     assert vector_layers.parse_layer_strokes(b"", None)[0].points[0].x == 10.0
 
 
+def test_parse_layer_strokes_moves_curve_handles_with_the_points(monkeypatch):
+    """A CURVE point's handle is a position in layer space like the point
+    itself. Left unmoved, a straight curve stroke on a moved layer bowed
+    far off its line toward the handles' old place."""
+
+    def curve_line(blob):
+        st = line(x0=10, x1=20)
+        st.vtype = VectorType.CURVE
+        for p in st.points:
+            p.curve = (p.x, p.y)
+        return [st]
+
+    monkeypatch.setattr(vector_layers, "parse_vector_binary", curve_line)
+    moved = vector_layers.parse_layer_strokes(b"", (4, -2))[0].points
+    assert [p.curve for p in moved] == [(p.x, p.y) for p in moved]
+
+
 def test_rasterize_vectors_draws_moved_layer_at_its_offset(monkeypatch):
     """A stroke stored off-canvas in layer space must still be drawn when
     the layer offset moves it onto the canvas."""
@@ -953,19 +1032,78 @@ def test_cut_start_is_replaced_by_the_middle_of_its_edge():
     assert kept.inside[0] > 100.0
 
 
-def test_cut_end_of_a_curve_stroke_ends_straight():
-    """The middle of the edge must not inherit the handle of the segment
-    the corner ended: the last segment would loop back behind it."""
-    pts = cut_end_points([10, 60, 97], edge_x=100.0)
+def test_cut_start_of_a_curve_stroke_keeps_the_next_handle():
+    """At a cut start the segment from the edge's middle is straight, and
+    the point after it keeps its own handle for the segment it starts."""
+    end = cut_end_points([190, 140, 103], edge_x=100.0)
     pts = [
-        dataclasses.replace(p, curve=((q.x + p.x) / 2, 30.0)) if q else p
-        for q, p in zip([None] + pts[:-1], pts)
+        dataclasses.replace(p, flags={0x20: 0x10}.get(p.flags, p.flags))
+        for p in reversed(end)
+    ]
+    pts = [
+        dataclasses.replace(p, curve=((p.x + q.x) / 2, 50.0)) if q else p
+        for p, q in zip(pts, pts[1:] + [None])
     ]
     points, _ = stroke_cut.split_cut_ends(pts, 10.0)
     samples = stroke_path.sample_curve_points(points, VectorType.CURVE)
-    last = [s.x for s in samples if s.segment == len(points) - 2]
-    assert min(last) > 96.9
-    assert np.all(np.diff(last) >= 0)
+
+    def y_span(seg):
+        ys = [s.y for s in samples if s.segment == seg]
+        return max(ys) - min(ys)
+
+    assert y_span(0) < 0.01
+    assert y_span(1) > 5.0
+
+
+def test_spline_stops_at_a_corner_point():
+    """A point with flag 0x1 is a corner: CSP bends the line there instead of
+    rounding it, so the segments on either side are fitted without the
+    points past the corner. Rounding it carried a line that turns back on
+    itself 40-50 px past the corner."""
+    pts = [
+        VectorPoint(x=40.0, y=0.0, pressure=1.0),
+        VectorPoint(x=0.0, y=0.0, pressure=1.0, flags=0x1),
+        VectorPoint(x=0.0, y=40.0, pressure=1.0),
+        VectorPoint(x=0.0, y=80.0, pressure=1.0),
+    ]
+    samples = stroke_path.sample_curve_points(pts, VectorType.STANDARD, aa_on=False)
+    dx, dy = samples[0].x - 40.0, samples[0].y  # the samples' sub-pixel shift
+    assert min(s.x - dx for s in samples) >= -0.01
+    assert min(s.y - dy for s in samples) >= -0.01
+
+
+def test_a_curve_handle_shapes_the_segment_leaving_its_point():
+    """CSP bends a CURVE segment by the handle of the point it starts at
+    (the handles lie between that point and the next)."""
+    pts = [
+        VectorPoint(x=0.0, y=0.0, pressure=1.0, curve=(50.0, 100.0)),
+        VectorPoint(x=100.0, y=0.0, pressure=1.0, curve=(150.0, 0.0)),
+        VectorPoint(x=200.0, y=0.0, pressure=1.0),
+    ]
+    samples = stroke_path.sample_curve_points(pts, VectorType.CURVE, aa_on=False)
+    dy = samples[0].y
+    first = [s.y - dy for s in samples if s.segment == 0]
+    second = [s.y - dy for s in samples if s.segment == 1]
+    assert max(first) == pytest.approx(50.0, abs=0.5)
+    assert max(abs(y) for y in second) < 0.01
+
+
+def test_cut_end_of_a_curve_stroke_ends_straight():
+    """The segment to the middle of the edge must not keep the handle the
+    point before it had for the segment to the corner: it would bend
+    (and could loop back behind the point)."""
+    pts = cut_end_points([10, 60, 97], edge_x=100.0)
+    pts = [
+        dataclasses.replace(p, curve=((p.x + q.x) / 2, 50.0)) if q else p
+        for p, q in zip(pts, pts[1:] + [None])
+    ]
+    points, _ = stroke_cut.split_cut_ends(pts, 10.0)
+    samples = stroke_path.sample_curve_points(points, VectorType.CURVE)
+    last = [s for s in samples if s.segment == len(points) - 2]
+    xs = [s.x for s in last]
+    assert min(xs) > 96.9
+    assert np.all(np.diff(xs) >= 0)
+    assert max(s.y for s in last) - min(s.y for s in last) < 0.01
 
 
 def test_only_the_cut_end_itself_is_cut():
