@@ -483,9 +483,17 @@ the opacity curve flattened to 0.1 / 0.25 / 0.5 / 0.75 and the stroke
 opacity at 0.8 and 1.0: the rendered line peak was 1.49 × the product in
 every case (0.118 / 0.298 / 0.596 / 0.894 at 0.8; 0.745 for 0.5 at 1.0),
 with and without the paper texture. Those were brushes with a pressure
-opacity curve; one without (a pen whose opacity is the stroke opacity alone)
-peaked at the stroke opacity itself, 127 / 255 at opacity 0.5, so the gain
-applies only with the curve."""
+opacity curve. A hard pen without one (hardness 1.0, its opacity the stroke
+opacity alone) peaked at the stroke opacity itself, 127 / 255 at opacity
+0.5, so a hard disc (``HARD_CEILING_MIN_HARDNESS`` or more) without the
+curve gets no gain. A soft one without the curve (hardness 0.6, stroke
+opacity 0.7) kept the gain: its light lines matched CSP's own layer pixels
+with it and nearly vanished without."""
+
+HARD_CEILING_MIN_HARDNESS = 0.9
+"""Hardness from which a disc without a pressure opacity curve levels off
+at the stroke opacity (see ``OPACITY_CEILING_GAIN``); the same line between
+hard and soft discs as the renderer's."""
 
 SHAPED_OPACITY_CEILING_GAIN = 1.0
 """Shaped (pattern-image) strokes level off at the stroke opacity × the
@@ -623,11 +631,13 @@ def stroke_opacity_ceiling(
     CSP treats the OpacityEffector output as a ceiling on how far the
     stroke's flow can build up, not as a per-stamp flow: a stroke whose
     opacity curve is flat at ``a`` renders at a fixed level however many
-    stamps overlap (see ``OPACITY_CEILING_GAIN``). Without a pressure
-    opacity curve the ceiling is the stroke opacity, with no gain.
+    stamps overlap (see ``OPACITY_CEILING_GAIN``). A hard disc without a
+    pressure opacity curve levels off at the stroke opacity, with no gain.
     """
     if not has_pressure_opacity_curve(brush):
-        return stroke_op
+        if brush.hardness >= HARD_CEILING_MIN_HARDNESS:
+            return stroke_op
+        return gain * stroke_op
     curve = apply_effector(brush.opacity_effector, 1.0, cp, effector_curves)
     return gain * stroke_op * curve
 

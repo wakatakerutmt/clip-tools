@@ -18,7 +18,7 @@ from clip_tools.spray import render_spray_stroke
 from clip_tools import stamp
 import clip_tools.rendering as R
 from clip_tools import stroke_cut, stroke_path
-from clip_tools.brush_dynamics import eval_curve_graph
+from clip_tools.brush_dynamics import CurvePoint, eval_curve_graph
 from clip_tools.constants import VectorType
 from clip_tools.structs.blob_parsers import BrushEffector, EffectorPressure
 from clip_tools.types import VectorPoint, VectorSample, VectorStroke
@@ -166,10 +166,19 @@ def test_accumulating_stroke_levels_off_at_the_opacity_ceiling(level):
 @pytest.mark.parametrize("pressure", [0.3, 0.6, 1.0])
 def test_pressure_does_not_scale_flow_of_accumulating_disc(pressure):
     """CSP draws the same peak at pressure 0.3 and 1.0 for an implicit
-    flow brush; without an opacity curve the peak is the stroke opacity
-    itself (``stroke_opacity_ceiling``)."""
+    flow brush; a hard one without an opacity curve peaks at the stroke
+    opacity itself (``stroke_opacity_ceiling``)."""
     a = render(brush(flow_effector=IMPLICIT_FLOW), line(op=0.4, pressure=pressure))
     assert a.max() == pytest.approx(0.4, abs=2 / 255)
+
+
+def test_a_soft_disc_without_an_opacity_curve_keeps_the_ceiling_gain():
+    """Only hard discs without an opacity curve drop the 1.5 gain: CSP's
+    light lines from a soft one (hardness 0.6) matched it."""
+    hard = stamp.stroke_opacity_ceiling(brush(hardness=1.0), 0.4, CurvePoint(), {})
+    soft = stamp.stroke_opacity_ceiling(brush(hardness=0.6), 0.4, CurvePoint(), {})
+    assert hard == pytest.approx(0.4)
+    assert soft == pytest.approx(1.5 * 0.4)
 
 
 # ---------------------------------------------------------------------------
