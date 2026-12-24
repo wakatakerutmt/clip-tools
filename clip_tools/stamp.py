@@ -494,6 +494,36 @@ stroke opacity at 0.3 / 0.6 / 1.0 gave line peaks of 0.24 / 0.46 / 0.78,
 proportional to the opacity (the 0.78 is its paper texture), however many
 stamps overlapped; color and composite mode left the alpha unchanged."""
 
+PLAIN_TIP_INTERVAL_TYPE = 3
+PLAIN_TIP_FULL_WIDTH_PX = 2.8
+PLAIN_TIP_SATURATION_PX = 0.27
+"""An image tip of ``AutoIntervalType`` 3 (not squashed thin) thinner than
+about ``PLAIN_TIP_FULL_WIDTH_PX`` is drawn
+``PLAIN_TIP_FULL_WIDTH_PX × (1 − exp(−size / PLAIN_TIP_SATURATION_PX))``
+across, whatever its thickness (see ``plain_tip_size``); a wider one keeps
+its size and thickness (no CSP line was measured there).
+
+Measured on a pencil whose size curve takes the tip to 0.05-2 px, over
+about 9,000 cross-sections of its lines in CSP's export: the ink across
+the line levels off at about 1.55 above 0.6 px and falls off below it,
+as ``1.55 × (1 − exp(−size / 0.27))``. The tip's thickness (0.68-1.36
+there) did not show in CSP's lines. Drawn this way the ink is 0.93-1.08×
+CSP's from 0.15 px up (0.73× below). Drawn at its own size the tip gave
+0.53× CSP's ink; at least 1 px and 1 px wider, 1.6× on the lightest
+strokes and 0.74× at 0.6-1 px. Type 1 tips are left at their size: grown,
+lines of 3-8 px drawn with them came out wider and darker than CSP's."""
+
+
+def plain_tip_size(size: float, ss: int) -> float:
+    """Size, in supersampled px, a plain image tip of ``size`` is drawn at
+    (see ``PLAIN_TIP_FULL_WIDTH_PX``)."""
+    return (
+        PLAIN_TIP_FULL_WIDTH_PX
+        * (1.0 - math.exp(-size / ss / PLAIN_TIP_SATURATION_PX))
+        * ss
+    )
+
+
 ROTATION_PEN_AZIMUTH = 0x10
 """``BrushStyle.RotationEffector`` bit that turns each stamp by the pen
 azimuth stored on the sample (``angle_deg``), on top of ``RotationBase``.

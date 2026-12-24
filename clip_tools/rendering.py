@@ -35,6 +35,8 @@ from clip_tools.stamp import (
     SHAPED_BUILD_UP_RATE_MAX,
     SHAPED_FLOW_EXPONENT,
     SHAPED_OPACITY_CEILING_GAIN,
+    PLAIN_TIP_INTERVAL_TYPE,
+    plain_tip_size,
     SHAPED_STAMP_INTERVAL,
     SOFT_DISC_MIN_STEP_PX,
     TEXTURE_DENSITY_GAIN,
@@ -737,9 +739,19 @@ def render_vector_line_stamp(
                 rate = 1.0 - (1.0 - rate) ** (stamp_step(size) / spacing)
             cx = (s.x + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[0]
             cy = (s.y + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[1]
+            # A thin plain image tip is drawn at ``plain_tip_size`` (see
+            # ``PLAIN_TIP_FULL_WIDTH_PX``); the spacing keeps ``size``.
+            tip_size, tip_thickness, tip_min_width = size, thickness, 1.5 * ss
+            if brush.auto_interval_type == PLAIN_TIP_INTERVAL_TYPE and not dense_shaped:
+                thin_size = plain_tip_size(size, ss)
+                if thin_size > size:
+                    tip_size, tip_thickness, tip_min_width = thin_size, 1.0, 0.0
             if _stamp_patterns_fast is not None:
                 size_x, size_y = pattern_footprint(
-                    tex_masks[pattern_idx % n_tex], size, thickness, 1.5 * ss
+                    tex_masks[pattern_idx % n_tex],
+                    tip_size,
+                    tip_thickness,
+                    tip_min_width,
                 )
                 fast_patterns.append(pattern_idx % n_tex)
                 fast_pattern_params.append(
@@ -752,15 +764,15 @@ def render_vector_line_stamp(
                 tex_masks[pattern_idx % n_tex],
                 cx,
                 cy,
-                size,
+                tip_size,
                 rate,
                 cap,
                 rot,
                 flip_h,
                 flip_v,
-                thickness,
+                tip_thickness,
                 line,
-                1.5 * ss,
+                tip_min_width,
             )
             return size
 
