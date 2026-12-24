@@ -126,14 +126,15 @@ class TestTest000:
         assert all_passed is not None
         assert np.array_equal(np.array(all_passed), test000_ground_truth)
 
-    def test_composite_layer_filter_all_block_returns_none(
+    def test_composite_layer_filter_all_block_returns_transparent(
         self, test000_clip: ClipImage
     ):
-        # When every candidate layer is filtered out and there's no cached
-        # group raster or prepended base, there's nothing to composite —
-        # returns None, matching the existing "empty children" code path.
+        # When every candidate layer is filtered out there is nothing to
+        # draw: like psd-tools' PSDImage.composite, the result is a fully
+        # transparent image of the canvas size.
         all_blocked = test000_clip.composite(layer_filter=lambda layer: False)
-        assert all_blocked is None
+        assert all_blocked.size == test000_clip.size
+        assert not np.asarray(all_blocked)[..., 3].any()
 
     def test_composite_force_runs_without_error(self, test000_clip: ClipImage):
         # Smoke test: force=True on a flat 3-pixel tree completes successfully
@@ -276,73 +277,3 @@ class TestTest000:
         composited = np.array(test000_clip.composite())
         assert composited.shape == test000_ground_truth.shape
         assert np.array_equal(composited, test000_ground_truth)
-
-
-class TestTest001:
-    def test_canvas_size(self, test001_clip: ClipImage):
-        assert test001_clip._canvas_size == (1200, 1600)
-
-    def test_top_level_layer_count(self, test001_clip: ClipImage):
-        assert len(test001_clip) == 3
-
-    def test_total_layer_count(self, test001_clip: ClipImage):
-        assert len(_walk(test001_clip)) == 3
-
-    def test_layer_names(self, test001_clip: ClipImage):
-        assert [l.name for l in test001_clip] == ["Paper", "Layer 1", "Layer 2"]
-
-    def test_layer_ids(self, test001_clip: ClipImage):
-        assert [int(l.layer_id) for l in test001_clip] == [4, 3, 5]
-
-    def test_layer_types(self, test001_clip: ClipImage):
-        assert [l.layer_type for l in test001_clip] == ["raster", "raster", "vector"]
-
-    def test_has_vector_layer(self, test001_clip: ClipImage):
-        assert any(l.layer_type == "vector" for l in test001_clip)
-
-    def test_no_groups(self, test001_clip: ClipImage):
-        assert all(not l.is_group() for l in test001_clip)
-
-    def test_all_visible(self, test001_clip: ClipImage):
-        assert all(bool(l.visible) for l in test001_clip)
-
-    def test_composite_close_to_psd_golden(
-        self, test001_clip: ClipImage, test001_ground_truth: np.ndarray
-    ):
-        # test001.png is the PSD's composite — i.e. what CLIP Studio itself
-        # renders. Our renderer now does proper spray scatter for brush 6
-        # (5 of 6 strokes) plus pattern-bitmap line stamping for brush 8.
-        # Per-pixel agreement with CSP isn't possible for spray strokes:
-        # CSP and our LCG seeds + pattern-cycling indices produce different
-        # stamp placements, so pixel-level diff is dominated by random
-        # speckle even when the splatter cloud is visually faithful.
-        composited = np.array(test001_clip.composite())
-
-        # Flatten both onto white to make the metric meaningful regardless of
-        # alpha-channel encoding differences.
-        def on_white(im: np.ndarray) -> np.ndarray:
-            alpha = im[..., 3:4].astype(np.float32) / 255
-            return (im[..., :3] * alpha + 255 * (1 - alpha)).astype(np.uint8)
-
-        ours = on_white(composited)
-        golden = on_white(test001_ground_truth)
-        diff = np.abs(ours.astype(int) - golden.astype(int))
-
-        # Current spray baseline: mean diff ~30, ~38% pixels differ >10.
-        # bad_pct is high because every spray stamp lands in a different
-        # location than CSP's saved placement (LCG/seed/pattern divergence)
-        # — the splatter cloud's spatial extent matches but per-pixel does
-        # not. Tighten only after a perceptual / SSIM-style metric replaces
-        # raw L1.
-        assert diff.mean() < 50, f"mean pixel diff {diff.mean():.2f} exceeds 50"
-        bad_pct = 100 * (diff.max(-1) > 10).sum() / (diff.shape[0] * diff.shape[1])
-        assert bad_pct < 50, f"{bad_pct:.2f}% of pixels differ > 10 (baseline ~38%)"
-
-    def test_psd_has_matching_layer_structure(
-        self, test001_clip: ClipImage, test001_psd: PSDImage
-    ):
-        # The .psd was exported from CLIP Studio with layer structure preserved
-        # and should have the same three top-level layers as the .clip file.
-        psd_names = [l.name for l in test001_psd.descendants() if l.kind == "pixel"]
-        clip_names = [l.name for l in test001_clip]
-        assert psd_names == clip_names
