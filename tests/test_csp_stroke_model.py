@@ -1022,6 +1022,23 @@ def test_cut_start_is_replaced_by_the_middle_of_its_edge():
     assert kept.inside[0] > 100.0
 
 
+def test_spline_stops_at_a_corner_point():
+    """A point with flag 0x1 is a corner: CSP bends the line there instead of
+    rounding it, so the segments on either side are fitted without the
+    points past the corner. Rounding it carried a line that turns back on
+    itself 40-50 px past the corner."""
+    pts = [
+        VectorPoint(x=40.0, y=0.0, pressure=1.0),
+        VectorPoint(x=0.0, y=0.0, pressure=1.0, flags=0x1),
+        VectorPoint(x=0.0, y=40.0, pressure=1.0),
+        VectorPoint(x=0.0, y=80.0, pressure=1.0),
+    ]
+    samples = stroke_path.sample_curve_points(pts, VectorType.STANDARD, aa_on=False)
+    dx, dy = samples[0].x - 40.0, samples[0].y  # the samples' sub-pixel shift
+    assert min(s.x - dx for s in samples) >= -0.01
+    assert min(s.y - dy for s in samples) >= -0.01
+
+
 def test_a_curve_handle_shapes_the_segment_leaving_its_point():
     """CSP bends a CURVE segment by the handle of the point it starts at
     (the handles lie between that point and the next)."""

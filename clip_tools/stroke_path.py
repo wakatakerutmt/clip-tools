@@ -62,6 +62,13 @@ def standard_spline_point(
     return x, y
 
 
+CORNER_POINT_FLAG = 0x1
+"""A point flag that marks a corner: CSP's line turns sharply there, so the
+spline on either side does not reach past it. A line drawn as one stroke
+with corners overshot each corner by up to 45 px when the window ran past
+it, and matched CSP's export once it stopped there."""
+
+
 def standard_window(
     pts: List[VectorPoint], i: int
 ) -> Tuple[
@@ -76,10 +83,13 @@ def standard_window(
 
     Endpoints are duplicated when the window walks off either end of the
     polyline (the only convention compatible with the formula's
-    "interpolates p2 and p3" behavior).
+    "interpolates p2 and p3" behavior), or past a corner point
+    (``CORNER_POINT_FLAG``) on either side of the segment.
     """
     n = len(pts)
-    p = lambda j: (pts[max(0, min(n - 1, j))].x, pts[max(0, min(n - 1, j))].y)
+    lo = next((j for j in range(i, -1, -1) if pts[j].flags & CORNER_POINT_FLAG), 0)
+    hi = next((j for j in range(i + 1, n) if pts[j].flags & CORNER_POINT_FLAG), n - 1)
+    p = lambda j: (pts[max(lo, min(hi, j))].x, pts[max(lo, min(hi, j))].y)
     return p(i - 2), p(i - 1), p(i), p(i + 1), p(i + 2), p(i + 3)
 
 
