@@ -1022,19 +1022,38 @@ def test_cut_start_is_replaced_by_the_middle_of_its_edge():
     assert kept.inside[0] > 100.0
 
 
+def test_a_curve_handle_shapes_the_segment_leaving_its_point():
+    """CSP bends a CURVE segment by the handle of the point it starts at
+    (the handles lie between that point and the next)."""
+    pts = [
+        VectorPoint(x=0.0, y=0.0, pressure=1.0, curve=(50.0, 100.0)),
+        VectorPoint(x=100.0, y=0.0, pressure=1.0, curve=(150.0, 0.0)),
+        VectorPoint(x=200.0, y=0.0, pressure=1.0),
+    ]
+    samples = stroke_path.sample_curve_points(pts, VectorType.CURVE, aa_on=False)
+    dy = samples[0].y
+    first = [s.y - dy for s in samples if s.segment == 0]
+    second = [s.y - dy for s in samples if s.segment == 1]
+    assert max(first) == pytest.approx(50.0, abs=0.5)
+    assert max(abs(y) for y in second) < 0.01
+
+
 def test_cut_end_of_a_curve_stroke_ends_straight():
-    """The middle of the edge must not inherit the handle of the segment
-    the corner ended: the last segment would loop back behind it."""
+    """The segment to the middle of the edge must not keep the handle the
+    point before it had for the segment to the corner: it would bend
+    (and could loop back behind the point)."""
     pts = cut_end_points([10, 60, 97], edge_x=100.0)
     pts = [
-        dataclasses.replace(p, curve=((q.x + p.x) / 2, 30.0)) if q else p
-        for q, p in zip([None] + pts[:-1], pts)
+        dataclasses.replace(p, curve=((p.x + q.x) / 2, 50.0)) if q else p
+        for p, q in zip(pts, pts[1:] + [None])
     ]
     points, _ = stroke_cut.split_cut_ends(pts, 10.0)
     samples = stroke_path.sample_curve_points(points, VectorType.CURVE)
-    last = [s.x for s in samples if s.segment == len(points) - 2]
-    assert min(last) > 96.9
-    assert np.all(np.diff(last) >= 0)
+    last = [s for s in samples if s.segment == len(points) - 2]
+    xs = [s.x for s in last]
+    assert min(xs) > 96.9
+    assert np.all(np.diff(xs) >= 0)
+    assert max(s.y for s in last) - min(s.y for s in last) < 0.01
 
 
 def test_only_the_cut_end_itself_is_cut():
