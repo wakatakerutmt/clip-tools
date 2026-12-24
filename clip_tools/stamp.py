@@ -1197,6 +1197,12 @@ def soft_disc_stamp_rate(
     return float(1.0 - np.exp(-flow * density * 2.0 * step / max(size, 1e-6)))
 
 
+def built_up(alpha, cap: float):
+    """Alpha in the build-up domain ``K = -ln(1 - alpha / cap)``, the
+    measure ``subtract_texture`` cuts in. Takes an array or a scalar."""
+    return -np.log1p(-np.clip(alpha / cap, 0.0, 1.0 - 1e-6))
+
+
 def subtract_texture(
     stroke_alpha: np.ndarray,
     grain: np.ndarray,
@@ -1214,7 +1220,7 @@ def subtract_texture(
     ``k_ref × density × GAIN × (1 - grain) / flow``."""
     if density <= 0.0 or flow <= 0.0 or cap <= 0.0:
         return
-    built = -np.log1p(-np.clip(stroke_alpha / cap, 0.0, 1.0 - 1e-6))
+    built = built_up(stroke_alpha, cap)
     if k_ref is None:
         k_ref = float(built.max())
     cut = k_ref * density * TEXTURE_SUBTRACT_GAIN * (1.0 - grain) / flow

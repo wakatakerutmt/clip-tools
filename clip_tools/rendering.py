@@ -41,6 +41,7 @@ from clip_tools.stamp import (
     SOFT_DISC_MIN_STEP_PX,
     TEXTURE_DENSITY_GAIN,
     accumulating_soft_disc_tip,
+    built_up,
     composite_alpha_onto,
     compute_stamp_alpha,
     compute_stamp_dimensions,
@@ -114,6 +115,31 @@ except ImportError as e:
 # -----------------------------------------------------------------------------
 # Top-level renderers
 # -----------------------------------------------------------------------------
+
+
+INK_SPAN_ROWS = 64
+"""Height, in supersampled rows, of the bands ``ink_spans`` splits a
+stroke's alpha plane into."""
+
+
+def ink_spans(
+    alpha: np.ndarray, band: int = INK_SPAN_ROWS
+) -> List[Tuple[int, int, int, int]]:
+    """``(r0, r1, c0, c1)`` boxes that together hold every nonzero pixel of
+    ``alpha``: one per band of ``band`` rows that has ink, trimmed to the
+    band's inked rows and columns. Bands without ink are left out."""
+    inked = alpha != 0
+    spans = []
+    for b0 in range(0, alpha.shape[0], band):
+        block = inked[b0 : b0 + band]
+        cols = np.flatnonzero(block.any(axis=0))
+        if cols.size == 0:
+            continue
+        rows = np.flatnonzero(block.any(axis=1))
+        spans.append(
+            (b0 + int(rows[0]), b0 + int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1)
+        )
+    return spans
 
 
 ANTI_ALIAS_TO_SS = {0: 1, 1: 4, 2: 4, 3: 4}
@@ -883,9 +909,10 @@ def render_vector_line_stamp(
                 (cut_dx + shift, cut_dy + shift),
                 brush.anti_alias != 0,
             )
-        sh, sw = stroke_alpha.shape
-        # Apply the brush's paper-grain texture per-pixel to the
-        # stroke alpha plane before compositing.
+        # Texture and composite only the parts of the bbox that carry ink: a
+        # long diagonal line's bbox is mostly empty, and the grain lookup
+        # and the compositing cost as much per empty pixel as per inked one.
+        tex = None
         if brush.texture_pattern and brush.texture_pattern in pattern_images:
             tex = pattern_images[brush.texture_pattern]
             bright = (
@@ -896,87 +923,106 @@ def render_vector_line_stamp(
             contrast = (
                 brush.texture_contrast if hasattr(brush, "texture_contrast") else 1.0
             )
-            grain = sample_paper_grain_patch(
-                tex,
-                sh,
-                sw,
-                sx0,
-                sy0,
-                brush.texture_scale,
-                ss,
-                brightness=bright,
-                contrast=contrast,
-                block_average=brush.texture_composite == 2,
-                origin=layer_offset or (0, 0),
-                rotate_deg=brush.texture_rotate,
-            )
             # Mean texture density over the stamps (``TextureDensityEffector``).
             mean_density = (
                 stroke_stats["density"] / stroke_stats["n"]
                 if stroke_stats["n"]
                 else float(brush.texture_density_base)
             )
-            if grain_on_ceiling:
-                # Composite mode 0: the grain scales the stroke's
-                # opacity ceiling by ``1 - density * (1 - grain)``
-                # (see ``TEXTURE_DENSITY_GAIN``) and the result is
-                # clamped afterwards, so a stroke whose ceiling exceeds
-                # 1 shows the grain only in its darkest dips (CSP: ~3%
-                # ink loss at a 1.2 ceiling, ~13% at 0.6), not as a
-                # full multiply.
-                density = TEXTURE_DENSITY_GAIN * mean_density
-                stroke_alpha *= 1.0 - density * (1.0 - grain)
-                np.minimum(stroke_alpha, 1.0, out=stroke_alpha)
-            elif brush.texture_composite == 2 and not shaped and stroke_stats["n"]:
-                subtract_texture(
-                    stroke_alpha,
-                    grain,
-                    min(1.0, mean_density),
-                    stroke_stats["flow"],
-                    min(1.0, stroke_stats["cap"]),
-                    (
-                        stroke_stats["pen_k"] / stroke_stats["pen_n"]
-                        if stroke_stats["pen_n"]
-                        else stroke_stats["k"]
+            subtract_k_ref: Optional[float] = None
+            if (
+                not grain_on_ceiling
+                and brush.texture_composite == 2
+                and not shaped
+                and stroke_stats["n"]
+            ):
+                subtract_k_ref = (
+                    stroke_stats["pen_k"] / stroke_stats["pen_n"]
+                    if stroke_stats["pen_n"]
+                    else stroke_stats["k"]
+                ) or None
+                cap = min(1.0, stroke_stats["cap"])
+                if subtract_k_ref is None and cap > 0.0:
+                    # The whole stroke's strongest pixel, which
+                    # ``subtract_texture`` would take from the full plane.
+                    subtract_k_ref = float(
+                        built_up(stroke_alpha.max(), np.float32(cap))
                     )
-                    or None,
+        full_alpha = stroke_alpha
+        for r0, r1, c0, c1 in ink_spans(full_alpha, INK_SPAN_ROWS):
+            stroke_alpha = full_alpha[r0:r1, c0:c1]
+            sh, sw = stroke_alpha.shape
+            if tex is not None:
+                grain = sample_paper_grain_patch(
+                    tex,
+                    sh,
+                    sw,
+                    sx0 + c0,
+                    sy0 + r0,
+                    brush.texture_scale,
+                    ss,
+                    brightness=bright,
+                    contrast=contrast,
+                    block_average=brush.texture_composite == 2,
+                    origin=layer_offset or (0, 0),
+                    rotate_deg=brush.texture_rotate,
                 )
-            elif shaped:
-                # Shaped strokes lose ``density × (1 - grain)`` of their
-                # alpha where the tip covers them fully, less where it
-                # covers them in part: a 0.89-density texture whose grain
-                # averages 0.73 holds a full line at ~0.78 in CSP at any
-                # stroke opacity (0.3 / 0.6 / 1.0 → 0.24 / 0.46 / 0.78),
-                # while thin real lines keep more of their faint edges
-                # (CSP's render with and without the texture, per alpha
-                # level: 0.84 / 0.85 / 0.83 / 0.77 from 0.1 to 1.0).
-                # Scaling the loss by the square root of the coverage (alpha
-                # over the stroke's ceiling) follows both (0.88 / 0.82 /
-                # 0.81 / 0.78); a flat loss took 0.74-0.78 everywhere.
-                coverage = np.minimum(
-                    stroke_alpha / max(stroke_stats["cap"], 1e-6), 1.0
-                )
-                stroke_alpha *= 1.0 - min(1.0, mean_density) * (1.0 - grain) * np.sqrt(
-                    coverage
+                if grain_on_ceiling:
+                    # Composite mode 0: the grain scales the stroke's
+                    # opacity ceiling by ``1 - density * (1 - grain)``
+                    # (see ``TEXTURE_DENSITY_GAIN``) and the result is
+                    # clamped afterwards, so a stroke whose ceiling exceeds
+                    # 1 shows the grain only in its darkest dips (CSP: ~3%
+                    # ink loss at a 1.2 ceiling, ~13% at 0.6), not as a
+                    # full multiply.
+                    density = TEXTURE_DENSITY_GAIN * mean_density
+                    stroke_alpha *= 1.0 - density * (1.0 - grain)
+                    np.minimum(stroke_alpha, 1.0, out=stroke_alpha)
+                elif brush.texture_composite == 2 and not shaped and stroke_stats["n"]:
+                    subtract_texture(
+                        stroke_alpha,
+                        grain,
+                        min(1.0, mean_density),
+                        stroke_stats["flow"],
+                        min(1.0, stroke_stats["cap"]),
+                        subtract_k_ref,
+                    )
+                elif shaped:
+                    # Shaped strokes lose ``density × (1 - grain)`` of their
+                    # alpha where the tip covers them fully, less where it
+                    # covers them in part: a 0.89-density texture whose grain
+                    # averages 0.73 holds a full line at ~0.78 in CSP at any
+                    # stroke opacity (0.3 / 0.6 / 1.0 → 0.24 / 0.46 / 0.78),
+                    # while thin real lines keep more of their faint edges
+                    # (CSP's render with and without the texture, per alpha
+                    # level: 0.84 / 0.85 / 0.83 / 0.77 from 0.1 to 1.0).
+                    # Scaling the loss by the square root of the coverage (alpha
+                    # over the stroke's ceiling) follows both (0.88 / 0.82 /
+                    # 0.81 / 0.78); a flat loss took 0.74-0.78 everywhere.
+                    coverage = np.minimum(
+                        stroke_alpha / max(stroke_stats["cap"], 1e-6), 1.0
+                    )
+                    stroke_alpha *= 1.0 - min(1.0, mean_density) * (
+                        1.0 - grain
+                    ) * np.sqrt(coverage)
+                else:
+                    stroke_alpha *= grain
+            buf_region = buf[sy0 + r0 : sy0 + r1, sx0 + c0 : sx0 + c1]
+            # ``brush.composite_mode`` selects the per-stroke blend
+            # formula. CSP exposes a dozen+ modes; the fixture set uses
+            # Normal (0), Multiply (2) and Erase (27).
+            if brush.composite_mode == ERASE_COMPOSITE_MODE:
+                erase_alpha_onto(buf_region, stroke_alpha)
+            elif brush.composite_mode == 2:
+                soft_pen_multiply_or_fallback(
+                    brush,
+                    buf_region,
+                    stroke_alpha,
+                    color,
+                    multiply_cascade_depth=multiply_cascade_depth,
                 )
             else:
-                stroke_alpha *= grain
-        buf_region = buf[sy0 : sy0 + sh, sx0 : sx0 + sw]
-        # ``brush.composite_mode`` selects the per-stroke blend
-        # formula. CSP exposes a dozen+ modes; the fixture set uses
-        # Normal (0), Multiply (2) and Erase (27).
-        if brush.composite_mode == ERASE_COMPOSITE_MODE:
-            erase_alpha_onto(buf_region, stroke_alpha)
-        elif brush.composite_mode == 2:
-            soft_pen_multiply_or_fallback(
-                brush,
-                buf_region,
-                stroke_alpha,
-                color,
-                multiply_cascade_depth=multiply_cascade_depth,
-            )
-        else:
-            composite_alpha_onto(buf_region, stroke_alpha, color)
+                composite_alpha_onto(buf_region, stroke_alpha, color)
 
     # Finalize the raster. For a vector-heavy file whose strokes only cover
     # a small region of the canvas, the full-canvas ss-reduce and uint8
