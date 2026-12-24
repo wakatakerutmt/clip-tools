@@ -497,11 +497,12 @@ stamps overlapped; color and composite mode left the alpha unchanged."""
 PLAIN_TIP_INTERVAL_TYPE = 3
 PLAIN_TIP_FULL_WIDTH_PX = 2.8
 PLAIN_TIP_SATURATION_PX = 0.27
-"""An image tip of ``AutoIntervalType`` 3 (not squashed thin) thinner than
-about ``PLAIN_TIP_FULL_WIDTH_PX`` is drawn
-``PLAIN_TIP_FULL_WIDTH_PX × (1 − exp(−size / PLAIN_TIP_SATURATION_PX))``
-across, whatever its thickness (see ``plain_tip_size``); a wider one keeps
-its size and thickness (no CSP line was measured there).
+"""An image tip of ``AutoIntervalType`` 3 (not squashed thin) is drawn at
+least ``PLAIN_TIP_FULL_WIDTH_PX × (1 − exp(−size / PLAIN_TIP_SATURATION_PX))``
+across, unsquashed (see ``plain_tip_size``). Below about 2.8 px this floor
+is what is drawn; above it the tip's own size and thickness take over
+without a step, as the floor levels off. No CSP line wider than 2 px was
+measured with such a tip.
 
 Measured on a pencil whose size curve takes the tip to 0.05-2 px, over
 about 9,000 cross-sections of its lines in CSP's export: the ink across
@@ -992,14 +993,22 @@ def thin_tip_mask(pattern: np.ndarray) -> np.ndarray:
 
 
 def pattern_footprint(
-    pattern: np.ndarray, size: float, thickness: float, min_width: float
+    pattern: np.ndarray,
+    size: float,
+    thickness: float,
+    min_width: float,
+    min_size: float = 0.0,
 ) -> Tuple[float, float]:
     """``(width, height)`` a shaped stamp covers before rotation: the long
     side of the image at ``size``, the width squashed by ``thickness`` but
-    never below ``min_width``."""
+    never below ``min_width``, and neither side below the image drawn
+    unsquashed at ``min_size`` (see ``plain_tip_size``)."""
     th, tw = pattern.shape
     long_side = float(max(th, tw))
-    return max(min_width, size * tw / long_side * thickness), size * th / long_side
+    return (
+        max(min_width, size * tw / long_side * thickness, min_size * tw / long_side),
+        max(size, min_size) * th / long_side,
+    )
 
 
 def pattern_alpha_into(
@@ -1016,6 +1025,7 @@ def pattern_alpha_into(
     thickness: float = 1.0,
     line: Optional[Tuple[float, float, float]] = None,
     min_width: float = 1.0,
+    min_size: float = 0.0,
 ) -> None:
     """Build a shaped-brush stamp up toward ``cap`` in a stroke alpha plane.
 
@@ -1030,7 +1040,7 @@ def pattern_alpha_into(
     the line's center reaches ``K = rate × k_line`` (see
     ``SOFT_DISC_LINE_DENSITY``) however thin or turned the stamp is.
     """
-    size_x, size_y = pattern_footprint(pattern, size, thickness, min_width)
+    size_x, size_y = pattern_footprint(pattern, size, thickness, min_width, min_size)
     sampled = sample_pattern_stamp(
         alpha_buf.shape,
         pattern,

@@ -2547,3 +2547,18 @@ def test_a_thin_plain_image_tip_levels_off_in_width(monkeypatch):
     for size in (0.2, 0.5, 1.0):
         assert ink(size) == pytest.approx(width(size), rel=0.1)
     assert ink(4.0) == pytest.approx(4.0, rel=0.1)
+
+
+def test_a_squashed_plain_tip_has_no_width_step():
+    # Where the tip's own size overtakes PLAIN_TIP_FULL_WIDTH_PX, the
+    # footprint changes smoothly, whatever the thickness.
+    from clip_tools.stamp import pattern_footprint, plain_tip_size
+
+    nib = np.ones((8, 8))
+    for thickness in (0.45, 1.0, 1.4):
+        widths = [
+            pattern_footprint(nib, s, thickness, 0.0, plain_tip_size(s, 1))
+            for s in np.linspace(2.5, 3.1, 61)
+        ]
+        steps = np.abs(np.diff(np.array(widths), axis=0))
+        assert steps.max() < 0.05

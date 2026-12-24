@@ -739,19 +739,18 @@ def render_vector_line_stamp(
                 rate = 1.0 - (1.0 - rate) ** (stamp_step(size) / spacing)
             cx = (s.x + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[0]
             cy = (s.y + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[1]
-            # A thin plain image tip is drawn at ``plain_tip_size`` (see
+            # A plain image tip is drawn at least ``plain_tip_size`` (see
             # ``PLAIN_TIP_FULL_WIDTH_PX``); the spacing keeps ``size``.
-            tip_size, tip_thickness, tip_min_width = size, thickness, 1.5 * ss
+            tip_min_width, tip_min_size = 1.5 * ss, 0.0
             if brush.auto_interval_type == PLAIN_TIP_INTERVAL_TYPE and not dense_shaped:
-                thin_size = plain_tip_size(size, ss)
-                if thin_size > size:
-                    tip_size, tip_thickness, tip_min_width = thin_size, 1.0, 0.0
+                tip_min_width, tip_min_size = 0.0, plain_tip_size(size, ss)
             if _stamp_patterns_fast is not None:
                 size_x, size_y = pattern_footprint(
                     tex_masks[pattern_idx % n_tex],
-                    tip_size,
-                    tip_thickness,
+                    size,
+                    thickness,
                     tip_min_width,
+                    tip_min_size,
                 )
                 fast_patterns.append(pattern_idx % n_tex)
                 fast_pattern_params.append(
@@ -764,15 +763,16 @@ def render_vector_line_stamp(
                 tex_masks[pattern_idx % n_tex],
                 cx,
                 cy,
-                tip_size,
+                size,
                 rate,
                 cap,
                 rot,
                 flip_h,
                 flip_v,
-                tip_thickness,
+                thickness,
                 line,
                 tip_min_width,
+                tip_min_size,
             )
             return size
 

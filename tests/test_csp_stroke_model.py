@@ -1023,6 +1023,29 @@ def test_cut_start_is_replaced_by_the_middle_of_its_edge():
     assert kept.inside[0] > 100.0
 
 
+def test_cut_start_of_a_curve_stroke_keeps_the_next_handle():
+    """At a cut start the segment from the edge's middle is straight, and
+    the point after it keeps its own handle for the segment it starts."""
+    end = cut_end_points([190, 140, 103], edge_x=100.0)
+    pts = [
+        dataclasses.replace(p, flags={0x20: 0x10}.get(p.flags, p.flags))
+        for p in reversed(end)
+    ]
+    pts = [
+        dataclasses.replace(p, curve=((p.x + q.x) / 2, 50.0)) if q else p
+        for p, q in zip(pts, pts[1:] + [None])
+    ]
+    points, _ = stroke_cut.split_cut_ends(pts, 10.0)
+    samples = stroke_path.sample_curve_points(points, VectorType.CURVE)
+
+    def y_span(seg):
+        ys = [s.y for s in samples if s.segment == seg]
+        return max(ys) - min(ys)
+
+    assert y_span(0) < 0.01
+    assert y_span(1) > 5.0
+
+
 def test_spline_stops_at_a_corner_point():
     """A point with flag 0x1 is a corner: CSP bends the line there instead of
     rounding it, so the segments on either side are fitted without the
