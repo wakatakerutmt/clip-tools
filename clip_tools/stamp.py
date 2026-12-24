@@ -404,9 +404,10 @@ lines build up past CSP's peak (a pixel collects more AA coverage than
 CSP's stamps give it). 0.65 with ``ACCUMULATING_HARD_DISC_RENDER_DIAMETERS``
 puts the line peak on CSP's for straight lines at pressures 0.5–1.0 and
 for the strokes of a real file redrawn at a fixed pressure (0.358 vs
-0.359 at 0.7, measured before the 6.3 px and wider entries of that table
-were refitted; the refit left those 0.7 strokes' width and ink within
-0.1%); 0.5 matches the ink better but drops the peak to 0.33."""
+0.359 at 0.7, measured with the table's earlier 6.3 px and wider
+entries; those entries now take ``HARD_DISC_RENDER_DIAMETERS``' values,
+which widen the line, and were checked against CSP's exports at this
+rate); 0.5 matches the ink better but drops the peak to 0.33."""
 
 
 def phased_stamp_samples(

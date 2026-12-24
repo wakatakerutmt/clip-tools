@@ -721,9 +721,10 @@ def test_wide_accumulating_hard_line_takes_the_hard_disc_width():
     at the MAX-combined hard disc's diameter: a 10.08 px line at 9.25 px.
     CSP's lines of an untextured pen were 0.35-0.63 px wider than the
     former 8.85 px entry drew them."""
-    assert stamp.hard_disc_render_diameter(
-        10.08, 1, accumulating=True
-    ) == pytest.approx(stamp.hard_disc_render_diameter(10.08, 1))
+    for nominal in (6.3, 7.56, 10.08, 12.6):
+        assert stamp.hard_disc_render_diameter(
+            nominal, 1, accumulating=True
+        ) == pytest.approx(stamp.hard_disc_render_diameter(nominal, 1))
     a = render(
         accumulating_hard(),
         stroke_of(points_at([10, 80, 150]), op=1.0, bsize=10.08),
