@@ -716,14 +716,14 @@ def test_accumulating_hard_line_ink_does_not_follow_point_spacing():
     assert inks[1] == pytest.approx(inks[0], rel=0.03)
 
 
-def test_wide_accumulating_hard_line_is_narrower_than_its_nominal_size():
-    """A 10.08 px accumulating hard line (anti-alias level 1) renders at
-    8.85 px, as CSP draws it; the former 9.916 px entry laid ~9.6 px of
-    ink per px of length, the refit ~8.55 (AA edges carry ~0.3 px less
-    than the render diameter)."""
+def test_wide_accumulating_hard_line_takes_the_hard_disc_width():
+    """From 6.3 px on an accumulating hard line (anti-alias level 1) renders
+    at the MAX-combined hard disc's diameter: a 10.08 px line at 9.25 px.
+    CSP's lines of an untextured pen were 0.35-0.63 px wider than the
+    former 8.85 px entry drew them."""
     assert stamp.hard_disc_render_diameter(
         10.08, 1, accumulating=True
-    ) == pytest.approx(8.85)
+    ) == pytest.approx(stamp.hard_disc_render_diameter(10.08, 1))
     a = render(
         accumulating_hard(),
         stroke_of(points_at([10, 80, 150]), op=1.0, bsize=10.08),
@@ -731,7 +731,7 @@ def test_wide_accumulating_hard_line_is_narrower_than_its_nominal_size():
     )
     column = a[:, 60:120]
     width = (column / column.max()).sum(axis=0)
-    assert 8.2 < np.median(width) < 9.1
+    assert 8.75 < np.median(width) < 9.6
 
 
 def test_accumulating_hard_disc_table_is_increasing():
@@ -1070,6 +1070,32 @@ def test_spline_stops_at_a_corner_point():
     dx, dy = samples[0].x - 40.0, samples[0].y  # the samples' sub-pixel shift
     assert min(s.x - dx for s in samples) >= -0.01
     assert min(s.y - dy for s in samples) >= -0.01
+
+
+def test_a_short_end_segment_does_not_hook_behind_its_point():
+    """A 34 px first segment followed by a 730 px one (a real stroke's
+    points): the far point's small negative weight used to pull the curve
+    49 px back behind the first point. CSP's line starts at the point."""
+    pts = [
+        VectorPoint(x=1503.5, y=1080.3, pressure=0.2),
+        VectorPoint(x=1503.2, y=1113.6, pressure=0.5),
+        VectorPoint(x=1496.1, y=1842.5, pressure=0.6),
+        VectorPoint(x=1494.0, y=2055.1, pressure=0.5),
+    ]
+    samples = stroke_path.sample_curve_points(pts, VectorType.STANDARD, aa_on=False)
+    dy = samples[0].y - 1080.3
+    assert min(s.y - dy for s in samples) >= 1080.3 - 0.5
+
+
+def test_evenly_spaced_points_keep_the_six_point_spline():
+    """The reach limit only moves points much further than the segment:
+    an evenly spaced stroke keeps its window unchanged."""
+    pts = [VectorPoint(x=10.0 * k, y=(k % 2) * 6.0, pressure=1.0) for k in range(8)]
+    for i in range(len(pts) - 1):
+        w = stroke_path.standard_window(pts, i)
+        n = len(pts)
+        raw = [pts[max(0, min(n - 1, j))] for j in range(i - 2, i + 4)]
+        assert w == tuple((q.x, q.y) for q in raw)
 
 
 def test_a_curve_handle_shapes_the_segment_leaving_its_point():

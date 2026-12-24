@@ -69,6 +69,16 @@ with corners overshot each corner by up to 45 px when the window ran past
 it, and matched CSP's export once it stopped there."""
 
 
+STANDARD_WINDOW_REACH = 3.0
+"""How far, in lengths of the segment being drawn, each outer point of the
+STANDARD window may lie from its neighbour. The outer weights are small
+but negative, so a point far past a short segment pulled the curve back
+past its end: a 34 px segment next to a 730 px one hooked 49 px behind
+the stroke's first point, where CSP's line starts at the point. Moving
+such points in along the same direction removes the hook; 2-4 matched
+CSP's export equally well, and 1 bent ordinary pen strokes away from it."""
+
+
 def standard_window(
     pts: List[VectorPoint], i: int
 ) -> Tuple[
@@ -84,13 +94,35 @@ def standard_window(
     Endpoints are duplicated when the window walks off either end of the
     polyline (the only convention compatible with the formula's
     "interpolates p2 and p3" behavior), or past a corner point
-    (``CORNER_POINT_FLAG``) on either side of the segment.
+    (``CORNER_POINT_FLAG``) on either side of the segment. Outer points
+    further than ``STANDARD_WINDOW_REACH`` segment lengths from their
+    neighbour are moved in toward it.
     """
     n = len(pts)
     lo = next((j for j in range(i, -1, -1) if pts[j].flags & CORNER_POINT_FLAG), 0)
     hi = next((j for j in range(i + 1, n) if pts[j].flags & CORNER_POINT_FLAG), n - 1)
     p = lambda j: (pts[max(lo, min(hi, j))].x, pts[max(lo, min(hi, j))].y)
-    return p(i - 2), p(i - 1), p(i), p(i + 1), p(i + 2), p(i + 3)
+    p0, p1, p2, p3, p4, p5 = p(i - 2), p(i - 1), p(i), p(i + 1), p(i + 2), p(i + 3)
+    reach = STANDARD_WINDOW_REACH * float(np.hypot(p3[0] - p2[0], p3[1] - p2[1]))
+    p1 = _within(p2, p1, reach)
+    p0 = _within(p1, p0, reach)
+    p4 = _within(p3, p4, reach)
+    p5 = _within(p4, p5, reach)
+    return p0, p1, p2, p3, p4, p5
+
+
+def _within(
+    anchor: Tuple[float, float], point: Tuple[float, float], reach: float
+) -> Tuple[float, float]:
+    """``point`` moved toward ``anchor`` until it is at most ``reach`` away."""
+    d = float(np.hypot(point[0] - anchor[0], point[1] - anchor[1]))
+    if d <= reach:
+        return point
+    f = reach / d
+    return (
+        anchor[0] + (point[0] - anchor[0]) * f,
+        anchor[1] + (point[1] - anchor[1]) * f,
+    )
 
 
 def quadratic_bezier_point(
