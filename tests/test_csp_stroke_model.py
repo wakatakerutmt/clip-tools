@@ -166,9 +166,10 @@ def test_accumulating_stroke_levels_off_at_the_opacity_ceiling(level):
 @pytest.mark.parametrize("pressure", [0.3, 0.6, 1.0])
 def test_pressure_does_not_scale_flow_of_accumulating_disc(pressure):
     """CSP draws the same peak at pressure 0.3 and 1.0 for an implicit
-    flow brush; the peak is the 1.5 × stroke-opacity ceiling."""
+    flow brush; without an opacity curve the peak is the stroke opacity
+    itself (``stroke_opacity_ceiling``)."""
     a = render(brush(flow_effector=IMPLICIT_FLOW), line(op=0.4, pressure=pressure))
-    assert a.max() == pytest.approx(0.6, abs=2 / 255)
+    assert a.max() == pytest.approx(0.4, abs=2 / 255)
 
 
 # ---------------------------------------------------------------------------
@@ -191,7 +192,7 @@ def test_texture_density_scales_the_grain_on_the_ceiling(composite, density, exp
         texture_density_base=density,
         texture_composite=composite,
     )
-    a = render(b, line(op=1 / 3), patterns={5: grain})
+    a = render(b, line(op=0.5), patterns={5: grain})
     assert a.max() == pytest.approx(expected, abs=3 / 255)
 
 

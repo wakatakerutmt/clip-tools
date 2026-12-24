@@ -482,7 +482,10 @@ opacity-curve value), clamped to 1. Measured by re-converting a file with
 the opacity curve flattened to 0.1 / 0.25 / 0.5 / 0.75 and the stroke
 opacity at 0.8 and 1.0: the rendered line peak was 1.49 × the product in
 every case (0.118 / 0.298 / 0.596 / 0.894 at 0.8; 0.745 for 0.5 at 1.0),
-with and without the paper texture."""
+with and without the paper texture. Those were brushes with a pressure
+opacity curve; one without (a pen whose opacity is the stroke opacity alone)
+peaked at the stroke opacity itself, 127 / 255 at opacity 0.5, so the gain
+applies only with the curve."""
 
 SHAPED_OPACITY_CEILING_GAIN = 1.0
 """Shaped (pattern-image) strokes level off at the stroke opacity × the
@@ -589,13 +592,12 @@ def stroke_opacity_ceiling(
     CSP treats the OpacityEffector output as a ceiling on how far the
     stroke's flow can build up, not as a per-stamp flow: a stroke whose
     opacity curve is flat at ``a`` renders at a fixed level however many
-    stamps overlap (see ``OPACITY_CEILING_GAIN``).
+    stamps overlap (see ``OPACITY_CEILING_GAIN``). Without a pressure
+    opacity curve the ceiling is the stroke opacity, with no gain.
     """
-    curve = (
-        apply_effector(brush.opacity_effector, 1.0, cp, effector_curves)
-        if has_pressure_opacity_curve(brush)
-        else 1.0
-    )
+    if not has_pressure_opacity_curve(brush):
+        return stroke_op
+    curve = apply_effector(brush.opacity_effector, 1.0, cp, effector_curves)
     return gain * stroke_op * curve
 
 
