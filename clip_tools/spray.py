@@ -28,6 +28,7 @@ from clip_tools.stamp import (
     q15_stamp_pattern_into_alpha,
     sample_size_factor,
 )
+from clip_tools.layer_buffer import TiledLayerBuffer
 from clip_tools.stroke_path import sample_curve_points
 from clip_tools.types import BrushStyle, VectorSample, VectorStroke
 
@@ -42,7 +43,7 @@ COS_LUT_DEG = np.cos(np.deg2rad(np.arange(360, dtype=np.float64)))
 def render_spray_stroke(
     st: VectorStroke,
     brush: BrushStyle,
-    buf: np.ndarray,
+    buf: TiledLayerBuffer,
     ss: int,
     brushes: Dict[int, BrushStyle],
     dfs: Dict[str, pd.DataFrame],
@@ -74,7 +75,7 @@ def render_spray_stroke(
     color = st.color
     stroke_op = st.stroke_opacity
 
-    canvas_h_ss, canvas_w_ss = buf.shape[:2]
+    canvas_h_ss, canvas_w_ss = buf.shape
 
     # Per-stroke alpha plane (Q15). Each stamp accumulates onto this via the
     # Q15 row writer; one final composite happens at stroke end.
@@ -153,7 +154,7 @@ def render_spray_stroke(
             # Soft disc fallback for brushes without a pattern.
             nonlocal disc_scratch
             if disc_scratch is None:
-                disc_scratch = np.zeros(buf.shape[:2], dtype=buf.dtype)
+                disc_scratch = np.zeros(buf.shape, dtype=np.float32)
             rx = size / 2.0
             box = disc_alpha_into(
                 disc_scratch,
@@ -370,7 +371,6 @@ def render_spray_stroke(
     y0, y1 = int(rows[0]), int(rows[-1]) + 1
     x0, x1 = int(cols[0]), int(cols[-1]) + 1
     stroke_alpha_q15 = stroke_alpha_q15[y0:y1, x0:x1]
-    buf = buf[y0:y1, x0:x1]
 
     # Apply the secondary canvas-grain texture
     # multiplicatively to the stroke alpha plane before compositing. Each
@@ -408,6 +408,13 @@ def render_spray_stroke(
     # alpha-over pass at stroke end (NOT per-stamp blending). This is the
     # key behavioural difference vs the line-stamp path's direct blit.
     if brush.composite_mode == ERASE_COMPOSITE_MODE:
-        erase_alpha_onto(buf, stroke_alpha_q15.astype(np.float32) / 32768.0)
+        buf.apply(
+            x0, y0, stroke_alpha_q15.astype(np.float32) / 32768.0, erase_alpha_onto
+        )
     else:
-        composite_q15_alpha_onto(buf, stroke_alpha_q15, color)
+        buf.apply(
+            x0,
+            y0,
+            stroke_alpha_q15,
+            lambda region, q15: composite_q15_alpha_onto(region, q15, color),
+        )
