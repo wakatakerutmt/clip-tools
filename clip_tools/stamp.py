@@ -1351,15 +1351,45 @@ def composite_q15_alpha_onto(
     buffer[..., 3] = out_a
 
 
-def alias_off_edges(alpha: np.ndarray) -> None:
-    """Make a hard disc stroke of an anti-aliasing-off brush all-or-nothing,
-    in place: each pixel at half the stroke's peak or more takes the peak,
-    the rest 0.
+def alias_off_edges(
+    alpha: np.ndarray,
+    coverage: np.ndarray,
+    origin: Tuple[int, int],
+    ss: int,
+) -> None:
+    """Make a hard disc stroke of an anti-aliasing-off brush all-or-nothing
+    per output pixel, in place.
 
-    CSP draws such strokes with no partly covered pixels. The supersampled
-    discs left grey edge pixels: on a red pen layer drawn with such a
-    brush they put the mean difference from CSP's layer at 0.17, against
-    0.05 all-or-nothing (with ``CLIP_SUBPIXEL_OFFSET_AA_OFF``)."""
-    peak = float(alpha.max()) if alpha.size else 0.0
-    if peak > 0.0:
-        alpha[...] = np.where(alpha >= 0.5 * peak, peak, 0.0)
+    ``coverage`` is the same stroke stamped at opacity 1 (MAX-combined), so
+    it says how much of each pixel the discs cover whatever their opacity.
+    An output pixel (an ``ss`` × ``ss`` block of the supersampled buffer,
+    counted from the canvas origin; ``origin`` is the buffer's place on it)
+    covered half or more takes the stroke's own opacity there (alpha over
+    coverage), the rest 0. Deciding on coverage, not on alpha, keeps the
+    faded part of a pressure-tapered stroke; deciding per output pixel keeps
+    the edge hard when another brush makes the layer supersampled.
+
+    CSP draws such strokes with no partly covered pixels. The discs left
+    grey edge pixels: on a red pen layer drawn with such a brush they put
+    the mean difference from CSP's layer at 0.17, against 0.05
+    all-or-nothing (with ``CLIP_SUBPIXEL_OFFSET_AA_OFF``)."""
+    if not alpha.size:
+        return
+    h, w = alpha.shape
+    ox, oy = origin[0] % ss, origin[1] % ss
+    bh, bw = -(-(h + oy) // ss), -(-(w + ox) // ss)
+
+    def blocks(a: np.ndarray) -> np.ndarray:
+        pad = np.zeros((bh * ss, bw * ss), dtype=np.float64)
+        pad[oy : oy + h, ox : ox + w] = a
+        return pad.reshape(bh, ss, bw, ss).sum(axis=(1, 3))
+
+    # Pixels the stroke left empty (cut away at a cut edge) count as
+    # uncovered.
+    cov = blocks(np.where(alpha > 0.0, coverage, 0.0))
+    ink = blocks(alpha)
+    covered = cov >= 0.5 * ss * ss
+    # Not clamped to 1: a ceiling above 1 is left for the grain pass to cut.
+    level = np.where(covered, ink / np.where(covered, cov, 1.0), 0.0)
+    full = np.repeat(np.repeat(level, ss, axis=0), ss, axis=1)
+    alpha[...] = full[oy : oy + h, ox : ox + w]
