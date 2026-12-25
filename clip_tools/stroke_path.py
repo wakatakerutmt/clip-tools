@@ -14,12 +14,15 @@ from clip_tools.types import VectorPoint, VectorSample
 
 
 CLIP_SUBPIXEL_OFFSET_AA_ON = (-0.001, -0.001)
-CLIP_SUBPIXEL_OFFSET_AA_OFF = (0.499, -0.501)
+CLIP_SUBPIXEL_OFFSET_AA_OFF = (-0.001, -0.001)
 """Sub-pixel offsets applied to vertex coordinates before rasterization.
 
-AA-off: near-half-pixel shift so integer truncation lands at pixel-center.
-AA-on: essentially zero — a tiny nudge avoids exact-boundary numerical edge
-cases while preserving sub-pixel precision on stroke edges."""
+Both are essentially zero: a tiny nudge avoids exact-boundary numerical
+edge cases while preserving sub-pixel precision on stroke edges. AA-off
+was (0.499, -0.501), a half-pixel shift in x that no CSP render supported:
+on a red pen layer of hard anti-aliasing-off discs, CSP's pixels sat where
+the unshifted strokes fall (mean difference 0.05 against 0.17 shifted,
+with ``stamp.alias_off_edges``)."""
 
 
 def standard_spline_point(

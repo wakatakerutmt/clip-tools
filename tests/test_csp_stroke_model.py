@@ -1258,10 +1258,10 @@ def test_two_point_stroke_is_cut_square():
 
 
 def test_cut_side_is_judged_on_the_stored_path(monkeypatch):
-    """Aliased stamps sit half a pixel off the stored path. The side to keep
-    is judged against the edge in stored coordinates, so the path handed
-    over must be too: with the offset, a thin end could be judged from the
-    wrong side and cut on its body."""
+    """Aliased stamps may sit off the stored path (``CLIP_SUBPIXEL_OFFSET_AA_OFF``).
+    The side to keep is judged against the edge in stored coordinates, so
+    the path handed over must be too: with an offset, a thin end could be
+    judged from the wrong side and cut on its body."""
     seen = []
     real = stroke_cut.settle_cut_edges
 
@@ -1450,3 +1450,27 @@ def test_locked_flow_is_not_applied_twice():
         stamp.sample_flow_factor(VectorSample(x=0.0, y=0.0, pressure=1.0, flow=0.3))
         == 0.3
     )
+
+
+# ---------------------------------------------------------------------------
+# Anti-aliasing-off hard discs
+# ---------------------------------------------------------------------------
+
+
+def test_aliased_hard_stroke_is_all_or_nothing():
+    """CSP draws a hard disc stroke of an anti-aliasing-off brush with no
+    partly covered pixels (``stamp.alias_off_edges``)."""
+    a = render(brush(anti_alias=0, hardness=1.0), line(op=1.0, bsize=5.0))
+    levels = np.unique(np.round(a, 3))
+    assert len(levels) == 2 and levels[0] == 0.0
+
+
+def test_aliased_stroke_sits_on_its_stored_path():
+    """A vertical anti-aliasing-off line through x = 50.5 is centred on
+    pixel column 50 (``CLIP_SUBPIXEL_OFFSET_AA_OFF``); it was drawn half a
+    pixel to the right."""
+    pts = [VectorPoint(x=50.5, y=float(y), pressure=1.0) for y in range(10, 51, 5)]
+    a = render(brush(anti_alias=0, hardness=1.0), stroke_of(pts, op=1.0, bsize=3.0))
+    cols = a[20:40].sum(0)
+    centre = float((cols * (np.arange(cols.size) + 0.5)).sum() / cols.sum())
+    assert centre == pytest.approx(50.5, abs=0.15)

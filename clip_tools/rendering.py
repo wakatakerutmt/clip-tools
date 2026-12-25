@@ -41,6 +41,7 @@ from clip_tools.stamp import (
     SOFT_DISC_MIN_STEP_PX,
     TEXTURE_DENSITY_GAIN,
     accumulating_soft_disc_tip,
+    alias_off_edges,
     built_up,
     composite_alpha_onto,
     compute_stamp_alpha,
@@ -534,16 +535,27 @@ def render_vector_line_stamp(
         dense_shaped = shaped and not size_build_up and brush.thickness_base < 1.0
         if dense_shaped:
             tex_masks = [thin_tip_mask(m) for m in tex_masks]
-        # Soft discs, thin shaped tips and type-2 shaped tips are laid
-        # at their own spacing along the path, between path samples too.
-        interpolate = dense_soft or dense_shaped or size_build_up
+        # Plain (type-3) image tips are laid between path samples too, at the
+        # type-2 spacing, with a narrower floor (``PLAIN_TIP_FULL_WIDTH_PX``).
+        # CSP lays them evenly, 1 px apart, each with its own grain; one
+        # stamp per path sample put them 1-1.3 px apart, unevenly. Laid 1 px
+        # apart as CSP does, clip-tools' stamps matched CSP's pixels worse
+        # than this denser, smoother line.
+        plain_tip = (
+            shaped
+            and brush.auto_interval_type == PLAIN_TIP_INTERVAL_TYPE
+            and not dense_shaped
+        )
+        # Soft discs, thin shaped tips and type-2 and type-3 shaped tips are
+        # laid at their own spacing along the path, between path samples too.
+        interpolate = dense_soft or dense_shaped or size_build_up or plain_tip
 
         def stamp_step(stamp_size: float) -> float:
             if dense_shaped:
                 return max(
                     1.0, stamp_size * brush.interval_base / 30.0 * brush.thickness_base
                 )
-            if size_build_up:
+            if size_build_up or plain_tip:
                 return max(1.0, stamp_size * brush.interval_base / 30.0)
             return max(
                 stamp_size * brush.interval_base / 30.0,
@@ -909,6 +921,8 @@ def render_vector_line_stamp(
                 (cut_dx + shift, cut_dy + shift),
                 brush.anti_alias != 0,
             )
+        if use_analytic_disc and brush.anti_alias == 0 and brush.hardness >= 0.9:
+            alias_off_edges(stroke_alpha)
         # Texture and composite only the parts of the bbox that carry ink: a
         # long diagonal line's bbox is mostly empty, and the grain lookup
         # and the compositing cost as much per empty pixel as per inked one.

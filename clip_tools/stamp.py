@@ -504,14 +504,20 @@ proportional to the opacity (the 0.78 is its paper texture), however many
 stamps overlapped; color and composite mode left the alpha unchanged."""
 
 PLAIN_TIP_INTERVAL_TYPE = 3
-PLAIN_TIP_FULL_WIDTH_PX = 2.8
+PLAIN_TIP_FULL_WIDTH_PX = 1.8
 PLAIN_TIP_SATURATION_PX = 0.27
 """An image tip of ``AutoIntervalType`` 3 (not squashed thin) is drawn at
 least ``PLAIN_TIP_FULL_WIDTH_PX × (1 − exp(−size / PLAIN_TIP_SATURATION_PX))``
-across, unsquashed (see ``plain_tip_size``). Below about 2.8 px this floor
+across, unsquashed (see ``plain_tip_size``). Below about 1.8 px this floor
 is what is drawn; above it the tip's own size and thickness take over
 without a step, as the floor levels off. No CSP line wider than 2 px was
 measured with such a tip.
+
+The width was 2.8 while these tips were stamped once per path sample.
+Laid between path samples too (see ``render_vector_line_stamp``), 1.8
+put the ink of eight pencil layers at 0.94-1.03× CSP's (1.03-1.16×
+before) and their mean difference from CSP's pixels at 0.13-0.15
+(0.15-0.18 before); 1.9 and 2.0 were within 2% of it, 1.6 8% worse.
 
 Measured on a pencil whose size curve takes the tip to 0.05-2 px, over
 about 9,000 cross-sections of its lines in CSP's export: the ink across
@@ -1343,3 +1349,17 @@ def composite_q15_alpha_onto(
             (color[ch] / 255.0) * src_a + buffer[..., ch] * dst_a * (1.0 - src_a)
         ) / safe_a
     buffer[..., 3] = out_a
+
+
+def alias_off_edges(alpha: np.ndarray) -> None:
+    """Make a hard disc stroke of an anti-aliasing-off brush all-or-nothing,
+    in place: each pixel at half the stroke's peak or more takes the peak,
+    the rest 0.
+
+    CSP draws such strokes with no partly covered pixels. The supersampled
+    discs left grey edge pixels: on a red pen layer drawn with such a
+    brush they put the mean difference from CSP's layer at 0.17, against
+    0.05 all-or-nothing (with ``CLIP_SUBPIXEL_OFFSET_AA_OFF``)."""
+    peak = float(alpha.max()) if alpha.size else 0.0
+    if peak > 0.0:
+        alpha[...] = np.where(alpha >= 0.5 * peak, peak, 0.0)
