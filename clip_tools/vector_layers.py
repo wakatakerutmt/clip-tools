@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import multiprocessing
 import os
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -23,7 +23,12 @@ import pandas as pd
 import psutil
 
 from clip_tools.brush_pattern import extract_brush_pattern_images
-from clip_tools.rendering import ANTI_ALIAS_TO_SS, render_vector_line_stamp
+from clip_tools.layer_buffer import TILE_CANVAS_PX
+from clip_tools.rendering import (
+    ANTI_ALIAS_TO_SS,
+    render_vector_line_stamp,
+    resolve_brushes,
+)
 from clip_tools.structs.vector import parse_vector_binary
 from clip_tools.types import VectorStroke
 
@@ -38,41 +43,96 @@ _WORKER_CTX: Dict[str, Any] = {}
 
 
 GIB = 1024**3
-# Besides the supersampled RGBA buffer, rendering one vector layer holds
-# per-stroke alpha planes, the reduced uint8 result and the parsed strokes.
-# Measured on two large pages (traced peak / buffer, per layer): median
-# 1.3-1.5, max 2.5-2.8. Sized for the max.
-_VECTOR_PEAK_OVER_BUFFER = 3.0
 # Share of the free memory the workers may take; the main process keeps
 # the composite and the other layers.
 _WORKER_MEMORY_SHARE = 0.8
+# A worker's own memory once its initializer has run (measured ~0.1 GiB on
+# two large pages), counted for every worker process the pool may start.
+_WORKER_BASE_BYTES = GIB // 4
+# How far a stroke's alpha plane reaches past its points, in brush sizes
+# (the stamp bound in ``render_vector_line_stamp``), and how many float32
+# planes of that size a stroke holds at once (its alpha, and its coverage
+# or paper grain).
+_STROKE_PLANE_REACH = 4
+_STROKE_PLANES = 2
+
+
+def _padded_area(
+    box: Tuple[float, float, float, float], pad: float, h: int, w: int
+) -> int:
+    x0, y0, x1, y1 = box
+    bw = min(w, x1 + pad) - max(0.0, x0 - pad)
+    bh = min(h, y1 + pad) - max(0.0, y0 - pad)
+    return int(max(0.0, bw) * max(0.0, bh))
 
 
 def vector_layer_peak_bytes(
-    canvas_shape: Tuple[int, int], brush_styles: Optional[pd.DataFrame]
+    strokes: List[VectorStroke],
+    canvas_shape: Tuple[int, int],
+    brush_styles: Optional[pd.DataFrame],
 ) -> int:
     """Estimated peak memory to render one vector layer.
 
-    ``render_vector_line_stamp`` draws into a ``canvas * ss`` float32 RGBA
-    buffer, ``ss`` being the largest supersampling among the layer's
-    brushes. Every brush in the file is counted, so this errs on the safe
-    side.
+    ``render_vector_line_stamp`` draws into ``ss``-supersampled float32
+    RGBA tiles where strokes composite, so the tiles fit in the box of the
+    strokes' points widened by the largest brush and a tile. Each stroke
+    also holds float32 planes over its own box, widened further for its
+    stamps; the layer's box bounds them. The uint8 result is canvas-sized.
     """
-    ss = 2
-    if brush_styles is not None and "AntiAlias" in brush_styles:
-        levels = brush_styles["AntiAlias"].dropna().astype(int)
-        ss = max((ANTI_ALIAS_TO_SS.get(level, 2) for level in levels), default=2)
     h, w = canvas_shape
-    return int(h * ss * w * ss * 4 * 4 * _VECTOR_PEAK_OVER_BUFFER)
+    out = h * w * 4
+    points = [(p.x, p.y) for st in strokes for p in st.points]
+    if not points:
+        return out
+    brushes = resolve_brushes(strokes, brush_styles)
+    ss = max(
+        (ANTI_ALIAS_TO_SS.get(b.anti_alias, 2) for b in brushes.values()), default=2
+    )
+    xs, ys = zip(*points)
+    box = (min(xs), min(ys), max(xs), max(ys))
+    size = max(st.brush_size for st in strokes)
+    tiles = _padded_area(box, size + TILE_CANVAS_PX, h, w) * ss * ss * 16
+    plane = _padded_area(box, size * _STROKE_PLANE_REACH, h, w) * ss * ss * 4
+    return out + tiles + plane * _STROKE_PLANES
 
 
-def vector_worker_count(
-    n_tasks: int, per_layer_bytes: int, available_bytes: int, cpus: int
-) -> int:
-    """Worker processes for ``n_tasks`` vector layers: no more than the CPUs,
-    and no more than fit in ``_WORKER_MEMORY_SHARE`` of the free memory."""
-    by_memory = int(available_bytes * _WORKER_MEMORY_SHARE // max(per_layer_bytes, 1))
-    return max(1, min(n_tasks, cpus, by_memory))
+def vector_worker_budget(
+    n_tasks: int, available_bytes: int, cpus: int
+) -> Tuple[int, int]:
+    """Worker processes for ``n_tasks`` vector layers, and the bytes their
+    layers may take at once.
+
+    No more workers than CPUs, nor than leave room for each one's own
+    memory and a 1 GiB layer in ``_WORKER_MEMORY_SHARE`` of the free memory.
+    The budget is that share less the workers' own memory.
+    """
+    share = int(available_bytes * _WORKER_MEMORY_SHARE)
+    by_memory = share // (_WORKER_BASE_BYTES + GIB)
+    workers = max(1, min(n_tasks, cpus, by_memory))
+    return workers, share - workers * _WORKER_BASE_BYTES
+
+
+def _run_within_budget(pool, tasks, peaks, workers, budget):
+    """Yield ``(key, rendered)`` for every task, keeping the estimated peaks
+    of the layers in flight within ``budget``. Layers start in the given
+    order; one that does not fit waits and a later one that fits goes
+    first. A layer larger than the whole budget runs alone."""
+    pending = list(tasks)
+    running: Dict[Future, int] = {}
+    used = 0
+    while pending or running:
+        i = 0
+        while i < len(pending) and len(running) < workers:
+            peak = peaks[pending[i][0]]
+            if running and used + peak > budget:
+                i += 1
+                continue
+            running[pool.submit(_rasterize_one, pending.pop(i))] = peak
+            used += peak
+        done, _ = wait(running, return_when=FIRST_COMPLETED)
+        for fut in [f for f in running if f in done]:  # in the order started
+            used -= running.pop(fut)
+            yield fut.result()
 
 
 def _rasterize_vectors_worker_init(
@@ -317,21 +377,29 @@ def rasterize_vectors(
     )
 
     if use_parallel:
-        # Each worker holds a full-canvas supersampled float32 buffer per
-        # layer (about 1 GiB for a large page), so the pool is sized by
-        # free memory as well as by CPUs.
-        per_layer = vector_layer_peak_bytes(canvas_shape, brush_styles)
+        # Layers run side by side while their estimated peaks fit in the
+        # free memory (``vector_layer_peak_bytes``).
+        peaks = {
+            key: vector_layer_peak_bytes(
+                parse_layer_strokes(value, layer_offsets.get(key)),
+                canvas_shape,
+                brush_styles,
+            )
+            for key, value in tasks
+        }
         available = psutil.virtual_memory().available
         cpus = os.cpu_count() or 1
-        workers = vector_worker_count(len(tasks), per_layer, available, cpus)
+        workers, budget = vector_worker_budget(len(tasks), available, cpus)
         logger.info(
             "vector layers: %d, workers: %d (cpus %d, available %.1f GiB, "
-            "about %.2f GiB per layer)",
+            "about %.2f-%.2f GiB per layer, %.1f GiB in all)",
             len(tasks),
             workers,
             cpus,
             available / GIB,
-            per_layer / GIB,
+            min(peaks.values()) / GIB,
+            max(peaks.values()) / GIB,
+            sum(peaks.values()) / GIB,
         )
         if workers > 1:
             try:
@@ -344,7 +412,9 @@ def rasterize_vectors(
                     initargs=ctx_args,
                 ) as pool:
                     try:
-                        for key, rendered in pool.map(_rasterize_one, tasks):
+                        for key, rendered in _run_within_budget(
+                            pool, tasks, peaks, workers, budget
+                        ):
                             clip_data[key] = rendered
                     except BaseException:
                         # Leaving the ``with`` would otherwise wait for every

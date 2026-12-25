@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import Future
 from types import SimpleNamespace
 
 import numpy as np
@@ -17,23 +18,76 @@ GIB = 1024**3
 CANVAS = (60, 170)
 
 
-def test_worker_count_is_the_smallest_limit():
-    assert vector_layers.vector_worker_count(8, GIB, 100 * GIB, cpus=4) == 4  # CPUs
-    assert vector_layers.vector_worker_count(3, GIB, 100 * GIB, cpus=16) == 3  # layers
-    assert (
-        vector_layers.vector_worker_count(8, GIB, 5 * GIB, cpus=16) == 4
-    )  # 80 % of 5 GiB
-    assert vector_layers.vector_worker_count(8, 2 * GIB, GIB, cpus=16) == 1  # never 0
+def test_workers_are_the_smallest_limit():
+    base = vector_layers._WORKER_BASE_BYTES
+    share = vector_layers._WORKER_MEMORY_SHARE
+    assert vector_layers.vector_worker_budget(8, 100 * GIB, cpus=4)[0] == 4  # CPUs
+    assert vector_layers.vector_worker_budget(3, 100 * GIB, cpus=16)[0] == 3  # layers
+    # 80 % of 5 GiB holds three workers with a 1 GiB layer each
+    workers, budget = vector_layers.vector_worker_budget(8, 5 * GIB, cpus=16)
+    assert workers == int(5 * GIB * share) // (base + GIB) == 3
+    assert budget == int(5 * GIB * share) - 3 * base
+    assert vector_layers.vector_worker_budget(8, GIB // 2, cpus=16)[0] == 1  # never 0
+
+
+def strokes_at(x0, x1, y0, y1):
+    return [line(x0=x0, x1=x1, y=y0, bsize=6.0), line(x0=x0, x1=x1, y=y1, bsize=6.0)]
 
 
 @pytest.mark.parametrize("level, ss", [(0, 1), (2, 4)])
-def test_peak_estimate_follows_the_supersampling(level, ss):
-    styles = pd.DataFrame({"AntiAlias": [level]})
-    want = 100 * ss * 200 * ss * 16 * vector_layers._VECTOR_PEAK_OVER_BUFFER
-    assert vector_layers.vector_layer_peak_bytes((100, 200), styles) == int(want)
-    assert vector_layers.vector_layer_peak_bytes((100, 200), None) == int(
-        100 * 2 * 200 * 2 * 16 * vector_layers._VECTOR_PEAK_OVER_BUFFER
+def test_peak_estimate_follows_the_strokes_box(level, ss, monkeypatch):
+    """The estimate covers the tiles and stroke planes over the strokes'
+    box, so it grows with the box and with the supersampling, and stays
+    within the full-canvas buffer."""
+    pen = brush(anti_alias=level)
+    monkeypatch.setattr(vector_layers, "resolve_brushes", lambda strokes, df: {1: pen})
+    styles = None
+    canvas = (2000, 3000)
+    small = vector_layers.vector_layer_peak_bytes(
+        strokes_at(100, 200, 100, 150), canvas, styles
     )
+    large = vector_layers.vector_layer_peak_bytes(
+        strokes_at(100, 1800, 100, 1500), canvas, styles
+    )
+    full = canvas[0] * ss * canvas[1] * ss * 16
+    out = canvas[0] * canvas[1] * 4  # the uint8 result
+    assert vector_layers.vector_layer_peak_bytes([], canvas, styles) == out
+    assert small < large <= out + full * 1.5
+    assert small - out < full / 20
+
+
+def test_layers_run_side_by_side_within_the_budget(monkeypatch):
+    """Layers start in order while their peaks fit; one that does not fit
+    waits and a later one that fits goes first; the in-flight peaks never
+    exceed the budget; a layer over the whole budget runs alone."""
+    started, in_flight = [], []
+
+    class Pool:
+        def submit(self, fn, task):
+            fut = Future()
+            fut.task = task
+            started.append(task[0])
+            return fut
+
+    def finish_first(fs, return_when):
+        fut = next(iter(fs))
+        fut.set_result((fut.task[0], None))
+        return {fut}, set(fs) - {fut}
+
+    monkeypatch.setattr(vector_layers, "wait", finish_first)
+    peaks = {"a": 6, "b": 6, "c": 2, "d": 6, "huge": 30, "e": 1}
+    tasks = [(k, b"") for k in peaks]
+    real = vector_layers._run_within_budget
+
+    def watch(pool, tasks, peaks, workers, budget):
+        for out in real(pool, tasks, peaks, workers, budget):
+            in_flight.append(out[0])
+            yield out
+
+    done = [k for k, _ in watch(Pool(), tasks, peaks, 3, 10)]
+    assert sorted(done) == sorted(peaks)
+    assert started == ["a", "c", "e", "b", "d", "huge"]
+    assert in_flight == done
 
 
 @pytest.fixture
@@ -59,7 +113,8 @@ def serial(make, monkeypatch):
 
 
 class InProcessPool:
-    """Stands in for ProcessPoolExecutor; ``fail_after`` results, then MemoryError."""
+    """Stands in for ProcessPoolExecutor: runs each task as it is submitted;
+    the ``fail_after``-th and later fail with MemoryError, unrun."""
 
     created = 0
     cancelled = False
@@ -69,6 +124,7 @@ class InProcessPool:
         self.max_workers = max_workers
         initializer(*initargs)
         self.fail_after = fail_after
+        self.submitted = 0
 
     def shutdown(self, cancel_futures=False):
         InProcessPool.cancelled = cancel_futures
@@ -79,11 +135,14 @@ class InProcessPool:
     def __exit__(self, *exc):
         return False
 
-    def map(self, fn, tasks):
-        for i, task in enumerate(tasks):
-            if i == self.fail_after:
-                raise MemoryError("Unable to allocate 945. MiB")
-            yield fn(task)
+    def submit(self, fn, task):
+        fut = Future()
+        if self.fail_after is not None and self.submitted >= self.fail_after:
+            fut.set_exception(MemoryError("Unable to allocate 945. MiB"))
+        else:
+            fut.set_result(fn(task))
+        self.submitted += 1
+        return fut
 
 
 def use_pool(monkeypatch, fail_after):
