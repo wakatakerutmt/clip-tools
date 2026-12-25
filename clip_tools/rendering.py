@@ -437,11 +437,9 @@ def render_vector_line_stamp(
         # with a 4.0 cap on size_mult and ``max_s_size²`` so the bbox stays correct
         # even for aggressive size curves without re-scanning the samples.
         # ``+4`` absorbs AA bleed and the elliptical rotation diagonal.
-        # ``brush.texture_scale`` is NOT part of the actual stamp size (see
-        # ``compute_stamp_size``); the ``max(1.0, texture_scale)`` factor
-        # below is a historical conservative upper bound retained so an
-        # unusual ``texture_scale > 1.0`` can't under-size the bbox during
-        # the transition.
+        # ``brush.texture_scale`` is not part of the stamp size (see
+        # ``compute_stamp_size``), so it is not part of the bound either: a
+        # 12.5 texture scale made the box of a 30 px stroke ~1500 px wide.
         if not samples:
             continue
         xs = [s.x * ss for s in samples]
@@ -451,7 +449,6 @@ def render_vector_line_stamp(
             effective_size
             * 4.0
             * max(1.0, max_s_size) ** 2
-            * max(1.0, float(brush.texture_scale))
             * shaped_scale
             * max(1.0, tip_aspect * effector_upper_bound(brush.thickness_effector))
             / 2.0

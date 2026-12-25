@@ -61,3 +61,25 @@ def test_a_spray_only_layer_is_drawn():
         [line(bsize=12.0)], (60, 170), None, {}, {}, brushes={1: b}
     )
     assert out[..., 3].max() > 0
+
+
+def test_texture_scale_does_not_widen_the_stroke_box():
+    """``TextureScale`` scales the paper grain, not the tip, so the stroke's
+    alpha plane is not made 12.5 times wider for it (a 6000 px square, 150
+    MB, per 30 px stroke on a large page); the line is drawn the same."""
+
+    def run(scale):
+        b = brush(anti_alias=1, texture_scale=scale)
+        tracemalloc.start()
+        try:
+            out = R.render_vector_line_stamp(
+                [line(bsize=30.0)], (2000, 2000), None, {}, {}, brushes={1: b}
+            )
+            return out, tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    plain, _ = run(1.0)
+    scaled, peak = run(12.5)
+    assert np.array_equal(plain, scaled)
+    assert peak < 48 * 2**20
