@@ -41,6 +41,7 @@ from clip_tools.stamp import (
     SOFT_DISC_MIN_STEP_PX,
     TEXTURE_DENSITY_GAIN,
     accumulating_soft_disc_tip,
+    alias_off_edges,
     built_up,
     composite_alpha_onto,
     compute_stamp_alpha,
@@ -198,6 +199,38 @@ def resolve_brushes(
                 BrushStyle.from_row(match.iloc[0]) if len(match) else default_brush(bid)
             )
     return brushes
+
+
+def _disc_coverage(
+    shape: Tuple[int, int],
+    hardness: float,
+    cxs: List[float],
+    cys: List[float],
+    radii: List[float],
+    ellipses: List[Tuple[float, ...]],
+    slow_discs: List[Tuple[float, ...]],
+) -> np.ndarray:
+    """The stroke's disc stamps again, at opacity 1 and MAX-combined: how
+    much of each pixel they cover (see ``alias_off_edges``)."""
+    cov = np.zeros(shape, dtype=np.float32)
+    if cxs:
+        _stamp_discs_fast(
+            cov,
+            np.asarray(cxs, dtype=np.float64),
+            np.asarray(cys, dtype=np.float64),
+            np.asarray(radii, dtype=np.float64),
+            np.ones(len(cxs), dtype=np.float64),
+            float(hardness),
+            False,
+            None,
+        )
+    if ellipses:
+        rows = np.asarray(ellipses, dtype=np.float64)
+        rows[:, 5:7] = 1.0
+        _stamp_ellipses_fast(cov, rows, float(hardness), False)
+    for cx, cy, rx, ry, rot in slow_discs:
+        disc_alpha_into(cov, cx, cy, rx, ry, hardness, rot, 1.0)
+    return cov
 
 
 def render_vector_line_stamp(
@@ -467,6 +500,12 @@ def render_vector_line_stamp(
         fast_caps: List[float] = []
         # Elliptical disc stamps for ``_stamp_ellipses_fast``, in order.
         fast_ellipses: List[Tuple[float, ...]] = []
+        # Disc stamps of the per-stamp numpy path, kept for the coverage
+        # pass of an anti-aliasing-off hard stroke (see ``alias_off_edges``).
+        aliased_hard = (
+            use_analytic_disc and brush.anti_alias == 0 and brush.hardness >= 0.9
+        )
+        slow_discs: List[Tuple[float, ...]] = []
         # Shaped stamps for ``_stamp_patterns_fast``, in stamping order.
         fast_patterns: List[int] = []
         fast_pattern_params: List[Tuple[float, ...]] = []
@@ -534,16 +573,29 @@ def render_vector_line_stamp(
         dense_shaped = shaped and not size_build_up and brush.thickness_base < 1.0
         if dense_shaped:
             tex_masks = [thin_tip_mask(m) for m in tex_masks]
-        # Soft discs, thin shaped tips and type-2 shaped tips are laid
-        # at their own spacing along the path, between path samples too.
-        interpolate = dense_soft or dense_shaped or size_build_up
+        # Plain (type-3) image tips are laid between path samples too, at the
+        # type-2 spacing, with a narrower floor (``PLAIN_TIP_FULL_WIDTH_PX``).
+        # The step is in supersampled px, so a tip of a few px is laid every
+        # 1 / ss canvas px.
+        # CSP lays them evenly, 1 px apart, each with its own grain; one
+        # stamp per path sample put them 1-1.3 px apart, unevenly. Laid 1 px
+        # apart as CSP does, clip-tools' stamps matched CSP's pixels worse
+        # than this denser, smoother line.
+        plain_tip = (
+            shaped
+            and brush.auto_interval_type == PLAIN_TIP_INTERVAL_TYPE
+            and not dense_shaped
+        )
+        # Soft discs, thin shaped tips and type-2 and type-3 shaped tips are
+        # laid at their own spacing along the path, between path samples too.
+        interpolate = dense_soft or dense_shaped or size_build_up or plain_tip
 
         def stamp_step(stamp_size: float) -> float:
             if dense_shaped:
                 return max(
                     1.0, stamp_size * brush.interval_base / 30.0 * brush.thickness_base
                 )
-            if size_build_up:
+            if size_build_up or plain_tip:
                 return max(1.0, stamp_size * brush.interval_base / 30.0)
             return max(
                 stamp_size * brush.interval_base / 30.0,
@@ -706,10 +758,12 @@ def render_vector_line_stamp(
                     fast_opacities.append(alpha)
                     fast_caps.append(cap)
                 else:
+                    cx = s.x * ss - stroke_alpha_origin[0]
+                    cy = s.y * ss - stroke_alpha_origin[1]
                     disc_alpha_into(
                         stroke_alpha,
-                        s.x * ss - stroke_alpha_origin[0],
-                        s.y * ss - stroke_alpha_origin[1],
+                        cx,
+                        cy,
                         rx,
                         ry,
                         brush.hardness,
@@ -718,6 +772,8 @@ def render_vector_line_stamp(
                         accumulate=stroke_accumulate_over,
                         cap=cap,
                     )
+                    if aliased_hard:
+                        slow_discs.append((cx, cy, rx, ry, rot))
                 return size
             # Shaped brushes: the stamp keeps RotationBase, plus the line
             # direction when RotationEffector has ``stamp.ROTATION_LINE_DIRECTION``
@@ -836,8 +892,8 @@ def render_vector_line_stamp(
                 dy_ = (s.y - last_sample.y) * ss
                 d = float(np.hypot(dx_, dy_))
                 if interpolate and d > 0:
-                    # Soft discs, thin shaped tips and type-2 shaped tips
-                    # need CSP's stamp density, not one stamp per path sample:
+                    # Soft discs, thin shaped tips and type-2 and type-3
+                    # shaped tips need CSP's stamp density, not one stamp per path sample:
                     # place stamps every ``step_px`` along the segment (see
                     # ``SOFT_DISC_MIN_STEP_PX`` and ``SHAPED_STAMP_INTERVAL``).
                     tangent = last_tan = float(np.arctan2(dy_, dx_))
@@ -908,6 +964,21 @@ def render_vector_line_stamp(
                 cut_edges,
                 (cut_dx + shift, cut_dy + shift),
                 brush.anti_alias != 0,
+            )
+        if aliased_hard:
+            alias_off_edges(
+                stroke_alpha,
+                _disc_coverage(
+                    stroke_alpha.shape,
+                    brush.hardness,
+                    fast_cxs,
+                    fast_cys,
+                    fast_radii,
+                    fast_ellipses,
+                    slow_discs,
+                ),
+                stroke_alpha_origin,
+                ss,
             )
         # Texture and composite only the parts of the bbox that carry ink: a
         # long diagonal line's bbox is mostly empty, and the grain lookup

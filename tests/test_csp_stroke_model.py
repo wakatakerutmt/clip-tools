@@ -1258,10 +1258,10 @@ def test_two_point_stroke_is_cut_square():
 
 
 def test_cut_side_is_judged_on_the_stored_path(monkeypatch):
-    """Aliased stamps sit half a pixel off the stored path. The side to keep
-    is judged against the edge in stored coordinates, so the path handed
-    over must be too: with the offset, a thin end could be judged from the
-    wrong side and cut on its body."""
+    """Aliased stamps may sit off the stored path (``CLIP_SUBPIXEL_OFFSET_AA_OFF``).
+    The side to keep is judged against the edge in stored coordinates, so
+    the path handed over must be too: with an offset, a thin end could be
+    judged from the wrong side and cut on its body."""
     seen = []
     real = stroke_cut.settle_cut_edges
 
@@ -1450,3 +1450,61 @@ def test_locked_flow_is_not_applied_twice():
         stamp.sample_flow_factor(VectorSample(x=0.0, y=0.0, pressure=1.0, flow=0.3))
         == 0.3
     )
+
+
+# ---------------------------------------------------------------------------
+# Anti-aliasing-off hard discs
+# ---------------------------------------------------------------------------
+
+
+def test_aliased_hard_stroke_is_all_or_nothing():
+    """CSP draws a hard disc stroke of an anti-aliasing-off brush with no
+    partly covered pixels (``stamp.alias_off_edges``)."""
+    a = render(brush(anti_alias=0, hardness=1.0), line(op=1.0, bsize=5.0))
+    levels = np.unique(np.round(a, 3))
+    assert len(levels) == 2 and levels[0] == 0.0
+
+
+def test_aliased_pressure_stroke_keeps_its_faded_end():
+    """An anti-aliasing-off hard stroke whose opacity follows pressure is
+    all-or-nothing in coverage, not in opacity: the faint end stays drawn
+    at its own opacity rather than cut away at half the stroke's peak."""
+    pts = [
+        VectorPoint(x=float(x), y=30.0, pressure=p, size=1.0, velocity=1.0)
+        for x, p in zip(np.linspace(10, 150, 8), np.linspace(1.0, 0.1, 8))
+    ]
+    a = render(
+        brush(anti_alias=0, hardness=1.0, opacity_effector=OPACITY_CURVE),
+        stroke_of(pts, op=1.0, bsize=5.0),
+        curves={7: [(0, 0), (1, 1)]},
+    )
+    peaks = [float(a[25:36, c].max()) for c in (20, 80, 140)]
+    assert peaks[0] > peaks[1] > peaks[2] > 0.05
+
+
+def test_aliased_stroke_stays_hard_in_a_supersampled_layer():
+    """Another brush with anti-aliasing on makes the layer supersampled;
+    the anti-aliasing-off stroke must still come out with no partly
+    covered pixels."""
+    aa_on = dataclasses.replace(R.default_brush(2), anti_alias=2)
+    out = R.render_vector_line_stamp(
+        [line(op=1.0, bsize=5.0)],
+        (60, 170),
+        None,
+        {},
+        {},
+        brushes={1: brush(anti_alias=0, hardness=1.0), 2: aa_on},
+    )
+    levels = np.unique(np.asarray(out[..., 3]))
+    assert len(levels) == 2 and levels[0] == 0
+
+
+def test_aliased_stroke_sits_on_its_stored_path():
+    """A vertical anti-aliasing-off line through x = 50.5 is centred on
+    pixel column 50 (``CLIP_SUBPIXEL_OFFSET_AA_OFF``); it was drawn half a
+    pixel to the right."""
+    pts = [VectorPoint(x=50.5, y=float(y), pressure=1.0) for y in range(10, 51, 5)]
+    a = render(brush(anti_alias=0, hardness=1.0), stroke_of(pts, op=1.0, bsize=3.0))
+    cols = a[20:40].sum(0)
+    centre = float((cols * (np.arange(cols.size) + 0.5)).sum() / cols.sum())
+    assert centre == pytest.approx(50.5, abs=0.15)

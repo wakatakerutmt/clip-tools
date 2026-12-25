@@ -2521,7 +2521,7 @@ def test_layer_composite_does_not_fill_a_layer_that_only_keeps_a_paint_color(
 
 def test_a_thin_plain_image_tip_levels_off_in_width(monkeypatch):
     # A pencil's size curve can take its image tip down to a fraction of a
-    # pixel; CSP's lines from such a tip level off at about 2.8 px wide and
+    # pixel; CSP's lines from such a tip level off at about 1.8 px wide and
     # thin out below 0.6 px (PLAIN_TIP_FULL_WIDTH_PX). A wider tip keeps
     # its size.
     def ink(size):
@@ -2542,11 +2542,41 @@ def test_a_thin_plain_image_tip_levels_off_in_width(monkeypatch):
         return float(a.sum()) / 40
 
     def width(size):
-        return 2.8 * (1.0 - math.exp(-size / 0.27))
+        return 1.8 * (1.0 - math.exp(-size / 0.27))
 
     for size in (0.2, 0.5, 1.0):
         assert ink(size) == pytest.approx(width(size), rel=0.1)
     assert ink(4.0) == pytest.approx(4.0, rel=0.1)
+
+
+def test_a_plain_image_tip_is_laid_between_path_samples(monkeypatch):
+    # A plain (type-3) tip is laid at the type-2 spacing along the path,
+    # between path samples too, as CSP lays its stamps evenly (about 1 px
+    # apart); one stamp per path sample put them 1-1.3 px apart, unevenly.
+    import clip_tools.rendering as rendering
+    from clip_tools.stroke_path import sample_curve_points
+
+    counts = []
+    real = rendering._stamp_patterns_fast
+
+    def spy(alpha, masks, idx, params, *rest):
+        counts.append(len(params))
+        return real(alpha, masks, idx, params, *rest)
+
+    monkeypatch.setattr(rendering, "_stamp_patterns_fast", spy)
+    stroke = _mk_single_stamp_stroke(
+        brush_size=0.5, points=[(10.0 + 20 * i, 20.0 + 3 * i) for i in range(5)]
+    )
+    _render_shaped(
+        monkeypatch,
+        SQUARE_NIB,
+        stroke,
+        canvas=(60, 100),
+        interval_base=1.0,
+        auto_interval_type=3,
+    )
+    n_samples = len(sample_curve_points(stroke.points, stroke.vtype))
+    assert sum(counts) > 1.5 * n_samples
 
 
 def test_a_squashed_plain_tip_has_no_width_step():

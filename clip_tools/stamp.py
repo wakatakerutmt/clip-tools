@@ -504,14 +504,20 @@ proportional to the opacity (the 0.78 is its paper texture), however many
 stamps overlapped; color and composite mode left the alpha unchanged."""
 
 PLAIN_TIP_INTERVAL_TYPE = 3
-PLAIN_TIP_FULL_WIDTH_PX = 2.8
+PLAIN_TIP_FULL_WIDTH_PX = 1.8
 PLAIN_TIP_SATURATION_PX = 0.27
 """An image tip of ``AutoIntervalType`` 3 (not squashed thin) is drawn at
 least ``PLAIN_TIP_FULL_WIDTH_PX × (1 − exp(−size / PLAIN_TIP_SATURATION_PX))``
-across, unsquashed (see ``plain_tip_size``). Below about 2.8 px this floor
+across, unsquashed (see ``plain_tip_size``). Below about 1.8 px this floor
 is what is drawn; above it the tip's own size and thickness take over
 without a step, as the floor levels off. No CSP line wider than 2 px was
 measured with such a tip.
+
+The width was 2.8 while these tips were stamped once per path sample.
+Laid between path samples too (see ``render_vector_line_stamp``), 1.8
+put the ink of eight pencil layers at 0.94-1.03× CSP's (1.03-1.16×
+before) and their mean difference from CSP's pixels at 0.13-0.15
+(0.15-0.18 before); 1.9 and 2.0 were within 2% of it, 1.6 8% worse.
 
 Measured on a pencil whose size curve takes the tip to 0.05-2 px, over
 about 9,000 cross-sections of its lines in CSP's export: the ink across
@@ -1343,3 +1349,47 @@ def composite_q15_alpha_onto(
             (color[ch] / 255.0) * src_a + buffer[..., ch] * dst_a * (1.0 - src_a)
         ) / safe_a
     buffer[..., 3] = out_a
+
+
+def alias_off_edges(
+    alpha: np.ndarray,
+    coverage: np.ndarray,
+    origin: Tuple[int, int],
+    ss: int,
+) -> None:
+    """Make a hard disc stroke of an anti-aliasing-off brush all-or-nothing
+    per output pixel, in place.
+
+    ``coverage`` is the same stroke stamped at opacity 1 (MAX-combined), so
+    it says how much of each pixel the discs cover whatever their opacity.
+    An output pixel (an ``ss`` × ``ss`` block of the supersampled buffer,
+    counted from the canvas origin; ``origin`` is the buffer's place on it)
+    covered half or more takes the stroke's own opacity there (alpha over
+    coverage), the rest 0. Deciding on coverage, not on alpha, keeps the
+    faded part of a pressure-tapered stroke; deciding per output pixel keeps
+    the edge hard when another brush makes the layer supersampled.
+
+    CSP draws such strokes with no partly covered pixels. The discs left
+    grey edge pixels: on a red pen layer drawn with such a brush they put
+    the mean difference from CSP's layer at 0.17, against 0.05
+    all-or-nothing (with ``CLIP_SUBPIXEL_OFFSET_AA_OFF``)."""
+    if not alpha.size:
+        return
+    h, w = alpha.shape
+    ox, oy = origin[0] % ss, origin[1] % ss
+    bh, bw = -(-(h + oy) // ss), -(-(w + ox) // ss)
+
+    def blocks(a: np.ndarray) -> np.ndarray:
+        pad = np.zeros((bh * ss, bw * ss), dtype=np.float64)
+        pad[oy : oy + h, ox : ox + w] = a
+        return pad.reshape(bh, ss, bw, ss).sum(axis=(1, 3))
+
+    # Pixels the stroke left empty (cut away at a cut edge) count as
+    # uncovered.
+    cov = blocks(np.where(alpha > 0.0, coverage, 0.0))
+    ink = blocks(alpha)
+    covered = cov >= 0.5 * ss * ss
+    # Not clamped to 1: a ceiling above 1 is left for the grain pass to cut.
+    level = np.where(covered, ink / np.where(covered, cov, 1.0), 0.0)
+    full = np.repeat(np.repeat(level, ss, axis=0), ss, axis=1)
+    alpha[...] = full[oy : oy + h, ox : ox + w]
