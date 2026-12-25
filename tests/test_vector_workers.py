@@ -56,6 +56,21 @@ def test_peak_estimate_follows_the_strokes_box(level, ss, monkeypatch):
     assert small - out < full / 20
 
 
+def test_peak_estimate_counts_the_full_canvas_spray_planes(monkeypatch):
+    """A spray stroke holds a uint16 alpha and a float32 scratch over the
+    whole supersampled canvas, however small the stroke."""
+    canvas = (2000, 3000)
+    strokes = strokes_at(100, 200, 100, 150)
+
+    def estimate(**kw):
+        pen = brush(anti_alias=2, **kw)
+        monkeypatch.setattr(vector_layers, "resolve_brushes", lambda s, df: {1: pen})
+        return vector_layers.vector_layer_peak_bytes(strokes, canvas, None)
+
+    spray = estimate(spray_flag=1)
+    assert spray - estimate() == canvas[0] * canvas[1] * 16 * (2 + 4)
+
+
 def test_layers_run_side_by_side_within_the_budget(monkeypatch):
     """Layers start in order while their peaks fit; one that does not fit
     waits and a later one that fits goes first; the in-flight peaks never

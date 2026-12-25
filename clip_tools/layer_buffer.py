@@ -36,9 +36,6 @@ class TiledLayerBuffer:
     def shape(self) -> Tuple[int, int]:
         return self.height, self.width
 
-    def nbytes(self) -> int:
-        return sum(t.nbytes for t in self.tiles.values())
-
     def apply(
         self,
         x0: int,

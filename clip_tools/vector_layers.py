@@ -26,6 +26,7 @@ from clip_tools.brush_pattern import extract_brush_pattern_images
 from clip_tools.layer_buffer import TILE_CANVAS_PX
 from clip_tools.rendering import (
     ANTI_ALIAS_TO_SS,
+    default_brush,
     render_vector_line_stamp,
     resolve_brushes,
 )
@@ -78,10 +79,13 @@ def vector_layer_peak_bytes(
     strokes' points widened by the largest brush and a tile. Each stroke
     also holds float32 planes over its own box, widened further for its
     stamps; the layer's box bounds them. The uint8 result is canvas-sized.
+    A spray stroke still holds two full-canvas planes (``render_spray_stroke``:
+    its uint16 alpha and a float32 scratch for particles without a pattern).
     """
     h, w = canvas_shape
     out = h * w * 4
     points = [(p.x, p.y) for st in strokes for p in st.points]
+    points += [p.curve for st in strokes for p in st.points if p.curve is not None]
     if not points:
         return out
     brushes = resolve_brushes(strokes, brush_styles)
@@ -93,7 +97,12 @@ def vector_layer_peak_bytes(
     size = max(st.brush_size for st in strokes)
     tiles = _padded_area(box, size + TILE_CANVAS_PX, h, w) * ss * ss * 16
     plane = _padded_area(box, size * _STROKE_PLANE_REACH, h, w) * ss * ss * 4
-    return out + tiles + plane * _STROKE_PLANES
+    spray = any(
+        (brushes.get(st.brush_id) or default_brush(st.brush_id)).spray_flag != 0
+        for st in strokes
+    )
+    spray_planes = h * w * ss * ss * (2 + 4) if spray else 0
+    return out + tiles + plane * _STROKE_PLANES + spray_planes
 
 
 def vector_worker_budget(
