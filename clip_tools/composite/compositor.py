@@ -8,7 +8,7 @@ vs isolated groups, knockout, Porter-Duff over, backdrop-aware color).
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Callable, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, Tuple
 
 import numpy as np
 from PIL import Image
@@ -29,6 +29,7 @@ from clip_tools.composite.leaf import (
     image_material_transform,
     is_group,
     keyframe_offset,
+    leaf_drawn_box,
     leaf_raster,
 )
 from clip_tools.composite.placement import (
@@ -48,6 +49,7 @@ try:
     from clip_tools.composite._composite_fast import (
         apply_source_normal as _apply_source_normal_fast,
         finalize_color as _finalize_color_fast,
+        merge_transparent as _merge_transparent_fast,
     )
 except ImportError as e:
     raise ImportError(
@@ -60,6 +62,62 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 LayerFilter = Callable[["ClipLayer"], bool]
+
+Box = Tuple[int, int, int, int]  # (top, left, bottom, right) in viewport pixels
+
+# Blend modes merged over their source's box only. Outside it the source is
+# transparent, and the merge reduces to ``merge_transparent``'s expression
+# as long as the blend function gives a finite value in [0, 1] there, as
+# these do for colours in [0, 1]. The others get their source whole.
+_BOXED_BLENDS = frozenset(
+    {
+        LayerComposite.NORMAL,
+        LayerComposite.MULTIPLY,
+        LayerComposite.SCREEN,
+        LayerComposite.DARKEN,
+        LayerComposite.LIGHTEN,
+        LayerComposite.ADD,
+        LayerComposite.ADD_GLOW,
+        LayerComposite.LINEAR_BURN,
+        LayerComposite.SUBTRACT,
+        LayerComposite.DIFFERENCE,
+        LayerComposite.EXCLUSION,
+        LayerComposite.OVERLAY,
+        LayerComposite.HARD_LIGHT,
+    }
+)
+
+
+class Plane(NamedTuple):
+    """An (h, w, c) array covering ``box`` of the viewport; transparent
+    (zero) outside it. A source covers only where its layer draws, so the
+    work for one layer follows the size of its drawing, not the viewport's."""
+
+    array: np.ndarray
+    box: Box
+
+    def within(self, box: Box) -> np.ndarray:
+        """The array over ``box``, zero where this plane does not reach."""
+        if box == self.box:
+            return self.array
+        top, left, bottom, right = box
+        out = np.zeros(
+            (bottom - top, right - left, self.array.shape[2]), dtype=np.float32
+        )
+        t, l_ = max(top, self.box[0]), max(left, self.box[1])
+        b, r = min(bottom, self.box[2]), min(right, self.box[3])
+        if t < b and l_ < r:
+            out[t - top : b - top, l_ - left : r - left] = self.array[
+                t - self.box[0] : b - self.box[0], l_ - self.box[1] : r - self.box[1]
+            ]
+        return out
+
+
+class Source(NamedTuple):
+    color: np.ndarray
+    shape: np.ndarray
+    alpha: np.ndarray
+    box: Box
 
 
 # ---------------------------------------------------------------------------
@@ -84,6 +142,22 @@ def composite(
       (used when the caller asked for one specific group's output rather
       than its parent's output).
     """
+    return _run(group, color, alpha, viewport, layer_filter, force, as_layer).finish()
+
+
+def _run(
+    group,
+    color: Optional[np.ndarray],
+    alpha: Optional[np.ndarray],
+    viewport: Optional[Viewport],
+    layer_filter: Optional[LayerFilter],
+    force: bool,
+    as_layer: bool,
+    nested: bool = False,
+) -> "Compositor":
+    """Composite ``group``'s children and return the Compositor holding the
+    result. ``nested`` is for a folder drawn inside another composite, whose
+    result is only read where its children drew (``Compositor.source``)."""
     if viewport is None:
         h, w = group._canvas_size  # (H, W)
         viewport = (0, 0, int(w), int(h))
@@ -113,6 +187,7 @@ def composite(
         isolated=isolated,
         layer_filter=layer_filter,
         force=force,
+        nested=nested,
     )
     target = group._children if (is_group(group) and not as_layer) else [group]
     # CSP clipping-group (「下のレイヤーでクリッピング」, layer_clip=1): a
@@ -126,7 +201,7 @@ def composite(
     # group, or after a hidden folder or one of an unchecked shape — drop
     # the clipped layer rather than paint it unmasked (which leaks its full
     # source across the canvas; see Issue #54).
-    clip_mask_source: Optional[np.ndarray] = None
+    clip_mask_source: Optional[Plane] = None
     i = 0
     while i < len(target):
         layer = target[i]
@@ -152,7 +227,7 @@ def composite(
                 clip_mask_source = (
                     drawn if drawn is not None else compositor._own_alpha(layer)
                 )
-    return compositor.finish()
+    return compositor
 
 
 def composite_pil(
@@ -174,7 +249,11 @@ def composite_pil(
     # Round, not truncate: truncation made every composite up to one level
     # darker than the float result (a 70%-opacity tint over white came out
     # 218 where the exact value is 218.99), and psd-tools rounds too.
-    rgba = np.rint(np.clip(rgba * 255.0, 0.0, 255.0)).astype(np.uint8)
+    # In place: the same values as np.rint(np.clip(rgba * 255, 0, 255)).
+    np.multiply(rgba, 255.0, out=rgba)
+    np.clip(rgba, 0.0, 255.0, out=rgba)
+    np.rint(rgba, out=rgba)
+    rgba = rgba.astype(np.uint8)
     return Image.fromarray(rgba, mode="RGBA")
 
 
@@ -194,6 +273,7 @@ class Compositor:
         isolated: bool,
         layer_filter: Optional[LayerFilter] = None,
         force: bool = False,
+        nested: bool = False,
     ) -> None:
         self._viewport = viewport
         self._layer_filter = layer_filter
@@ -226,11 +306,21 @@ class Compositor:
             self._alpha_0 = alpha
             self._color = color.copy()
             self._alpha = alpha.copy()
+        # Where alpha may be strictly between 0 and 1: the region a merge
+        # must visit beside its source's box. For the whole result, the whole
+        # viewport until a merge establishes it, so that the colour is the
+        # same everywhere, even where nothing was drawn. A nested folder's
+        # result is read only where its children drew (``source``): there
+        # only the backdrop's partly transparent pixels need visiting.
+        self._partial: Box = self._full_box()
+        self._nested = nested
+        if nested:
+            self._partial = (0, 0, 0, 0) if isolated else _partial_box(self._alpha_0)
+        # Where the merged sources reach: shape and alpha are 0 outside.
+        self._touched: Box = (0, 0, 0, 0)
 
     # ---- Public: apply one child ---------------------------------------
-    def apply(
-        self, layer, extra_shape_mask: Optional[np.ndarray] = None
-    ) -> Optional[np.ndarray]:
+    def apply(self, layer, extra_shape_mask: Optional[Plane] = None) -> Optional[Plane]:
         """Composite ``layer`` and return its own source alpha (a folder's
         composited alpha), before masks and opacity: the clipping-chain mask
         for the clipped siblings above it. None when nothing was drawn."""
@@ -238,32 +328,28 @@ class Compositor:
             return None
 
         knockout = False  # clip-tools has no knockout tag yet; always False.
+        blend_mode = _blend_mode(layer)
 
         if is_group(layer):
-            color, shape, alpha = self._get_group(layer, knockout)
+            color, shape, alpha, box = self._get_group(layer, knockout)
         else:
-            color, shape, alpha = self._get_object(layer)
+            src = self._get_source(layer, boxed=blend_mode in _BOXED_BLENDS)
+            if src is None:
+                return None
+            color, shape, alpha, box = src
 
-        if color is None:
-            return None
         warn_unsupported(layer)
-        source_alpha = alpha
+        source_alpha = Plane(alpha, box)
 
-        shape_mask, opacity_mask = self._get_mask(layer)
-        # Clipping-chain mask from the caller (composite() iteration).
+        # Clipping-chain mask from the caller (composite() iteration). The
+        # layer has no raster mask, and no fill opacity (shape_const 1).
         if extra_shape_mask is not None:
-            shape_mask = shape_mask * extra_shape_mask
-        shape_const, opacity_const = self._get_const(layer)
-        shape = shape * shape_mask
-        alpha = alpha * shape_mask * opacity_mask * opacity_const
+            mask = extra_shape_mask.within(box)
+            shape = shape * mask
+            alpha = alpha * mask
+        alpha = alpha * self._get_const(layer)[1]
 
-        self._apply_source(
-            color,
-            shape * shape_const,
-            alpha * shape_const,
-            _blend_mode(layer),
-            knockout,
-        )
+        self._apply_source(color, shape, alpha, blend_mode, knockout, box)
         return source_alpha
 
     def apply_clipping_chain(self, base, clipped) -> bool:
@@ -296,19 +382,24 @@ class Compositor:
         ):
             return False
         if is_group(base):
-            color, shape, alpha = self._get_group(base, False)
+            color, shape, alpha, box = self._get_group(base, False)
         else:
-            color, shape, alpha = self._get_object(base)
-        if color is None:
-            return False
+            src = self._get_source(base, boxed=True)
+            if src is None:
+                return False
+            color, shape, alpha, box = src
         warn_unsupported(base)
+        # Only the base's box matters: the chain keeps the base's alpha, and
+        # a clipped layer is transparent outside its own box.
         for layer in shown:
-            c, _, a = self._get_object(layer)
-            if c is not None:
+            clipped_src = self._get_source(layer, boxed=True)
+            if clipped_src is not None:
                 warn_unsupported(layer)
+                c = Plane(clipped_src.color, clipped_src.box).within(box)
+                a = Plane(clipped_src.alpha, clipped_src.box).within(box)
                 a = a * self._get_const(layer)[1]
                 color = color * (1.0 - a) + c * a
-        self._apply_source(color, shape, alpha, LayerComposite.NORMAL, False)
+        self._apply_source(color, shape, alpha, LayerComposite.NORMAL, False, box)
         return True
 
     def is_shown(self, layer) -> bool:
@@ -325,12 +416,44 @@ class Compositor:
         return bool(getattr(layer, "visible", True) or self._force)
 
     # ---- Source extraction --------------------------------------------
+    def _full_box(self) -> Box:
+        left, top, right, bottom = self._viewport
+        return (0, 0, bottom - top, right - left)
+
     def _get_object(
         self, layer
     ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[np.ndarray]]:
-        """Produce (color, shape, alpha) from a leaf layer."""
+        """(color, shape, alpha) of a leaf layer over the whole viewport."""
+        src = self._get_source(layer, boxed=False)
+        if src is None:
+            return None, None, None
+        return src.color, src.shape, src.alpha
+
+    def _raster_box(self, layer) -> Optional[Box]:
+        """The box of the viewport where a plain raster draws (alpha not 0),
+        placed as ``place_raster_on_canvas`` puts it; None when only the
+        canvas-sized path handles the raster or the viewport. Outside it the
+        source is transparent, whatever colour the raster keeps there."""
+        drawn = leaf_drawn_box(layer)
+        h_c, w_c = layer._canvas_size
+        v_left, v_top, v_right, v_bottom = self._viewport
+        if drawn is None or v_left < 0 or v_top < 0 or v_right > w_c or v_bottom > h_c:
+            return None
+        x, y = int(layer.bbox[0]), int(layer.bbox[1])
+        left = min(max(x + drawn[1], v_left), v_right) - v_left
+        top = min(max(y + drawn[0], v_top), v_bottom) - v_top
+        right = max(min(x + drawn[3], v_right) - v_left, left)
+        bottom = max(min(y + drawn[2], v_bottom) - v_top, top)
+        return (top, left, bottom, right)
+
+    def _get_source(self, layer, boxed: bool) -> Optional[Source]:
+        """(color, shape, alpha) of a leaf layer and the box they cover.
+        With ``boxed`` a plain raster gives only the box it lands on (the
+        rest is transparent); otherwise, and for every other kind of leaf,
+        the box is the whole viewport. None when the leaf draws nothing."""
         raster = leaf_raster(layer)
         edge = edge_cover = None
+        box = self._full_box()
         if raster is None:
             # Fall back to solid-color fill layers (CSP's "用紙" / paper layer
             # exposed via draw_color_enable / draw_color_main_* fields).
@@ -340,7 +463,7 @@ class Compositor:
                 # clips with (_own_alpha): nothing of it is drawn
                 if drawn_from_settings(layer) and self.is_shown(layer):
                     warn_unsupported(layer)
-                return None, None, None
+                return None
             rgba = crop_to_viewport(solid, self._viewport)
         elif (offset := keyframe_offset(layer)) is not None:
             rgba = move_raster_on_canvas(raster, layer._canvas_size, offset)
@@ -348,9 +471,22 @@ class Compositor:
         elif (matrix := image_material_transform(layer)) is not None:
             rgba = warp_raster_on_canvas(raster, layer._canvas_size, matrix)
             rgba = crop_to_viewport(rgba, self._viewport)
+        elif (
+            (edge := edge_effect(layer)) is None
+            and boxed
+            and (raster_box := self._raster_box(layer)) is not None
+        ):
+            box = raster_box
+            top, left, bottom, right = box
+            x = self._viewport[0] - int(layer.bbox[0])
+            y = self._viewport[1] - int(layer.bbox[1])
+            # The same conversion as place_raster_on_canvas, on the box only.
+            rgba = (
+                raster[top + y : bottom + y, left + x : right + x].astype(np.float32)
+                / 255.0
+            )
         else:
             rgba = place_raster_on_canvas(raster, layer._canvas_size, layer.bbox[:2])
-            edge = edge_effect(layer)
             if edge is not None:
                 edge_cover = edge_cover_on_canvas(raster, layer, edge.width)
                 edge_cover = crop_to_viewport(edge_cover, self._viewport)
@@ -364,12 +500,11 @@ class Compositor:
         shape = alpha.copy()  # Leaves: shape == alpha before opacity.
         # The light-table tint goes on nested cel folders only
         # (``_get_group``): CSP does not tint a leaf (#107).
-        return color, shape, alpha
+        return Source(color, shape, alpha, box)
 
-    def _get_group(
-        self, group, knockout: bool
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Recursively composite a child group within this parent's viewport.
+    def _get_group(self, group, knockout: bool) -> Source:
+        """Recursively composite a child group within this parent's viewport,
+        over the box its children drew in.
 
         ADR 0018 (Phase 3) memory optimization: previously this ``.copy()`` 'd
         the parent's backdrop buffers before passing them in. Those copies
@@ -405,15 +540,19 @@ class Compositor:
         child_bm = _blend_mode(group) if is_group(group) else LayerComposite.NORMAL
         child_isolated = child_bm != LayerComposite.PASS_THROUGH
 
-        color, shape, alpha = composite(
+        # A folder merged by a blend mode taken whole (``_BOXED_BLENDS``) is
+        # composited whole too: its colour where nothing was drawn feeds the
+        # blend function as before.
+        color, shape, alpha, box = _run(
             group,
-            color=None if child_isolated else backdrop_color,
-            alpha=None if child_isolated else backdrop_alpha,
-            viewport=self._viewport,
-            layer_filter=self._layer_filter,
-            force=self._force,
+            None if child_isolated else backdrop_color,
+            None if child_isolated else backdrop_alpha,
+            self._viewport,
+            self._layer_filter,
+            self._force,
             as_layer=False,
-        )
+            nested=child_bm in _BOXED_BLENDS or not child_isolated,
+        ).source()
         # CSP light-table / onion-skin tint for the WHOLE group output when
         # the group itself is marked (``light_table_info``). CSP flattens
         # these folders to a baked tinted raster at PSD export time; we
@@ -430,16 +569,9 @@ class Compositor:
             # A pass-through folder's colour also holds its backdrop, so it
             # is left alone (no sample yet).
             color = apply_layer_color(group, color)
-        return color, shape, alpha
+        return Source(color, shape, alpha, box)
 
-    def _get_mask(self, layer) -> Tuple[np.ndarray, np.ndarray]:
-        """(shape_mask, opacity_mask). clip-tools has no raster mask yet, so ones."""
-        vw = self._viewport[2] - self._viewport[0]
-        vh = self._viewport[3] - self._viewport[1]
-        ones = np.ones((vh, vw, 1), dtype=np.float32)
-        return ones, ones
-
-    def _own_alpha(self, layer) -> Optional[np.ndarray]:
+    def _own_alpha(self, layer) -> Optional[Plane]:
         """Return the layer's own source alpha (pre-composite) within the
         current viewport, or None if it has no raster.
 
@@ -449,8 +581,8 @@ class Compositor:
         """
         if is_group(layer):
             return None
-        _, _, alpha = self._get_object(layer)
-        return alpha
+        src = self._get_source(layer, boxed=True)
+        return None if src is None else Plane(src.alpha, src.box)
 
     def _get_const(self, layer) -> Tuple[float, float]:
         """(shape_const=fill_opacity, opacity_const=layer_opacity).
@@ -481,19 +613,41 @@ class Compositor:
         alpha: np.ndarray,
         blend_mode: LayerComposite,
         knockout: bool,
+        box: Optional[Box] = None,
     ) -> None:
+        """Merge a source covering ``box`` (default: the whole viewport)."""
+        if blend_mode == LayerComposite.PASS_THROUGH:
+            # A pass-through folder's result already holds its backdrop, and
+            # merges by the NORMAL expression (it has no BLEND_FUNC entry).
+            blend_mode = LayerComposite.NORMAL
+        full = self._full_box()
+        box = full if box is None else box
+        if box != full and (knockout or blend_mode not in _BOXED_BLENDS):
+            color = Plane(color, box).within(full)
+            shape = Plane(shape, box).within(full)
+            alpha = Plane(alpha, box).within(full)
+            box = full
+        # Outside the box the source is transparent; only where alpha may be
+        # strictly between 0 and 1 does that change anything.
+        partial = _merge_transparent_fast(
+            self._color,
+            self._alpha_g,
+            self._alpha,
+            self._alpha_0,
+            *_union_box(self._partial, box),
+            *box,
+        )
         # Fast path: NORMAL + non-knockout handled by a single Cython kernel
         # that fuses shape/alpha/color accumulation into one pass over the
-        # viewport, avoiding ~15 numpy temporary arrays per call. Falls
-        # through to the full numpy expression below when the compiled
-        # module isn't available, when a non-NORMAL blend mode is in
-        # play, or when the group is in knockout.
+        # box, avoiding ~15 numpy temporary arrays per call. The numpy
+        # expression below handles the other blend modes and knockout (and
+        # NORMAL when the kernel is monkeypatched away in the tests).
         if (
             _apply_source_normal_fast is not None
             and blend_mode == LayerComposite.NORMAL
             and not knockout
         ):
-            _apply_source_normal_fast(
+            in_box = _apply_source_normal_fast(
                 self._color,
                 self._shape_g,
                 self._alpha_g,
@@ -502,40 +656,79 @@ class Compositor:
                 color,
                 shape,
                 alpha,
-            )
-            return
-
-        self._shape_g = cu.union(self._shape_g, shape)
-        if knockout:
-            self._alpha_g = (
-                (1.0 - shape) * self._alpha_g + (shape - alpha) * self._alpha_0 + alpha
+                box[0],
+                box[1],
             )
         else:
-            self._alpha_g = cu.union(self._alpha_g, alpha)
+            in_box = self._apply_source_numpy(
+                color, shape, alpha, blend_mode, knockout, box
+            )
+        self._partial = _union_box(partial, in_box)
+        self._touched = _union_box(self._touched, box)
 
-        alpha_previous = self._alpha
-        self._alpha = cu.union(self._alpha_0, self._alpha_g)
+    def _apply_source_numpy(
+        self,
+        color: np.ndarray,
+        shape: np.ndarray,
+        alpha: np.ndarray,
+        blend_mode: LayerComposite,
+        knockout: bool,
+        box: Box,
+    ) -> Box:
+        """The merge expression over ``box`` of the state; returns the box of
+        the pixels it left with alpha strictly between 0 and 1."""
+        top, left, bottom, right = box
+        at = np.s_[top:bottom, left:right]
+        alpha_0 = self._alpha_0[at]
+        alpha_previous = self._alpha[at]
+        color_s = self._color[at]
 
-        alpha_b = self._alpha_0 if knockout else alpha_previous
-        color_b = self._color_0 if knockout else self._color
+        shape_g = cu.union(self._shape_g[at], shape)
+        if knockout:
+            alpha_g = (
+                (1.0 - shape) * self._alpha_g[at] + (shape - alpha) * alpha_0 + alpha
+            )
+        else:
+            alpha_g = cu.union(self._alpha_g[at], alpha)
+        alpha_new = cu.union(alpha_0, alpha_g)
+
+        alpha_b = alpha_0 if knockout else alpha_previous
+        color_b = self._color_0[at] if knockout else color_s
 
         blend_fn = BLEND_FUNC.get(blend_mode, normal)
         color_t = (shape - alpha) * alpha_b * color_b + alpha * (
             (1.0 - alpha_b) * color + alpha_b * blend_fn(color_b, color)
         )
-        self._color = cu.clip(
-            cu.divide(
-                (1.0 - shape) * alpha_previous * self._color + color_t,
-                self._alpha,
-            )
+        color_new = cu.clip(
+            cu.divide((1.0 - shape) * alpha_previous * color_s + color_t, alpha_new)
         )
+        self._shape_g[at] = shape_g
+        self._alpha_g[at] = alpha_g
+        self._alpha[at] = alpha_new
+        self._color[at] = color_new
+
+        p = _partial_box(alpha_new)
+        if p[0] >= p[2]:
+            return p
+        return (top + p[0], left + p[1], top + p[2], left + p[3])
 
     # ---- Finish -------------------------------------------------------
     def finish(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         return self.color, self.shape, self.alpha
 
+    def source(self) -> Source:
+        """The result as a source for the parent: for a nested folder over
+        the box the merged sources reach (``_touched``), transparent outside
+        it; otherwise over the whole viewport."""
+        box = self._touched if self._nested else self._full_box()
+        at = np.s_[box[0] : box[2], box[1] : box[3]]
+        return Source(self._finalized(at), self._shape_g[at], self._alpha_g[at], box)
+
     @property
     def color(self) -> np.ndarray:
+        return self._finalized(np.s_[:, :])
+
+    def _finalized(self, at) -> np.ndarray:
         # Adobe "group color correction": undo backdrop contribution.
         # Fast path: the Cython kernel fuses the 5 numpy intermediates
         # (two subtracts, one divide, one multiply, one add + clip) into
@@ -543,17 +736,12 @@ class Compositor:
         # to the pure-numpy expression when the compiled module is
         # unavailable, keeping ``_finalize_color_fast`` monkey-patchable
         # for the bit-exact regression test.
+        color, color_0 = self._color[at], self._color_0[at]
+        alpha_0, alpha_g = self._alpha_0[at], self._alpha_g[at]
         if _finalize_color_fast is not None:
-            return _finalize_color_fast(
-                self._color,
-                self._color_0,
-                self._alpha_0,
-                self._alpha_g,
-            )
+            return _finalize_color_fast(color, color_0, alpha_0, alpha_g)
         return cu.clip(
-            self._color
-            + (self._color - self._color_0)
-            * (cu.divide(self._alpha_0, self._alpha_g) - self._alpha_0)
+            color + (color - color_0) * (cu.divide(alpha_0, alpha_g) - alpha_0)
         )
 
     @property
@@ -568,6 +756,26 @@ class Compositor:
 # ---------------------------------------------------------------------------
 # clip-tools layer adapters
 # ---------------------------------------------------------------------------
+
+
+def _partial_box(alpha: np.ndarray) -> Box:
+    """The box of the pixels of ``alpha`` strictly between 0 and 1."""
+    a = alpha[..., 0]
+    partial = (a > 0) & (a < 1)
+    rows = np.flatnonzero(partial.any(axis=1))
+    if rows.size == 0:
+        return (0, 0, 0, 0)
+    cols = np.flatnonzero(partial[rows[0] : rows[-1] + 1].any(axis=0))
+    return (int(rows[0]), int(cols[0]), int(rows[-1]) + 1, int(cols[-1]) + 1)
+
+
+def _union_box(a: Box, b: Box) -> Box:
+    """The smallest box holding both; an empty box adds nothing."""
+    if a[0] >= a[2] or a[1] >= a[3]:
+        return b
+    if b[0] >= b[2] or b[1] >= b[3]:
+        return a
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
 
 
 def _layer_clip_flag(layer) -> int:
