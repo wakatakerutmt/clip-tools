@@ -253,7 +253,6 @@ def warnings_of(caplog):
 
 def test_compositing_such_a_layer_warns_once(caplog, monkeypatch):
     comp = Compositor((0, 0, 1, 1), None, None, isolated=True)
-    monkeypatch.setattr(comp, "_get_mask", lambda layer: (1.0, 1.0))
     monkeypatch.setattr(comp, "_get_const", lambda layer: (1.0, 1.0))
     monkeypatch.setattr(comp, "_apply_source", lambda *a: None)
     both = make_layer(keyframes=1.0, effect=1.0)
@@ -274,7 +273,7 @@ def test_compositing_such_a_layer_warns_once(caplog, monkeypatch):
 
 def test_a_layer_drawing_nothing_does_not_warn(caplog, monkeypatch):
     comp = Compositor((0, 0, 1, 1), None, None, isolated=True)
-    monkeypatch.setattr(comp, "_get_object", lambda layer: (None, None, None))
+    monkeypatch.setattr(comp, "_get_source", lambda layer, boxed: None)
     with caplog.at_level(logging.WARNING, logger="clip_tools.composite.unsupported"):
         comp.apply(make_layer(keyframes=1.0))
     assert not warnings_of(caplog)

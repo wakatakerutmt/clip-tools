@@ -17,6 +17,7 @@ from clip_tools.structs.blob_parsers import EdgeEffect, parse_layer_effect_info
 from clip_tools.structs.resizable_image_attributes import (
     process_resizable_image_attributes,
 )
+from clip_tools.types import LayerEntry, drawn_box
 
 
 def flag_on(meta, attr: str) -> bool:
@@ -34,6 +35,15 @@ def leaf_raster(layer) -> Optional[np.ndarray]:
     if entry is not None and entry.type in ("raster", "vector", "text"):
         return entry.image
     return None
+
+
+def leaf_drawn_box(layer) -> Optional[Tuple[int, int, int, int]]:
+    """Where in its raster (``leaf_raster``) the leaf draws: ``drawn_box``,
+    kept with a parsed layer image."""
+    entry = layer._raster.get(layer.layer_id)
+    if isinstance(entry, LayerEntry):
+        return entry.drawn_box
+    return drawn_box(entry.image)
 
 
 def edge_effect(layer) -> Optional[EdgeEffect]:

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from functools import cached_property
 from typing import List, Optional, Tuple
 
 import re
@@ -30,6 +31,32 @@ class LayerEntry:
     image: np.ndarray
     offset: Optional[Tuple[float, float]] = None
     original: bool = False
+
+    @cached_property
+    def drawn_box(self) -> Optional[Tuple[int, int, int, int]]:
+        """``drawn_box(self.image)``, once per image (the compositor asks for
+        it each time the layer is drawn)."""
+        return drawn_box(self.image)
+
+
+def drawn_box(image: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
+    """``(top, left, bottom, right)`` of the pixels of an RGBA uint8 image
+    whose alpha is not 0; ``(0, 0, 0, 0)`` when there are none, and None for
+    any other kind of image. CSP stores most layer images at the size of the
+    canvas, so this is where a layer draws, not the image's size."""
+    if (
+        image is None
+        or image.dtype != np.uint8
+        or image.ndim != 3
+        or image.shape[2] != 4
+    ):
+        return None
+    alpha = image[..., 3]
+    rows = np.flatnonzero(alpha.any(axis=1))
+    if rows.size == 0:
+        return (0, 0, 0, 0)
+    cols = np.flatnonzero(alpha[rows[0] : rows[-1] + 1].any(axis=0))
+    return (int(rows[0]), int(cols[0]), int(rows[-1]) + 1, int(cols[-1]) + 1)
 
 
 @dataclass
