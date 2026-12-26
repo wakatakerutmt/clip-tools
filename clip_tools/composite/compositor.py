@@ -21,6 +21,7 @@ from clip_tools.composite.layer_color import (
     apply_layer_color,
     is_light_table_reference,
     onion_skin_tint,
+    paper_color_rgb,
     solid_fill_rgba,
 )
 from clip_tools.composite.leaf import (
@@ -446,6 +447,48 @@ class Compositor:
         bottom = max(min(y + drawn[2], v_bottom) - v_top, top)
         return (top, left, bottom, right)
 
+    def _boxed_raster_box(self, layer) -> Optional[Box]:
+        """``_raster_box`` for a leaf ``_get_source`` takes over its box only:
+        a plain raster, not moved by keyframes, warped or given a フチ."""
+        if (
+            leaf_raster(layer) is None
+            or keyframe_offset(layer) is not None
+            or image_material_transform(layer) is not None
+            or edge_effect(layer) is not None
+        ):
+            return None
+        return self._raster_box(layer)
+
+    def _reach(self, layer) -> Optional[Box]:
+        """A box of the viewport holding everything ``layer`` draws as a child
+        of a nested folder (``_get_group``); None when that is not known, and
+        the whole viewport has to be composited."""
+        if not self.is_shown(layer):
+            return (0, 0, 0, 0)
+        blend_mode = _blend_mode(layer)
+        if is_group(layer):
+            if (
+                blend_mode not in _BOXED_BLENDS
+                and blend_mode != LayerComposite.PASS_THROUGH
+            ):
+                return None
+            return self._children_reach(layer)
+        if blend_mode not in _BOXED_BLENDS:
+            return None
+        if leaf_raster(layer) is None:
+            # A solid fill covers the viewport; anything else draws nothing.
+            return None if paper_color_rgb(layer) is not None else (0, 0, 0, 0)
+        return self._boxed_raster_box(layer)
+
+    def _children_reach(self, group) -> Optional[Box]:
+        box: Box = (0, 0, 0, 0)
+        for child in group._children:
+            reach = self._reach(child)
+            if reach is None:
+                return None
+            box = _union_box(box, reach)
+        return box
+
     def _get_source(self, layer, boxed: bool) -> Optional[Source]:
         """(color, shape, alpha) of a leaf layer and the box they cover.
         With ``boxed`` a plain raster gives only the box it lands on (the
@@ -471,11 +514,7 @@ class Compositor:
         elif (matrix := image_material_transform(layer)) is not None:
             rgba = warp_raster_on_canvas(raster, layer._canvas_size, matrix)
             rgba = crop_to_viewport(rgba, self._viewport)
-        elif (
-            (edge := edge_effect(layer)) is None
-            and boxed
-            and (raster_box := self._raster_box(layer)) is not None
-        ):
+        elif boxed and (raster_box := self._boxed_raster_box(layer)) is not None:
             box = raster_box
             top, left, bottom, right = box
             x = self._viewport[0] - int(layer.bbox[0])
@@ -486,6 +525,7 @@ class Compositor:
                 / 255.0
             )
         else:
+            edge = edge_effect(layer)
             rgba = place_raster_on_canvas(raster, layer._canvas_size, layer.bbox[:2])
             if edge is not None:
                 edge_cover = edge_cover_on_canvas(raster, layer, edge.width)
@@ -543,16 +583,26 @@ class Compositor:
         # A folder merged by a blend mode taken whole (``_BOXED_BLENDS``) is
         # composited whole too: its colour where nothing was drawn feeds the
         # blend function as before.
+        nested = child_bm in _BOXED_BLENDS or not child_isolated
+        # A nested folder's result is read only where its children drew:
+        # composite it over a viewport just holding that, when it is known.
+        reach = self._children_reach(group) if nested else None
+        if reach is None or reach[0] >= reach[2] or reach[1] >= reach[3]:
+            reach = self._full_box()
+        top, left, bottom, right = reach
+        at = np.s_[top:bottom, left:right]
+        v_left, v_top = self._viewport[:2]
         color, shape, alpha, box = _run(
             group,
-            None if child_isolated else backdrop_color,
-            None if child_isolated else backdrop_alpha,
-            self._viewport,
+            None if child_isolated else backdrop_color[at],
+            None if child_isolated else backdrop_alpha[at],
+            (v_left + left, v_top + top, v_left + right, v_top + bottom),
             self._layer_filter,
             self._force,
             as_layer=False,
-            nested=child_bm in _BOXED_BLENDS or not child_isolated,
+            nested=nested,
         ).source()
+        box = (box[0] + top, box[1] + left, box[2] + top, box[3] + left)
         # CSP light-table / onion-skin tint for the WHOLE group output when
         # the group itself is marked (``light_table_info``). CSP flattens
         # these folders to a baked tinted raster at PSD export time; we

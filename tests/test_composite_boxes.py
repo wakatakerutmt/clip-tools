@@ -65,6 +65,11 @@ def blob(seed, x0, y0, x1, y1):
     return img
 
 
+def hidden(layer):
+    layer.visible = False
+    return layer
+
+
 def paper(layer_id):
     img = np.full((H, W, 4), 255, dtype=np.uint8)
     img[..., :3] = (250, 240, 230)
@@ -86,6 +91,10 @@ def tree():
             leaf(23, blob(3, 6, 4, 22, 20), clip=1, opacity=128),
             leaf(24, blob(4, 25, 15, 30, 22), opacity=0),
             leaf(25, blob(5, 4, 12, 9, 20), **lc),
+            # A folder in the nested folder, and a hidden leaf left out of
+            # the box the folder is composited over.
+            folder(26, [leaf(27, blob(21, 11, 1, 17, 5))]),
+            hidden(leaf(28, blob(22, 0, 0, 32, 24))),
         ],
     )
     shadow = folder(
@@ -102,6 +111,16 @@ def tree():
         ],
         blend=LayerComposite.PASS_THROUGH,
     )
+    # A pass-through folder composited over the box its children reach,
+    # with the backdrop under it.
+    through_boxed = folder(
+        80,
+        [
+            leaf(81, blob(23, 13, 8, 21, 16), blend=LayerComposite.MULTIPLY),
+            folder(82, [leaf(83, blob(24, 16, 12, 25, 19))]),
+        ],
+        blend=LayerComposite.PASS_THROUGH,
+    )
     clipped_on_folder = leaf(50, blob(11, 8, 0, 24, 12), clip=1)
     # Small leaves after the others: each merge visits the partly
     # transparent pixels the earlier ones left outside its box.
@@ -111,7 +130,17 @@ def tree():
         70, [leaf(71, blob(20, 5, 5, 15, 12))], blend=LayerComposite.COLOR_DODGE
     )
     return folder(
-        1, [paper(10), cel, shadow, clipped_on_folder, through, dodge, *later]
+        1,
+        [
+            paper(10),
+            cel,
+            shadow,
+            clipped_on_folder,
+            through,
+            through_boxed,
+            dodge,
+            *later,
+        ],
     )
 
 
@@ -160,6 +189,74 @@ def test_the_colour_where_nothing_was_drawn_stays_the_same(monkeypatch):
         reference = composite(group)
     assert np.array_equal(boxed[0], reference[0])
     assert boxed[0][0, 0].tolist() == [1.0, 1.0, 1.0]
+
+
+def viewports(monkeypatch, group, viewport=None):
+    """The viewport each folder of ``group`` was composited over, by name."""
+    seen = {}
+    original = cm._run
+
+    def run(group, *args, **kwargs):
+        compositor = original(group, *args, **kwargs)
+        seen[group.name] = compositor._viewport
+        return compositor
+
+    monkeypatch.setattr(cm, "_run", run)
+    composite(group, viewport=viewport)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "viewport", [None, (5, 3, 29, 20)], ids=["canvas", "part of the canvas"]
+)
+def test_a_nested_folder_is_composited_over_where_its_children_draw(
+    monkeypatch, viewport
+):
+    seen = viewports(monkeypatch, tree(), viewport)
+    vp = viewport or (0, 0, W, H)
+
+    def at(left, top, right, bottom):  # a box of the canvas, in the viewport
+        return (
+            max(left, vp[0]),
+            max(top, vp[1]),
+            min(right, vp[2]),
+            min(bottom, vp[3]),
+        )
+
+    assert seen["F1"] == vp
+    # The boxes of its shown leaves (the one at opacity 0 too), not of the
+    # hidden one.
+    assert seen["F20"] == at(2, 1, 30, 22)
+    assert seen["F26"] == at(11, 1, 17, 5)
+    assert seen["F30"] == at(10, 2, 28, 9)
+    assert seen["F80"] == at(13, 8, 25, 19)
+    assert seen["F82"] == at(16, 12, 25, 19)
+    # A leaf merged whole in the pass-through folder (SOFT_LIGHT), and a
+    # folder merged whole itself (COLOR_DODGE): the whole viewport.
+    assert seen["F40"] == vp
+    assert seen["F70"] == vp
+
+
+def test_a_nested_folder_with_a_paper_layer_is_composited_whole(monkeypatch):
+    fill = leaf(
+        3,
+        np.zeros((H, W, 4), np.uint8),
+        draw_color_enable=1.0,
+        special_render_type=20.0,
+        draw_color_main_red=2**31,
+        draw_color_main_green=0,
+        draw_color_main_blue=0,
+    )
+    fill._raster = {}
+    group = folder(1, [folder(2, [leaf(4, blob(1, 3, 4, 8, 9)), fill])])
+    with monkeypatch.context() as m:
+        assert viewports(m, group)["F2"] == (0, 0, W, H)
+    boxed = composite(group)
+    with monkeypatch.context() as m:
+        whole(m)
+        reference = composite(group)
+    for got, want in zip(boxed, reference):
+        assert np.array_equal(got.view(np.uint32), want.view(np.uint32))
 
 
 def test_a_leaf_source_covers_where_it_draws():
