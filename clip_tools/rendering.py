@@ -7,6 +7,7 @@ processes are in ``vector_layers``.
 from __future__ import annotations
 
 import dataclasses
+import functools
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -18,6 +19,7 @@ from clip_tools.brush_dynamics import (
     apply_effector,
 )
 from clip_tools.sqlite_records import BrushEffectorGraphDataRecord
+from clip_tools.layer_buffer import TiledLayerBuffer
 from clip_tools.brush_pattern import (
     get_pattern_style_images,
     get_pattern_style_order,
@@ -233,6 +235,18 @@ def _disc_coverage(
     return cov
 
 
+def _over_op(color, region: np.ndarray, alpha: np.ndarray) -> None:
+    composite_alpha_onto(region, alpha, color)
+
+
+def _soft_pen_op(
+    brush, color, depth: int, region: np.ndarray, alpha: np.ndarray
+) -> None:
+    soft_pen_multiply_or_fallback(
+        brush, region, alpha, color, multiply_cascade_depth=depth
+    )
+
+
 def render_vector_line_stamp(
     strokes: List[VectorStroke],
     canvas_shape: Tuple[int, int],
@@ -249,7 +263,8 @@ def render_vector_line_stamp(
     Returns the canvas-sized uint8 RGBA layer (all zero without strokes).
 
     Supersampling factor is chosen from the max ``AntiAlias`` level across
-    all strokes so the full-canvas buffer can be reused.
+    all strokes, so one buffer serves the whole layer. It is made in tiles
+    where strokes composite (``layer_buffer.TiledLayerBuffer``).
 
     ``layer_offset`` is the owning layer's offset (see
     ``vector_layers.vector_layer_offsets``); it anchors the paper grain, while the strokes
@@ -276,14 +291,7 @@ def render_vector_line_stamp(
         (ANTI_ALIAS_TO_SS.get(b.anti_alias, 2) for b in brushes.values()),
         default=2,
     )
-    buf = np.zeros((canvas_h * ss, canvas_w * ss, 4), dtype=np.float32)
-
-    # Union bbox across every stroke that actually paints into ``buf`` (in
-    # supersampled coords). Used at the end to skip the ss-reduce + uint8
-    # cast on untouched regions of the canvas, which for a vector-heavy
-    # file with localized strokes (Y4) dominates the remaining time after
-    # the per-stroke bbox allocation win.
-    blob_bbox: Optional[List[int]] = None
+    buf = TiledLayerBuffer(canvas_shape, ss)
 
     for st in strokes:
         color = st.color
@@ -415,14 +423,9 @@ def render_vector_line_stamp(
         pattern_counter = [0]
         counter_advances = not (brush.style_flag & (1 << 15))
 
-        # Compute the stroke's bounding box in supersampled coordinates. The
-        # bbox serves two purposes:
-        #   1) sizes the per-stroke alpha accumulator on the disc path so
-        #      the final composite_alpha_onto runs only over the touched
-        #      region (round-1 of #19)
-        #   2) feeds the blob-wide union bbox so the final ss-reduce and
-        #      uint8 cast skip the untouched regions of the canvas
-        #      (round-2 of #19)
+        # Compute the stroke's bounding box in supersampled coordinates. It
+        # sizes the per-stroke alpha accumulator, so the composite onto the
+        # layer runs only over the touched region (round-1 of #19).
         #
         # The upper bound on stamp radius has to cover every possible stamp
         # the loop below might lay down:
@@ -434,11 +437,9 @@ def render_vector_line_stamp(
         # with a 4.0 cap on size_mult and ``max_s_size²`` so the bbox stays correct
         # even for aggressive size curves without re-scanning the samples.
         # ``+4`` absorbs AA bleed and the elliptical rotation diagonal.
-        # ``brush.texture_scale`` is NOT part of the actual stamp size (see
-        # ``compute_stamp_size``); the ``max(1.0, texture_scale)`` factor
-        # below is a historical conservative upper bound retained so an
-        # unusual ``texture_scale > 1.0`` can't under-size the bbox during
-        # the transition.
+        # ``brush.texture_scale`` is not part of the stamp size (see
+        # ``compute_stamp_size``), so it is not part of the bound either: a
+        # 12.5 texture scale made the box of a 30 px stroke ~1500 px wide.
         if not samples:
             continue
         xs = [s.x * ss for s in samples]
@@ -448,7 +449,6 @@ def render_vector_line_stamp(
             effective_size
             * 4.0
             * max(1.0, max_s_size) ** 2
-            * max(1.0, float(brush.texture_scale))
             * shaped_scale
             * max(1.0, tip_aspect * effector_upper_bound(brush.thickness_effector))
             / 2.0
@@ -462,22 +462,6 @@ def render_vector_line_stamp(
         if sx1 <= sx0 or sy1 <= sy0:
             # Stroke lives entirely off-canvas — nothing to do.
             continue
-
-        # Grow the blob-level union bbox regardless of brush type. The
-        # textured path paints straight into ``buf`` so the stroke itself
-        # doesn't allocate anything bbox-shaped, but the final ss-reduce
-        # still needs to know the touched region.
-        if blob_bbox is None:
-            blob_bbox = [sx0, sy0, sx1, sy1]
-        else:
-            if sx0 < blob_bbox[0]:
-                blob_bbox[0] = sx0
-            if sy0 < blob_bbox[1]:
-                blob_bbox[1] = sy0
-            if sx1 > blob_bbox[2]:
-                blob_bbox[2] = sx1
-            if sy1 > blob_bbox[3]:
-                blob_bbox[3] = sy1
 
         # Per-stroke alpha accumulator: stamps build up here and the finished
         # stroke is textured and composited onto ``buf`` in one pass.
@@ -1078,73 +1062,17 @@ def render_vector_line_stamp(
                     ) * np.sqrt(coverage)
                 else:
                     stroke_alpha *= grain
-            buf_region = buf[sy0 + r0 : sy0 + r1, sx0 + c0 : sx0 + c1]
             # ``brush.composite_mode`` selects the per-stroke blend
             # formula. CSP exposes a dozen+ modes; the fixture set uses
             # Normal (0), Multiply (2) and Erase (27).
             if brush.composite_mode == ERASE_COMPOSITE_MODE:
-                erase_alpha_onto(buf_region, stroke_alpha)
+                op = erase_alpha_onto
             elif brush.composite_mode == 2:
-                soft_pen_multiply_or_fallback(
-                    brush,
-                    buf_region,
-                    stroke_alpha,
-                    color,
-                    multiply_cascade_depth=multiply_cascade_depth,
+                op = functools.partial(
+                    _soft_pen_op, brush, color, multiply_cascade_depth
                 )
             else:
-                composite_alpha_onto(buf_region, stroke_alpha, color)
+                op = functools.partial(_over_op, color)
+            buf.apply(sx0 + c0, sy0 + r0, stroke_alpha, op)
 
-    # Finalize the raster. For a vector-heavy file whose strokes only cover
-    # a small region of the canvas, the full-canvas ss-reduce and uint8
-    # cast dominate the remaining time (post round-1 of #19) because they
-    # touch every pixel regardless of whether a stroke painted there. Use
-    # ``blob_bbox`` to limit both passes to the union of all stroke bboxes;
-    # untouched regions are already zeros in ``buf`` and stay zeros in the
-    # output.
-    #
-    # CLIP's coverage→alpha conversion is ``min(255, floor(alpha * 256))``
-    # — matches its internal ``coverage >> 7`` (15-bit coverage into 8-bit).
-    # Differs by one unit from the naïve ``alpha * 255`` at most alpha values.
-    rendered = np.zeros((canvas_h, canvas_w, 4), dtype=np.uint8)
-    if blob_bbox is not None:
-        # Align the union bbox outward to supersample tile boundaries so
-        # the reshape math works. Division is in supersampled space.
-        bx0, by0, bx1, by1 = blob_bbox
-        ub_x0 = (bx0 // ss) * ss
-        ub_y0 = (by0 // ss) * ss
-        ub_x1 = min(canvas_w * ss, -(-bx1 // ss) * ss)
-        ub_y1 = min(canvas_h * ss, -(-by1 // ss) * ss)
-        if ub_x1 > ub_x0 and ub_y1 > ub_y0:
-            region_h = (ub_y1 - ub_y0) // ss
-            region_w = (ub_x1 - ub_x0) // ss
-            # Downsample in premultiplied-alpha space. ``buf`` stores
-            # straight (un-premultiplied) RGBA. Averaging straight RGB
-            # across ss×ss tiles that include never-painted (0,0,0,0)
-            # neighbors pulls the RGB channels down toward zero — showing
-            # as a dark ring around each stroke even though the alpha
-            # channel averages correctly (kakidashi-kun #96, Y4 LOSS/A2
-            # nuri had visible black edges around every dessin-pencil
-            # stroke). Premultiplying before the reduce, then un-
-            # premultiplying after, keeps the stroke color at its painted
-            # value while the averaged alpha correctly reflects coverage.
-            #
-            # The Cython ``_reduce_and_cast_fast`` fast path hard-codes
-            # the straight-space average and is skipped here; porting it
-            # to premult-aware math is a follow-up (see #47).
-            if ss > 1:
-                tile = buf[ub_y0:ub_y1, ub_x0:ub_x1].astype(np.float32, copy=True)
-                alpha = tile[..., 3:4]
-                tile[..., :3] = tile[..., :3] * alpha  # straight -> premult
-                tiled = tile.reshape(region_h, ss, region_w, ss, 4)
-                reduced = np.einsum("hswSc->hwc", tiled) * (1.0 / (ss * ss))
-                safe_a = np.where(reduced[..., 3:4] > 1e-6, reduced[..., 3:4], 1.0)
-                reduced[..., :3] = reduced[..., :3] / safe_a  # premult -> straight
-            else:
-                reduced = buf[ub_y0:ub_y1, ub_x0:ub_x1]
-            # CLIP's coverage→alpha conversion is ``min(255, floor(alpha * 256))``.
-            rendered[
-                ub_y0 // ss : ub_y0 // ss + region_h,
-                ub_x0 // ss : ub_x0 // ss + region_w,
-            ] = np.minimum(255, (reduced * 256).astype(np.int32)).astype(np.uint8)
-    return rendered
+    return buf.reduce_to_uint8()

@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from clip_tools import vector_layers
+from clip_tools.layer_buffer import TiledLayerBuffer
 from clip_tools.spray import render_spray_stroke
 from clip_tools import stamp
 import clip_tools.rendering as R
@@ -234,11 +235,11 @@ def test_spray_paper_grain_moves_with_the_layer():
     st = line(op=0.6, bsize=12.0)
 
     def spray(grain, layer_offset=None):
-        buf = np.zeros((60, 170, 4), dtype=np.float32)
+        buf = TiledLayerBuffer((60, 170), 1)
         render_spray_stroke(
             st, b, buf, 1, {}, {}, {5: grain}, {}, layer_offset=layer_offset
         )
-        return buf[..., 3]
+        return buf.dense()[..., 3]
 
     moved = spray(STRIPES, layer_offset=(3, 0))
     still = spray(STRIPES)
@@ -266,9 +267,9 @@ def test_spray_soft_discs_blend_around_each_particle(monkeypatch):
 
     monkeypatch.setattr(spray_mod, "np", CountingNumpy())
     b = brush(spray_flag=1, spray_size_base=3.0, spray_density_base=5.0)
-    buf = np.zeros((300, 400, 4), dtype=np.float32)
+    buf = TiledLayerBuffer((300, 400), 1)
     render_spray_stroke(line(op=0.6, bsize=12.0), b, buf, 1, {}, {}, {}, {})
-    assert buf[..., 3].max() > 0.1
+    assert buf.dense()[..., 3].max() > 0.1
     assert sizes and max(sizes) < 100 * 100
 
 
@@ -292,11 +293,11 @@ def test_spray_composites_only_the_box_it_covered(monkeypatch):
         texture_pattern=5,
         texture_density_base=1.0,
     )
-    buf = np.zeros((600, 800, 4), dtype=np.float32)
+    buf = TiledLayerBuffer((600, 800), 1)
     render_spray_stroke(line(op=0.6, bsize=12.0), b, buf, 1, {}, {}, {5: STRIPES}, {})
-    assert buf[..., 3].max() > 0.1
-    ((h, w),) = shapes
-    assert h < 100 and w < 200
+    assert buf.dense()[..., 3].max() > 0.1
+    # one composite per tile the box falls in
+    assert shapes and sum(h * w for h, w in shapes) < 100 * 200
 
 
 def test_line_renderer_hands_spray_brushes_to_the_spray_renderer(monkeypatch):
