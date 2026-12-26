@@ -25,25 +25,35 @@ class LayerEntry:
     original size (ResizableOriginalMipmap): the compositor places it by the
     material's ResizableImageInfo (#115). The image CSP drew on the canvas
     (LayerRenderMipmap) is already placed (#121).
+
+    stored, when set, is the box ``(top, left, bottom, right)`` of the blocks
+    the ``.clip`` stores for a raster image (``stored_blocks_box``): the image
+    is transparent outside it (#212).
     """
 
     type: str
     image: np.ndarray
     offset: Optional[Tuple[float, float]] = None
     original: bool = False
+    stored: Optional[Tuple[int, int, int, int]] = None
 
     @cached_property
     def drawn_box(self) -> Optional[Tuple[int, int, int, int]]:
         """``drawn_box(self.image)``, once per image (the compositor asks for
-        it each time the layer is drawn)."""
-        return drawn_box(self.image)
+        it each time the layer is drawn), looking only inside ``stored``."""
+        return drawn_box(self.image, self.stored)
 
 
-def drawn_box(image: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
+def drawn_box(
+    image: np.ndarray, within: Optional[Tuple[int, int, int, int]] = None
+) -> Optional[Tuple[int, int, int, int]]:
     """``(top, left, bottom, right)`` of the pixels of an RGBA uint8 image
     whose alpha is not 0; ``(0, 0, 0, 0)`` when there are none, and None for
     any other kind of image. CSP stores most layer images at the size of the
-    canvas, so this is where a layer draws, not the image's size."""
+    canvas, so this is where a layer draws, not the image's size.
+
+    ``within`` is a box the caller knows holds every such pixel; only it is
+    scanned."""
     if (
         image is None
         or image.dtype != np.uint8
@@ -51,12 +61,18 @@ def drawn_box(image: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
         or image.shape[2] != 4
     ):
         return None
-    alpha = image[..., 3]
+    top, left, bottom, right = within or (0, 0, *image.shape[:2])
+    alpha = image[top:bottom, left:right, 3]
     rows = np.flatnonzero(alpha.any(axis=1))
     if rows.size == 0:
         return (0, 0, 0, 0)
     cols = np.flatnonzero(alpha[rows[0] : rows[-1] + 1].any(axis=0))
-    return (int(rows[0]), int(cols[0]), int(rows[-1]) + 1, int(cols[-1]) + 1)
+    return (
+        top + int(rows[0]),
+        left + int(cols[0]),
+        top + int(rows[-1]) + 1,
+        left + int(cols[-1]) + 1,
+    )
 
 
 @dataclass
