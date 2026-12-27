@@ -11,7 +11,7 @@ from clip_tools.constants import DEBUG, LayerFolderBit
 # re-exported for backwards compat
 from clip_tools.brush_pattern import extract_brush_pattern_images
 from clip_tools.vector_layers import rasterize_vectors
-from clip_tools.structs import process_layer_blocks
+from clip_tools.structs import process_layer_blocks, stored_blocks_box
 from clip_tools.types import ExternalIdEntry, LayerEntry, LayerRecord
 from clip_tools.utils import arr_to_pil
 
@@ -226,6 +226,7 @@ def process_clip_data(
             del value
             try:
                 processed_layer_arr = process_layer_blocks(blocks, offscreen)
+                stored = stored_blocks_box((i for i, _ in blocks), offscreen)
             except Exception:
                 # Leave the layer out (as if it had no pixels): falling
                 # through would store the previous layer's array under
@@ -310,6 +311,7 @@ def process_clip_data(
                 type="raster",
                 image=processed_layer_arr,
                 original=int(offscreen["MainId"]) in original_offscreens,
+                stored=stored,
             )
             # (``blocks`` already deleted above right after process_layer_blocks)
 

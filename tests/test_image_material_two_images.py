@@ -55,6 +55,7 @@ def read(test000_clip, monkeypatch, order, render_mipmap=6976):
         "process_layer_blocks",
         lambda blocks, off: np.full((2, 2, 4), int(off["MainId"]) % 256, np.uint8),
     )
+    monkeypatch.setattr(processing, "stored_blocks_box", lambda blocks, off: None)
     clip_data = {key: {0: b""} for key in order}
     id_map = {k: ExternalIdEntry("Offscreen", "BlockData", True) for k in order}
     raster, _ = process_clip_data("t", clip_data, dfs, layer_df, id_map)
@@ -96,6 +97,7 @@ def test_a_layer_mask_is_never_the_layers_image(test000_clip, monkeypatch):
         "process_layer_blocks",
         lambda blocks, off: np.full((2, 2, 4), int(off["MainId"]) % 256, np.uint8),
     )
+    monkeypatch.setattr(processing, "stored_blocks_box", lambda blocks, off: None)
     id_map = {"original": ExternalIdEntry("Offscreen", "BlockData", True)}
     raster, _ = process_clip_data("t", {"original": {0: b""}}, dfs, layer_df, id_map)
     assert LAYER not in raster

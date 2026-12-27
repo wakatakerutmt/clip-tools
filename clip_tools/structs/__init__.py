@@ -32,7 +32,7 @@ from .offscreen_attributes import (
     OffscreenAttributes,
     process_offscreen_attributes,
 )
-from .layer_blocks import process_layer_blocks
+from .layer_blocks import process_layer_blocks, stored_blocks_box
 from .encode_blocks import (
     decode_pixel_block,
     encode_pixel_block,
@@ -101,4 +101,5 @@ __all__ = [
     "process_text_attributes",
     "process_text_layer_add_attributes",
     "rasterize_polylines",
+    "stored_blocks_box",
 ]
