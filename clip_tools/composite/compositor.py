@@ -51,6 +51,7 @@ try:
         apply_source_normal as _apply_source_normal_fast,
         finalize_color as _finalize_color_fast,
         merge_transparent as _merge_transparent_fast,
+        to_rgba8 as _to_rgba8_fast,
     )
 except ImportError as e:
     raise ImportError(
@@ -246,16 +247,25 @@ def composite_pil(
         force=force,
         as_layer=as_layer,
     )
+    return Image.fromarray(to_rgba8(color, alpha), mode="RGBA")
+
+
+def to_rgba8(color: np.ndarray, alpha: np.ndarray) -> np.ndarray:
+    """uint8 RGBA of float32 ``color`` and ``alpha``, rounded to nearest.
+
+    Round, not truncate: truncation made every composite up to one level
+    darker than the float result (a 70%-opacity tint over white came out
+    218 where the exact value is 218.99), and psd-tools rounds too. The
+    Cython kernel does it in one pass (#213); set ``_to_rgba8_fast`` to None
+    for the numpy expression it matches byte for byte."""
+    if _to_rgba8_fast is not None:
+        return _to_rgba8_fast(color, alpha)
     rgba = np.concatenate([color, alpha], axis=2)
-    # Round, not truncate: truncation made every composite up to one level
-    # darker than the float result (a 70%-opacity tint over white came out
-    # 218 where the exact value is 218.99), and psd-tools rounds too.
     # In place: the same values as np.rint(np.clip(rgba * 255, 0, 255)).
     np.multiply(rgba, 255.0, out=rgba)
     np.clip(rgba, 0.0, 255.0, out=rgba)
     np.rint(rgba, out=rgba)
-    rgba = rgba.astype(np.uint8)
-    return Image.fromarray(rgba, mode="RGBA")
+    return rgba.astype(np.uint8)
 
 
 # ---------------------------------------------------------------------------
@@ -500,14 +510,18 @@ class Compositor:
         if raster is None:
             # Fall back to solid-color fill layers (CSP's "用紙" / paper layer
             # exposed via draw_color_enable / draw_color_main_* fields).
-            solid = solid_fill_rgba(layer)
-            if solid is None:
+            # Only the viewport's part of the canvas (#213): the size that
+            # crop_to_viewport would leave of a canvas-sized fill.
+            height, width = layer._canvas_size
+            left, top, right, bottom = self._viewport
+            size = (len(range(height)[top:bottom]), len(range(width)[left:right]))
+            rgba = solid_fill_rgba(layer, size)
+            if rgba is None:
                 # Not when a hidden layer is read only for the shape it
                 # clips with (_own_alpha): nothing of it is drawn
                 if drawn_from_settings(layer) and self.is_shown(layer):
                     warn_unsupported(layer)
                 return None
-            rgba = crop_to_viewport(solid, self._viewport)
         elif (offset := keyframe_offset(layer)) is not None:
             rgba = move_raster_on_canvas(raster, layer._canvas_size, offset)
             rgba = crop_to_viewport(rgba, self._viewport)

@@ -176,8 +176,11 @@ def paper_color_rgb(layer) -> Optional[Tuple[float, float, float]]:
     )
 
 
-def solid_fill_rgba(layer) -> Optional[np.ndarray]:
-    """Return canvas-sized float32 RGBA for a CSP paper ("用紙") solid-fill layer.
+def solid_fill_rgba(
+    layer, size: Optional[Tuple[int, int]] = None
+) -> Optional[np.ndarray]:
+    """Return float32 RGBA for a CSP paper ("用紙") solid-fill layer, of
+    ``size`` (height, width) or else the canvas's size.
 
     CSP's paper layer has no raster entry; its content is a flat color
     stored in draw_color_main_red/green/blue scaled by 2**32-1.
@@ -198,11 +201,6 @@ def solid_fill_rgba(layer) -> Optional[np.ndarray]:
     rgb = paper_color_rgb(layer)
     if rgb is None:
         return None
-    r, g, b = rgb
-    h, w = layer._canvas_size
-    rgba = np.empty((h, w, 4), dtype=np.float32)
-    rgba[..., 0] = r
-    rgba[..., 1] = g
-    rgba[..., 2] = b
-    rgba[..., 3] = 1.0
-    return rgba
+    h, w = layer._canvas_size if size is None else size
+    # One pixel repeated: twice as fast as filling each channel (#213).
+    return np.tile(np.array((*rgb, 1.0), dtype=np.float32), (h, w, 1))

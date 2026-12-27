@@ -37,8 +37,10 @@ new value; ``shape_g`` and ``alpha_g`` are mutated too.
 
 import numpy as np
 cimport numpy as cnp
+from libc.math cimport rintf
 
 ctypedef cnp.float32_t f32_t
+ctypedef cnp.uint8_t u8_t
 
 
 def merge_transparent(
@@ -429,4 +431,51 @@ def finalize_color(
             out[py, px, 1] = vg
             out[py, px, 2] = vb
 
+    return out
+
+
+cdef inline u8_t _to_u8(f32_t v) noexcept nogil:
+    # numpy: multiply by 255 in float32, clip to [0, 255], rint (half to
+    # even), astype(uint8). ``not (v > 0)`` sends NaN to 0 as numpy's cast
+    # does on the supported platforms.
+    cdef f32_t scaled = v * <f32_t>255.0
+    if not (scaled > <f32_t>0.0):
+        return 0
+    if scaled > <f32_t>255.0:
+        return 255
+    return <u8_t>rintf(scaled)
+
+
+def to_rgba8(
+    cnp.ndarray[f32_t, ndim=3] color,
+    cnp.ndarray[f32_t, ndim=3] alpha,
+):
+    """``(H, W, 4)`` uint8 RGBA from float32 ``color`` (H, W, 3) and
+    ``alpha`` (H, W, 1) in one pass. Replaces the numpy expression
+
+        rgba = concatenate([color, alpha], axis=2)
+        rint(clip(rgba * 255, 0, 255)).astype(uint8)
+
+    which goes over the image five times (#213).
+    """
+    cdef Py_ssize_t h = color.shape[0]
+    cdef Py_ssize_t w = color.shape[1]
+    cdef Py_ssize_t py, px
+    if (
+        color.shape[2] != 3
+        or alpha.shape[0] != h
+        or alpha.shape[1] != w
+        or alpha.shape[2] != 1
+    ):
+        raise ValueError(
+            f"color {np.shape(color)} and alpha {np.shape(alpha)} do not match"
+        )
+    cdef cnp.ndarray[u8_t, ndim=3] out = np.empty((h, w, 4), dtype=np.uint8)
+
+    for py in range(h):
+        for px in range(w):
+            out[py, px, 0] = _to_u8(color[py, px, 0])
+            out[py, px, 1] = _to_u8(color[py, px, 1])
+            out[py, px, 2] = _to_u8(color[py, px, 2])
+            out[py, px, 3] = _to_u8(alpha[py, px, 0])
     return out
