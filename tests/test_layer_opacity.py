@@ -80,3 +80,19 @@ def test_other_blend_modes_keep_the_opacity_out_of_255():
     layer.metadata.layer_composite = 2
     color, _shape, _alpha = composite(group_of(flat(1, (255, 255, 255), 256), layer))
     assert color[0, 0, 0] == pytest.approx(1 - 128 / 255, abs=1e-6)
+
+
+def test_an_unknown_blend_mode_draws_as_normal_with_its_opacity():
+    layer = flat(2, (0, 0, 0), 128)
+    layer.metadata.layer_composite = None
+    color, _shape, _alpha = composite(group_of(flat(1, (255, 255, 255), 256), layer))
+    assert color[0, 0, 0] == pytest.approx(1 - 127 / 255, abs=1e-6)
+
+
+def test_a_folder_keeps_the_opacity_out_of_255():
+    """Folders were not measured against CSP (#227)."""
+    inner = group_of(flat(2, (0, 0, 0), 256))
+    inner.layer_id = 3
+    inner.metadata.layer_opacity = 128
+    color, _shape, _alpha = composite(group_of(flat(1, (255, 255, 255), 256), inner))
+    assert color[0, 0, 0] == pytest.approx(1 - 128 / 255, abs=1e-6)

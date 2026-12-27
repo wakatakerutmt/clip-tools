@@ -387,7 +387,7 @@ class Compositor:
             or (is_group(base) and not _clips_by_folder_alpha(self, base))
             or not self.is_shown(base)
             or _blend_mode(base) != LayerComposite.NORMAL
-            or self._get_const(base)[1] < 1.0
+            or _stored_opacity(base) < 255
             or any(
                 is_group(c) or _blend_mode(c) != LayerComposite.NORMAL for c in shown
             )
@@ -658,21 +658,17 @@ class Compositor:
 
         clip-tools has no fill_opacity concept; return (1.0, layer_opacity).
 
-        CSP draws a NORMAL layer's ``LayerOpacity`` (0..256) as the 8-bit
+        CSP draws a NORMAL leaf's ``LayerOpacity`` (0..256) as the 8-bit
         alpha ``LayerOpacity - 1`` over 255 (0 stays 0): checked against
-        CSP's own export at 22 opacities (#227). Other blend modes keep
-        ``min(LayerOpacity, 255) / 255``: a MULTIPLY layer came out 1-2
-        levels darker than either, so its rounding is still unknown.
+        CSP's own export at 22 opacities (#227). Folders and other blend
+        modes keep ``min(LayerOpacity, 255) / 255``: a MULTIPLY layer came
+        out 1-2 levels darker than either and folders were not measured.
         ``ClipLayer.opacity`` keeps /256, the stored scale.
         """
-        raw = getattr(layer.metadata, "layer_opacity", 256)
-        try:
-            raw_i = int(raw) if raw is not None else 256
-        except (TypeError, ValueError):
-            raw_i = 256
-        if getattr(layer.metadata, "layer_composite", 0) == LayerComposite.NORMAL:
-            raw_i -= 1
-        return 1.0, min(max(raw_i, 0), 255) / 255.0
+        raw = _stored_opacity(layer)
+        if not is_group(layer) and _blend_mode(layer) == LayerComposite.NORMAL:
+            raw -= 1
+        return 1.0, min(max(raw, 0), 255) / 255.0
 
     # ---- Porter-Duff + blend merge ------------------------------------
     def _apply_source(
@@ -850,6 +846,15 @@ def _union_box(a: Box, b: Box) -> Box:
 def _layer_clip_flag(layer) -> int:
     """CSP's "下のレイヤーでクリッピング" bit. 0 = normal, 1 = clipped."""
     return int(getattr(layer.metadata, "layer_clip", 0) or 0)
+
+
+def _stored_opacity(layer) -> int:
+    """``LayerOpacity`` (0..256); 255 and up count as fully opaque."""
+    raw = getattr(layer.metadata, "layer_opacity", 256)
+    try:
+        return int(raw) if raw is not None else 256
+    except (TypeError, ValueError):
+        return 256
 
 
 def _blend_mode(layer) -> LayerComposite:

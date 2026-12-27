@@ -1974,6 +1974,8 @@ def test_clipping_chain_takes_only_the_form_checked_against_csp():
     assert not chain_taken(lambda b, c: setattr(c.metadata, "layer_composite", 2))
     assert not chain_taken(lambda b, c: setattr(b.metadata, "layer_composite", 2))
     assert not chain_taken(lambda b, c: setattr(b.metadata, "layer_opacity", 128))
+    # 255 still counts as an opaque base, though it draws at 254/255 (#227).
+    assert chain_taken(lambda b, c: setattr(b.metadata, "layer_opacity", 255))
     assert not chain_taken(lambda b, c: setattr(b, "visible", False))
     assert not chain_taken(lambda b, c: setattr(c, "visible", False))
 
