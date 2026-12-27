@@ -387,7 +387,7 @@ class Compositor:
             or (is_group(base) and not _clips_by_folder_alpha(self, base))
             or not self.is_shown(base)
             or _blend_mode(base) != LayerComposite.NORMAL
-            or self._get_const(base)[1] < 1.0
+            or _stored_opacity(base) < 255
             or any(
                 is_group(c) or _blend_mode(c) != LayerComposite.NORMAL for c in shown
             )
@@ -411,6 +411,9 @@ class Compositor:
                 a = Plane(clipped_src.alpha, clipped_src.box).within(box)
                 a = a * self._get_const(layer)[1]
                 color = color * (1.0 - a) + c * a
+        # A base stored at 255 draws at 254/255, as it does with nothing
+        # clipped on it (#227).
+        alpha = alpha * self._get_const(base)[1]
         self._apply_source(color, shape, alpha, LayerComposite.NORMAL, False, box)
         return True
 
@@ -658,21 +661,18 @@ class Compositor:
 
         clip-tools has no fill_opacity concept; return (1.0, layer_opacity).
 
-        We bypass ``ClipLayer.opacity`` (which divides by 256, matching
-        CSP's internal 0-256 integer scale) and use /255 effective scale
-        here. CSP stores LayerOpacity as 0-256 but when it exports to PSD
-        the same byte value shifts semantics to /255. For byte-exact
-        parity with psd-tools output we need the same /255 interpretation
-        at composite time; the public ``layer.opacity`` property keeps
-        /256 for CSP-format fidelity.
+        CSP draws a NORMAL or pass-through layer's ``LayerOpacity`` (0..256)
+        as the 8-bit alpha ``LayerOpacity - 1`` over 255 (0 stays 0): checked
+        against CSP's own export at 22 opacities on a leaf, and folders drawn
+        this way came closer to CSP's export in every changed image (#227).
+        Other blend modes keep ``min(LayerOpacity, 255) / 255``: a MULTIPLY
+        layer came out 1-2 levels darker than either, so its rounding is
+        still unknown. ``ClipLayer.opacity`` keeps /256, the stored scale.
         """
-        raw = getattr(layer.metadata, "layer_opacity", 256)
-        try:
-            raw_i = int(raw) if raw is not None else 256
-        except (TypeError, ValueError):
-            raw_i = 256
-        opacity = min(raw_i, 255) / 255.0
-        return 1.0, opacity
+        raw = _stored_opacity(layer)
+        if _blend_mode(layer) in (LayerComposite.NORMAL, LayerComposite.PASS_THROUGH):
+            raw -= 1
+        return 1.0, min(max(raw, 0), 255) / 255.0
 
     # ---- Porter-Duff + blend merge ------------------------------------
     def _apply_source(
@@ -852,6 +852,15 @@ def _layer_clip_flag(layer) -> int:
     return int(getattr(layer.metadata, "layer_clip", 0) or 0)
 
 
+def _stored_opacity(layer) -> int:
+    """``LayerOpacity`` (0..256); 255 and up count as fully opaque."""
+    raw = getattr(layer.metadata, "layer_opacity", 256)
+    try:
+        return int(raw) if raw is not None else 256
+    except (TypeError, ValueError):
+        return 256
+
+
 def _blend_mode(layer) -> LayerComposite:
     try:
         return LayerComposite(layer.metadata.layer_composite)
@@ -867,6 +876,6 @@ def _clips_by_folder_alpha(compositor, folder) -> bool:
     clipped layers are dropped, as before."""
     return (
         _blend_mode(folder) == LayerComposite.NORMAL
-        and compositor._get_const(folder) == (1.0, 1.0)
+        and _stored_opacity(folder) >= 255
         and not is_light_table_reference(folder)
     )
