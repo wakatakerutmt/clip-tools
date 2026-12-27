@@ -658,21 +658,21 @@ class Compositor:
 
         clip-tools has no fill_opacity concept; return (1.0, layer_opacity).
 
-        We bypass ``ClipLayer.opacity`` (which divides by 256, matching
-        CSP's internal 0-256 integer scale) and use /255 effective scale
-        here. CSP stores LayerOpacity as 0-256 but when it exports to PSD
-        the same byte value shifts semantics to /255. For byte-exact
-        parity with psd-tools output we need the same /255 interpretation
-        at composite time; the public ``layer.opacity`` property keeps
-        /256 for CSP-format fidelity.
+        CSP draws a NORMAL layer's ``LayerOpacity`` (0..256) as the 8-bit
+        alpha ``LayerOpacity - 1`` over 255 (0 stays 0): checked against
+        CSP's own export at 22 opacities (#227). Other blend modes keep
+        ``min(LayerOpacity, 255) / 255``: a MULTIPLY layer came out 1-2
+        levels darker than either, so its rounding is still unknown.
+        ``ClipLayer.opacity`` keeps /256, the stored scale.
         """
         raw = getattr(layer.metadata, "layer_opacity", 256)
         try:
             raw_i = int(raw) if raw is not None else 256
         except (TypeError, ValueError):
             raw_i = 256
-        opacity = min(raw_i, 255) / 255.0
-        return 1.0, opacity
+        if getattr(layer.metadata, "layer_composite", 0) == LayerComposite.NORMAL:
+            raw_i -= 1
+        return 1.0, min(max(raw_i, 0), 255) / 255.0
 
     # ---- Porter-Duff + blend merge ------------------------------------
     def _apply_source(

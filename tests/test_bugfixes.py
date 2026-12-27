@@ -1950,7 +1950,7 @@ def test_clipping_covers_the_base_by_the_clipped_layer_opacity_too():
     from clip_tools.composite.compositor import composite
 
     group = semi_transparent_line_with_recoloured_copy(255)
-    group._children[1].metadata.layer_opacity = 51
+    group._children[1].metadata.layer_opacity = 52  # drawn as 51/255 (#227)
     color, _shape, alpha = composite(group)
     assert alpha[10, 10, 0] == pytest.approx(153 / 255, abs=1e-6)
     assert color[10, 10, 0] == pytest.approx(51 / 255, abs=1e-6)
