@@ -1,10 +1,11 @@
-"""A NORMAL layer's opacity (``LayerOpacity``, 0..256) as CSP draws it (#227).
+"""A NORMAL or pass-through layer's opacity (``LayerOpacity``, 0..256) as CSP draws it (#227).
 
 CSP turns the opacity into an 8-bit alpha ``LayerOpacity - 1`` (0 stays 0)
 and draws with that over 255. Measured with CSP's own export of a flat
 (10, 10, 14) layer over white and of a flat (250, 255, 197) layer over white
-at 22 and 18 opacities: every one matched; ``LayerOpacity / 256`` missed 6
-and ``min(LayerOpacity, 255) / 255`` missed 5 of them.
+at 22 and 18 opacities (compared after the same JPEG as CSP's): every one
+matched; ``LayerOpacity / 256`` missed 6 and ``min(LayerOpacity, 255) / 255``
+missed 20 of them.
 """
 
 import types
@@ -89,10 +90,12 @@ def test_an_unknown_blend_mode_draws_as_normal_with_its_opacity():
     assert color[0, 0, 0] == pytest.approx(1 - 127 / 255, abs=1e-6)
 
 
-def test_a_folder_keeps_the_opacity_out_of_255():
-    """Folders were not measured against CSP (#227)."""
+@pytest.mark.parametrize("blend", [0, 30])
+def test_a_normal_or_pass_through_folder_takes_one_less(blend):
+    """Folders drawn this way came closer to CSP's export (#227)."""
     inner = group_of(flat(2, (0, 0, 0), 256))
     inner.layer_id = 3
     inner.metadata.layer_opacity = 128
+    inner.metadata.layer_composite = blend
     color, _shape, _alpha = composite(group_of(flat(1, (255, 255, 255), 256), inner))
-    assert color[0, 0, 0] == pytest.approx(1 - 128 / 255, abs=1e-6)
+    assert color[0, 0, 0] == pytest.approx(1 - 127 / 255, abs=1e-6)
