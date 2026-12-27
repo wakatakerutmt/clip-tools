@@ -13,8 +13,9 @@ from clip_tools.structs.blob_parsers import BrushEffector, parse_brush_effector
 class LayerEntry:
     """A parsed layer image and its classification.
 
-    type is "raster", "vector" or "text" (drawn from text settings, see
-    clip_tools.text_render) for renderable entries; auxiliary entries
+    type is "raster", "vector", "text" (drawn from text settings, see
+    clip_tools.text_render) or "gradient" (drawn from gradient settings, see
+    clip_tools.gradient_render) for renderable entries; auxiliary entries
     use values like "invalid", "clipped", "group", "mipmap", "other".
 
     offset, when set, is the canvas position of the image's top-left, which
@@ -29,6 +30,10 @@ class LayerEntry:
     stored, when set, is the box ``(top, left, bottom, right)`` of the blocks
     the ``.clip`` stores for a raster image (``stored_blocks_box``): the image
     is transparent outside it (#212).
+
+    mask, when set, is the layer's mask placed on the canvas (uint8, the
+    canvas's size; 255 shows the layer, 0 hides it), set while the mask is on
+    (clip_tools.layer_masks, #221).
     """
 
     type: str
@@ -36,6 +41,7 @@ class LayerEntry:
     offset: Optional[Tuple[float, float]] = None
     original: bool = False
     stored: Optional[Tuple[int, int, int, int]] = None
+    mask: Optional[np.ndarray] = None
 
     @cached_property
     def drawn_box(self) -> Optional[Tuple[int, int, int, int]]:

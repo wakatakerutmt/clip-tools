@@ -31,6 +31,7 @@ from clip_tools.composite.leaf import (
     is_group,
     keyframe_offset,
     leaf_drawn_box,
+    leaf_mask,
     leaf_raster,
 )
 from clip_tools.composite.placement import (
@@ -551,6 +552,10 @@ class Compositor:
             color = apply_layer_color(layer, color)
         if edge is not None:
             color, alpha = under_edge(color, alpha, edge_cover, edge.color)
+        if (mask := leaf_mask(layer)) is not None:
+            top, left, bottom, right = box
+            visible = crop_to_viewport(mask, self._viewport)[top:bottom, left:right]
+            alpha = alpha * (visible[..., None].astype(np.float32) / 255.0)
         shape = alpha.copy()  # Leaves: shape == alpha before opacity.
         # The light-table tint goes on nested cel folders only
         # (``_get_group``): CSP does not tint a leaf (#107).

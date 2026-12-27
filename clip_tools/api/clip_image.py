@@ -4,8 +4,10 @@ from typing import Iterable, Optional
 
 from clip_tools.api.clip_layer import ClipLayer
 from clip_tools.constants import DEBUG
+from clip_tools.gradient_render import add_gradient_layers
 from clip_tools.io import load_sqlite, split_clip_binary
 from clip_tools.layer_keyframes import attach_offsets, layer_keyframe_offsets
+from clip_tools.layer_masks import attach_masks, layer_masks
 from clip_tools.processing import (
     augment_layer_df,
     build_external_id_map,
@@ -82,6 +84,9 @@ class ClipImage(ClipLayer):
         # Read before process_clip_data, which consumes clip_data.
         keyframe_offsets = layer_keyframe_offsets(dfs, clip_data)
 
+        # Before process_clip_data, which would drop the masks' blocks.
+        masks = layer_masks(clip_data, dfs, touched_layer_ids)
+
         record = augment_layer_df(dfs["Layer"])
         raster, _auxillary_list = process_clip_data(
             base_name,
@@ -98,7 +103,9 @@ class ClipImage(ClipLayer):
             touched_layer_ids,
             canvas.canvas_resolution,
         )
+        add_gradient_layers(raster, dfs["Layer"], canvas_size, touched_layer_ids)
         attach_offsets(raster, keyframe_offsets)
+        attach_masks(raster, masks, dfs["Layer"], canvas_size)
 
         return cls(record, 0, raster, canvas_size, canvas_record=canvas)
 

@@ -32,9 +32,28 @@ def is_group(layer) -> bool:
 def leaf_raster(layer) -> Optional[np.ndarray]:
     """Return the leaf raster for ``layer`` as a numpy ndarray (RGBA uint8)."""
     entry = layer._raster.get(layer.layer_id)
-    if entry is not None and entry.type in ("raster", "vector", "text"):
+    if entry is not None and entry.type in ("raster", "vector", "text", "gradient"):
         return entry.image
     return None
+
+
+def leaf_mask(layer) -> Optional[np.ndarray]:
+    """The leaf's layer mask on the canvas (uint8, 255 shows) while it is on
+    (clip_tools.layer_masks, #221). None when it has none, and when the layer
+    also has a フチ or its image is moved: by keyframes, or as an image
+    material. These were not compared with CSP: the mask stays where it is
+    while the image moves, and the フチ would follow the unmasked shape."""
+    raster = getattr(layer, "_raster", None)
+    entry = raster.get(layer.layer_id) if raster is not None else None
+    mask = getattr(entry, "mask", None)
+    if mask is None or (
+        entry.offset is not None
+        or entry.original
+        or edge_effect(layer) is not None
+        or image_material_transform(layer) is not None
+    ):
+        return None
+    return mask
 
 
 def leaf_drawn_box(layer) -> Optional[Tuple[int, int, int, int]]:

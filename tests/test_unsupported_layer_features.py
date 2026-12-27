@@ -13,7 +13,9 @@ import types
 import numpy as np
 import pytest
 
+from clip_tools.composite import leaf
 from clip_tools.composite.compositor import Compositor
+from clip_tools.composite.leaf import leaf_mask
 from clip_tools.composite.unsupported import (
     _CHECKS,
     UNSUPPORTED_LOG_KEY,
@@ -25,7 +27,7 @@ from clip_tools.composite.unsupported import (
     warn_unsupported,
 )
 from clip_tools.constants import LayerKind
-from clip_tools.types import LayerRecord
+from clip_tools.types import LayerEntry, LayerRecord
 
 KEYFRAME_COLUMNS = {
     "TimeLineOriginalMipmap": 92629,
@@ -126,6 +128,7 @@ def make_layer(
     scene_3d=None,
     layer_type=0,
     mask=0,
+    mask_on=True,
 ):
     meta = types.SimpleNamespace(
         timeline_layer_keyframe_enabled=keyframes,
@@ -135,6 +138,8 @@ def make_layer(
         manager_3d_od=scene_3d,
         layer_type=layer_type,
         layer_layer_mask_mipmap=mask,
+        # bit 1: the layer mask is on
+        layer_visibility=3 if mask_on else 1,
         layer_folder=0,
         layer_composite=0,
     )
@@ -236,9 +241,52 @@ def test_a_2d_cameras_keyframes_are_not_reported():
 
 
 def test_a_layer_mask_is_reported():
-    """clip-tools draws the layer without its mask (#120)."""
+    """A mask that is on and not drawn: the layer is drawn without it (#120)."""
     assert unsupported_features(make_layer(mask=1168)) == ["layer mask"]
     assert unsupported_features(make_layer(mask=0)) == []
+
+
+def test_a_mask_that_is_off_is_not_reported():
+    """CSP draws the layer whole while the mask is off (#221)."""
+    assert unsupported_features(make_layer(mask=1168, mask_on=False)) == []
+
+
+def masked_layer(**entry):
+    layer = make_layer(mask=1168)
+    image = layer._raster[7].image
+    plane = np.full((1, 1), 255, np.uint8)
+    layer._raster[7] = LayerEntry(type="raster", image=image, mask=plane, **entry)
+    return layer
+
+
+def test_a_drawn_mask_is_not_reported():
+    layer = masked_layer()
+    assert leaf_mask(layer) is not None
+    assert unsupported_features(layer) == []
+
+
+@pytest.mark.parametrize(
+    "entry", [{"offset": (3.0, 0.0)}, {"original": True}], ids=["keyframes", "material"]
+)
+def test_a_mask_on_a_moved_image_is_left_out_and_reported(entry):
+    # the image moves and the mask would stay where it is
+    layer = masked_layer(**entry)
+    assert leaf_mask(layer) is None
+    assert unsupported_features(layer) == [Feature.LAYER_MASK]
+
+
+def test_a_mask_on_a_layer_with_no_images_is_reported():
+    layer = make_layer(mask=1168)
+    del layer._raster
+    assert unsupported_features(layer) == [Feature.LAYER_MASK]
+
+
+def test_a_mask_on_a_layer_with_a_border_is_left_out_and_reported(monkeypatch):
+    # the フチ would follow the shape before the mask
+    monkeypatch.setattr(leaf, "edge_effect", lambda layer: object())
+    layer = masked_layer()
+    assert leaf_mask(layer) is None
+    assert Feature.LAYER_MASK in unsupported_features(layer)
 
 
 def test_audio_layer_is_read(test000_clip):
@@ -363,6 +411,15 @@ def test_a_gradient_layer_warns_although_nothing_is_drawn(caplog):
     assert [getattr(r, UNSUPPORTED_LOG_KEY)[2] for r in warnings_of(caplog)] == [
         ["gradient layer"]
     ]
+
+
+def test_a_drawn_gradient_layer_is_not_reported(caplog):
+    """clip_tools.gradient_render drew it (#220)."""
+    layer = make_layer()
+    layer.metadata.gradation_fill_info = b"\x00"
+    layer._raster[7].type = "gradient"
+    assert unsupported_features(layer) == []
+    assert not drawn_from_settings(layer)
 
 
 def test_mask_preview_colour_columns_are_read(test000_clip):
