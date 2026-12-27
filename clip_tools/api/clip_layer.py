@@ -10,7 +10,12 @@ import logging
 
 from clip_tools.composite import composite_pil as _composite_pil
 from clip_tools.composite.layer_color import paper_color_rgb
-from clip_tools.constants import DEBUG, LayerComposite, LayerFolderBit
+from clip_tools.constants import (
+    DEBUG,
+    LayerComposite,
+    LayerFolderBit,
+    LayerVisibilityBit,
+)
 from clip_tools.structs import (
     process_text_attributes,
 )
@@ -220,7 +225,18 @@ class ClipLayer:
         # Update both the snapshot and the DataFrame together: reads come
         # from the snapshot, but the DataFrame is still the source of
         # truth for anything that round-trips back to the .clip file.
-        v = 1 if value else 0
+        # The getter reads any non-zero value as shown (#157), so hiding
+        # writes 0. The other bits mark a layer mask that is on (#221) or
+        # rulers: showing keeps a value that is already non-zero, and gives
+        # back the value from before hiding, rather than 1 (#223).
+        current = int(self._meta.layer_visibility or 0)
+        if value:
+            v = current or getattr(self, "_visibility_before_hiding", 0)
+            v = v or LayerVisibilityBit.SHOWN
+        else:
+            if current:
+                self._visibility_before_hiding = current
+            v = 0
         self._meta.layer_visibility = v
         self._record.loc[self._idx, "LayerVisibility"] = v
 

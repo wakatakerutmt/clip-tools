@@ -1,6 +1,7 @@
 from typing import List, Tuple
 
 import numpy as np
+import pytest
 
 from psd_tools import PSDImage
 
@@ -263,6 +264,25 @@ class TestTest000:
             assert bool(df_value) is (not original)
         finally:
             layer.visible = original
+
+    @pytest.mark.parametrize("stored", [2, 3, 4, 5])
+    def test_showing_keeps_the_other_visibility_bits(self, test000_clip, stored):
+        # bit 1 is a layer mask that is on, bit 2 rulers (#223)
+        layer = test000_clip._children[1]
+        original = int(layer._record.loc[layer._idx, "LayerVisibility"])
+        try:
+            layer._meta.layer_visibility = stored
+            layer._record.loc[layer._idx, "LayerVisibility"] = stored
+            layer.visible = True
+            assert layer.metadata.layer_visibility == stored
+            assert int(layer._record.loc[layer._idx, "LayerVisibility"]) == stored
+            layer.visible = False
+            assert layer.visible is False
+            layer.visible = True  # back as before hiding
+            assert layer.metadata.layer_visibility == stored
+        finally:
+            layer._meta.layer_visibility = original
+            layer._record.loc[layer._idx, "LayerVisibility"] = original
 
     def test_bboxes(self, test000_clip: ClipImage):
         assert [tuple(int(x) for x in l.bbox) for l in test000_clip] == [
