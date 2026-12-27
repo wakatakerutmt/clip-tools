@@ -370,11 +370,20 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         # drawing and is not in CSP's export: processing.drop_rulers leaves its
         # shape out, and the layer's own pixels still draw.
         "RulerVectorIndex",
+        # A 集中線 (saturated lines) layer's lines (#217): an index into
+        # VectorObjectList like RulerVectorIndex, but the row it points at is
+        # the layer's own strokes (VectorNormalStrokeIndex holds the same
+        # number). CSP exports them, so unlike a ruler's they are drawn.
+        "StreamLineIndex",
         # The settings of a colour-correction (adjustment) layer, LayerType
         # 4096/4098 (#154): the kind first (FilterLayerKind), then its values.
         # clip-tools cannot apply a correction; the compositor warns when it
         # composites such a layer (``clip_tools.composite.unsupported``).
         "FilterLayerInfo",
+        # A setting of a gradient layer ('1' seen, #218) beside its
+        # GradationFillInfo. clip-tools does not draw gradient layers: the
+        # compositor warns (``clip_tools.composite.unsupported``, #155).
+        "GradationFillColorMixingInfo",
         # A selection layer's quick-mask state (#150); the layer itself is
         # marked by SelectAreaLayerInfo (LayerRecord.select_area_layer_info).
         "SelectAreaQuickMask",
@@ -413,6 +422,8 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         "TimeLineMaskExtentTop",
         "TimeLineMaskExtentRight",
         "TimeLineMaskExtentBottom",
+        # Set (1) beside the box on some masked layers (#218).
+        "TimeLineMaskFixAspectRatio",
         # Layer effects (#105): how CSP renders them. `LayerEffectAttached` and
         # `LayerEffectInfo` (the settings) are LayerRecord fields.
         "EffectLayerRenderType",

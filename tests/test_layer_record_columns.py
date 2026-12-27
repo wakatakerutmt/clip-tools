@@ -72,6 +72,22 @@ def test_ruler_index_is_ignored(test000_clip):
     assert LayerRecord.from_row(row).layer_name == row["LayerName"]
 
 
+def test_stream_line_index_is_ignored(test000_clip):
+    """A 集中線 layer points at its own strokes in VectorObjectList (#217)."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["StreamLineIndex"] = 7
+    assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
+def test_gradient_colour_mixing_and_mask_aspect_are_ignored(test000_clip):
+    """A gradient layer saved by a newer CSP carries a colour-mixing setting,
+    and a masked one a mask aspect flag (#218)."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["GradationFillColorMixingInfo"] = "1"
+    row["TimeLineMaskFixAspectRatio"] = 1
+    assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
 def test_draw_upper_mipmap_for_line_is_ignored(test000_clip):
     """Newer CSP writes two columns on some raster layers (#195): a flag,
     0 (off) in every file seen, and a small kind number that is not an index
@@ -119,6 +135,26 @@ def test_a_ruler_shape_is_not_drawn():
     }
     drop_rulers(clip_data, dfs)
     assert clip_data == {"extrnlidA": b"strokes", "extrnlidC": b"strokes"}
+
+
+def test_a_stream_line_layer_keeps_its_strokes():
+    """StreamLineIndex points at the layer's own strokes, not at a ruler: they
+    stay to be drawn (#217)."""
+    import pandas as pd
+
+    from clip_tools.processing import drop_rulers
+
+    dfs = {
+        "Layer": pd.DataFrame(
+            {"MainId": [497], "RulerVectorIndex": [None], "StreamLineIndex": [7.0]}
+        ),
+        "VectorObjectList": pd.DataFrame(
+            {"MainId": [7], "LayerId": [497], "VectorData": [b"extrnlidS"]}
+        ),
+    }
+    clip_data = {"extrnlidS": b"strokes"}
+    drop_rulers(clip_data, dfs)
+    assert clip_data == {"extrnlidS": b"strokes"}
 
 
 def test_rulers_are_dropped_before_vectors_are_drawn(test000_clip_path, monkeypatch):
