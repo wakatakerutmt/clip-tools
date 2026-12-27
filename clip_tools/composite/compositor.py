@@ -411,6 +411,9 @@ class Compositor:
                 a = Plane(clipped_src.alpha, clipped_src.box).within(box)
                 a = a * self._get_const(layer)[1]
                 color = color * (1.0 - a) + c * a
+        # A base stored at 255 draws at 254/255, as it does with nothing
+        # clipped on it (#227).
+        alpha = alpha * self._get_const(base)[1]
         self._apply_source(color, shape, alpha, LayerComposite.NORMAL, False, box)
         return True
 

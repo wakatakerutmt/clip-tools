@@ -1956,6 +1956,19 @@ def test_clipping_covers_the_base_by_the_clipped_layer_opacity_too():
     assert color[10, 10, 0] == pytest.approx(51 / 255, abs=1e-6)
 
 
+def test_a_base_at_255_draws_at_254_with_or_without_layers_clipped_on_it():
+    """LayerOpacity 255 is drawn at 254/255 (#227), also on the clipping path."""
+    from clip_tools.composite.compositor import composite
+
+    group = semi_transparent_line_with_recoloured_copy(255)
+    base, clipped = group._children
+    base.metadata.layer_opacity = 255
+    _c, _s, with_clipped = composite(group)
+    clipped.visible = False
+    _c, _s, without = composite(group)
+    assert with_clipped[10, 10, 0] == pytest.approx(without[10, 10, 0], abs=1e-6)
+
+
 def test_clipping_chain_takes_only_the_form_checked_against_csp():
     """Source-atop applies only to a NORMAL opaque leaf base with shown NORMAL
     leaves clipped on it; anything else keeps the masked over-blend."""
