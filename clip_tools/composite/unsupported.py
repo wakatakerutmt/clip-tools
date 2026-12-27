@@ -21,8 +21,9 @@ from clip_tools.composite.leaf import (
     image_material_transform,
     is_group,
     keyframe_offset,
+    leaf_mask,
 )
-from clip_tools.constants import LayerKind
+from clip_tools.constants import LayerKind, LayerVisibilityBit
 from clip_tools.structs.blob_parsers import parse_layer_effect_info
 
 logger = logging.getLogger(__name__)
@@ -95,14 +96,30 @@ def _is_adjustment(layer) -> bool:
     return _layer_kind(getattr(layer, "metadata", None)) == LayerKind.FILTER
 
 
+def _entry(layer):
+    raster = getattr(layer, "_raster", None)
+    return None if raster is None else raster.get(getattr(layer, "layer_id", None))
+
+
 def _is_gradient(layer) -> bool:
+    """A gradient or fill layer that clip_tools.gradient_render did not draw."""
     meta = getattr(layer, "metadata", None)
-    return getattr(meta, "gradation_fill_info", None) is not None
+    return getattr(meta, "gradation_fill_info", None) is not None and (
+        getattr(_entry(layer), "type", None) != "gradient"
+    )
 
 
 def _has_mask(layer) -> bool:
-    return bool(
-        getattr(getattr(layer, "metadata", None), "layer_layer_mask_mipmap", None)
+    """A layer mask that is on and not drawn: a folder's, one that could not
+    be read or placed (clip_tools.layer_masks), or one the compositor leaves
+    out (leaf_mask)."""
+    meta = getattr(layer, "metadata", None)
+    return (
+        bool(getattr(meta, "layer_layer_mask_mipmap", None))
+        and bool(
+            int(getattr(meta, "layer_visibility", 0) or 0) & LayerVisibilityBit.MASK_ON
+        )
+        and leaf_mask(layer) is None
     )
 
 

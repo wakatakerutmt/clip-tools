@@ -113,6 +113,7 @@ name = "Modules import only downward"
 type = "layers"
 layers = [
     "clip_tools.api",
+    "clip_tools.gradient_render | clip_tools.layer_masks",
     "clip_tools.processing | clip_tools.text_render",
     "clip_tools.vector_layers",
     "clip_tools.rendering",
