@@ -77,7 +77,8 @@ def process_offscreen_attributes(attribute: bytes) -> OffscreenAttributes:
         "InitColor" (utf-16be, 18 bytes)
         initcolor_magic : u32 = 20
         init_color      : 4 x u32 = (has_color, packed_rgba, nchan, nchan)
-        [if has_color==1: 16-byte extra color payload]
+        [16-byte extra color payload, when has_color==1 and initcolor_len
+         leaves room for it (some 1-channel masks set has_color without it)]
         boundary        : u32 = 9
         "BlockSize" (utf-16be, 18 bytes)
         blocksize_hdr   : 3 x u32 = (magic=12, nblocks, nchan)
@@ -118,6 +119,7 @@ def process_offscreen_attributes(attribute: bytes) -> OffscreenAttributes:
     subblock_width, subblock_height = subblock_dims[0], subblock_dims[1]
 
     # --- InitColor section ---
+    initcolor_end = pos + section_sizes[2]
     _boundary, pos = read_binary_spec(attribute, uint_spec, pos)
     if attribute[pos : pos + len(INITCOLOR_HEADER)] != INITCOLOR_HEADER:
         raise ValueError("Invalid attribute: missing InitColor header")
@@ -130,7 +132,9 @@ def process_offscreen_attributes(attribute: bytes) -> OffscreenAttributes:
 
     init_color_extra: Optional[Tuple[int, int, int, int]] = None
     init_color_extra_raw: Optional[Tuple[int, int, int, int]] = None
-    if has_init_color:
+    # Some masks (1 channel, init colour 0xffffffff) set the flag but end the
+    # section after the quad: the section size says whether the extra is there.
+    if has_init_color and pos < initcolor_end:
         extra, pos = read_binary_spec(attribute, uint4_spec, pos)
         # 4× u32, each shifted right by 24 to extract the high byte = an
         # 8-bit RGBA channel.

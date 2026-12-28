@@ -55,8 +55,12 @@ def process_layer_blocks(
     num_channels = attr_ds.num_channels
 
     if num_channels == 0:
-        buffer = np.zeros(
-            (num_rows * block_height, num_cols * block_width), dtype=np.uint8
+        # A .clip stores only the blocks with content. A mask whose init colour
+        # is set (white: shows the layer) is that colour where no block is
+        # stored; CSP draws it so.
+        fill = attr_ds.init_color >> 24 if attr_ds.has_init_color else 0
+        buffer = np.full(
+            (num_rows * block_height, num_cols * block_width), fill, dtype=np.uint8
         )
     else:
         buffer = np.zeros(

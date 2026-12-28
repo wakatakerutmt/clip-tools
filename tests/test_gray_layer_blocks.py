@@ -15,8 +15,11 @@ from clip_tools.structs import process_layer_blocks
 BLOCK = 4
 
 
-def attribute(width, height, cols, rows, channels):
-    """An Offscreen.Attribute blob with the documented layout."""
+def attribute(width, height, cols, rows, channels, init_color=None):
+    """An Offscreen.Attribute blob with the documented layout. ``init_color``
+    (a packed u32) sets the InitColor flag, without the extra payload: the
+    InitColor section of every layer mask seen ends after the flag."""
+    has_init, init = (0, 0) if init_color is None else (1, init_color)
     u = lambda *v: struct.pack(f">{len(v)}I", *v)  # noqa: E731
     return b"".join(
         [
@@ -30,7 +33,7 @@ def attribute(width, height, cols, rows, channels):
             u(1, 1, 0, 0),
             u(9),
             "InitColor".encode("utf-16be"),
-            u(20, 0, 0, channels, channels),
+            u(20, has_init, init, channels, channels),
             u(9),
             "BlockSize".encode("utf-16be"),
             u(12, cols * rows, channels),
