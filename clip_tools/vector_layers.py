@@ -255,7 +255,7 @@ def _compute_multiply_cascade_depths(
 
     Used by ``soft_pen_multiply_or_fallback`` to dampen colored stroke
     saturation under MULTIPLY cascades, countering the compositor's
-    hue-amplification effect on non-black sources (Y4 LOSS/A2 cyan
+    hue-amplification effect on non-black sources (a cyan LOSS line
     appeared over-saturated vs CSP GT; Issue #44 Phase B3).
 
     Returns ``{}`` on missing tables; callers treat a miss as depth 0.
@@ -336,7 +336,7 @@ def rasterize_vectors(
     Vectors are independent (each raw-bytes entry maps to a single output
     ndarray on its own key), so when there are enough of them to amortize
     the process-pool startup cost, we fan them out across worker
-    processes. Thresholds + worker count are tuned on the Y4 fixture
+    processes. Thresholds + worker count are tuned on one downstream file
     (18 vectors, ~8 s sequential). Below the threshold we stay on the
     original serial path to avoid pickling the ``dfs`` DataFrames when
     we would not recover the cost.
@@ -359,7 +359,7 @@ def rasterize_vectors(
         return
 
     # Serial path for small vector counts: process spawn + dfs pickling
-    # dominates the Y4 bench once vector count drops below ~4.
+    # dominates that bench once vector count drops below ~4.
     #
     # Also force serial when we are *already* inside a spawned worker:
     # on macOS Python 3.13+ ``multiprocessing`` defaults to the ``spawn``

@@ -416,7 +416,7 @@ def reduce_and_cast(
         rendered[dst] = minimum(255, (reduced * 256).astype(int32)).astype(uint8)
 
     Rather than materializing the ``reduced`` float32 buffer (~¼ of
-    the supersampled region's bytes but still large for Y4) and then
+    the supersampled region's bytes but still large for big files) and then
     reading it back for the uint8 cast, write each output pixel from
     the ``ss²`` subpixel accumulator in a single tight loop. ``inv_ss2``
     is passed in to avoid a per-pixel divide; passing it from Python

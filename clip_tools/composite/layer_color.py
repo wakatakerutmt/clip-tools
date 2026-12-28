@@ -191,8 +191,8 @@ def solid_fill_rgba(
     intent is "this layer would paint in this color if you drew on it,"
     not "this layer fills the canvas with this color." Treating them as
     solid fills makes clip-tools paint the whole canvas with their saved
-    color, which then overrides sibling layers (e.g., ``paper_yellow``
-    under GSA — kakidashi-kun #89).
+    color, which then overrides sibling layers (e.g., a paper layer
+    under a ``GSA`` folder, reported downstream).
 
     The distinguishing marker is ``special_render_type == 20``, which CSP
     sets on the paper-layer type (observed on top-level ``用紙``). Regular

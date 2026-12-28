@@ -592,7 +592,7 @@ class LayerRecord:
     """A typed view of one row of the Layer SQLite table.
 
     Field set covers every column observed populated in real .clip files
-    (test fixtures + production wn_* samples). Unpopulated columns from the
+    (test fixtures + production samples). Unpopulated columns from the
     raw schema are intentionally omitted — add them as they become relevant
     rather than carrying an exhaustive 200-field surface.
     """

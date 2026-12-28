@@ -182,10 +182,10 @@ def compute_stamp_size(
     canvas grain on:
 
     - Shaped hatching brushes with ``texture_scale=0.28`` had their 6px
-      stamp drop to ~1.7px (kakidashi-kun #84, LOSS/A2 nuri over-collapse
+      stamp drop to ~1.7px (a LOSS paint layer's over-collapse
       masked by compensating errors).
-    - A standard pen whose brush carried any canvas texture (e.g. brush
-      id 10948, ``texture_scale=0.25``) had 2.4px stamps drop to 0.6px
+    - A standard pen whose brush carried any canvas texture (e.g. one with
+      ``texture_scale=0.25``) had 2.4px stamps drop to 0.6px
       sub-pixel, which the supersample reduce then zeroed — the line
       disappeared entirely from the rendered output.
 
@@ -331,7 +331,7 @@ def has_implicit_pressure_flow(brush: BrushStyle) -> bool:
     overlapping sub-unity stamps build up alpha gradually). Without
     this treatment, a hard pen with low-pressure samples (typical
     artist input ~0.2-0.5) renders as a fully-opaque silhouette
-    (kakidashi-kun #81: Y4 sen had 17,681 alpha=255 pixels vs 183 in
+    (a downstream line layer had about 100 times as many alpha=255 pixels as
     the matching PSD raster — PSD matches CSP output).
 
     Returns True only when the FlowEffector has flags bit 0 set AND no
@@ -734,7 +734,7 @@ def composite_alpha_onto(
     been MAX-accumulated into ``stroke_alpha``."""
     if _composite_alpha_onto_fast is not None:
         # Single-pass native loop: ~6× faster than the numpy version on
-        # Y4 (6k calls × bbox-sized temporaries) and allocates no scratch.
+        # a large file (6k calls × bbox-sized temporaries) and allocates no scratch.
         _composite_alpha_onto_fast(
             buffer, stroke_alpha, color[0] / 255.0, color[1] / 255.0, color[2] / 255.0
         )
@@ -769,7 +769,7 @@ SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD = 0.1
 # amplify the stroke's colored contribution (CSP's layer blend math
 # with a non-black source intensifies hue on each cascade). Scale
 # ``stroke_alpha`` by this factor per MULTIPLY ancestor to counter the
-# amplification and keep colored strokes (e.g. Y4 LOSS/A2 cyan) at
+# amplification and keep colored strokes (e.g. a cyan LOSS line) at
 # roughly the GT-measured saturation level.
 SOFT_PEN_MULTIPLY_CASCADE_DAMPING = 0.7
 
@@ -808,8 +808,8 @@ def soft_pen_multiply_or_fallback(
        ``multiply_alpha_onto`` computes
        ``out_rgb = dst_rgb * (1 - a*(1-src_rgb))``, so with ``dst_rgb=0``
        the result is ``0 * anything = 0`` regardless of ``src_rgb``. Any
-       non-black brush ink (Y4's cyan soft-pen ``(113, 198, 210)`` is a
-       known example, ~80 strokes across brushes 10764/11460/11523) was
+       non-black brush ink (a cyan soft-pen ``(113, 198, 210)`` is a
+       known example) was
        output as pure black.
 
     2. **Soft-OVER saturation on the stroke_alpha buffer** — fixed at
@@ -843,7 +843,7 @@ def multiply_alpha_onto(
     stroke color where the stroke covers, weighted by the stroke's alpha
     mask. In contrast to OVER (which replaces dst with src where the
     stroke is opaque), MULTIPLY keeps the dst showing through — just
-    darkened — which is how sen ink layers in CSP preserve the paper
+    darkened — which is how line ink layers in CSP preserve the paper
     color behind them.
 
     ``buffer`` holds straight (un-premultiplied) RGBA. The blend follows
