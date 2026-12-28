@@ -288,6 +288,7 @@ class Compositor:
         self._viewport = viewport
         self._layer_filter = layer_filter
         self._force = force
+        self._isolated = isolated
 
         vw = viewport[2] - viewport[0]
         vh = viewport[3] - viewport[1]
@@ -786,6 +787,22 @@ class Compositor:
         return self._finalized(np.s_[:, :])
 
     def _finalized(self, at) -> np.ndarray:
+        """The colour over ``at`` with the backdrop's contribution undone.
+
+        An isolated group's backdrop is 0 (``color_0`` and ``alpha_0``), and
+        then the correction changes no bit: where something was drawn
+        (``alpha_g > 0``) it adds ``color * (0 / alpha_g - 0) = 0``; where
+        nothing was, it gives ``clip(2 * color)``, and the colour there is 0
+        or 1: it starts at 0, and every merge (``merge_transparent``,
+        ``apply_source_normal``, ``_apply_source_numpy``) writes 1 where its
+        result is transparent and clips the rest to [0, 1]. So it is skipped
+        (10-15% of an export's time): the colour is returned as it is.
+        """
+        if self._isolated:
+            return self._color[at]
+        return self._backdrop_corrected(at)
+
+    def _backdrop_corrected(self, at) -> np.ndarray:
         # Adobe "group color correction": undo backdrop contribution.
         # Fast path: the Cython kernel fuses the 5 numpy intermediates
         # (two subtracts, one divide, one multiply, one add + clip) into
