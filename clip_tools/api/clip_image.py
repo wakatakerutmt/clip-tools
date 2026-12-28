@@ -107,7 +107,7 @@ class ClipImage(ClipLayer):
         attach_offsets(raster, keyframe_offsets)
         attach_masks(raster, masks, dfs["Layer"], canvas_size)
 
-        return cls(record, 0, raster, canvas_size, canvas_record=canvas)
+        return cls(record, 0, raster, canvas_size)
 
     @classmethod
     def open_metadata(cls, path: str) -> ClipLayer:
@@ -147,4 +147,4 @@ class ClipImage(ClipLayer):
         canvas_size = (int(canvas.canvas_height), int(canvas.canvas_width))
 
         record = augment_layer_df(dfs["Layer"])
-        return cls(record, 0, {}, canvas_size, canvas_record=canvas)
+        return cls(record, 0, {}, canvas_size)
