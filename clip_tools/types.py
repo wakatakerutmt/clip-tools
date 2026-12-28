@@ -407,6 +407,15 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         "ResizableOriginalMipmap",
         "LinkLayerUUID",
         "LinkLayerStatus",
+        # More bookkeeping of an image material layer linked to an outside
+        # file (#234): the file's id, last update and edit count, the link
+        # and its render settings. The layer draws from LayerRenderMipmap like
+        # any image material layer.
+        "LinkLayerItemUUID",
+        "LinkLayerLastUpdate",
+        "LinkLayerLastModifiedCount",
+        "LinkLayerInfo",
+        "LinkLayerRenderSettings",
         "CropFrame",
         "LightTableReferCell",
         # Comic-story metadata type: workflow metadata, not a render input.

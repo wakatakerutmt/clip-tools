@@ -19,6 +19,18 @@ def test_refer_layer_is_ignored(test000_clip):
     assert LayerRecord.from_row(row).layer_name == row["LayerName"]
 
 
+def test_an_image_material_linked_to_a_file_loads(test000_clip):
+    """A layer linked to an outside image file carries its link's bookkeeping
+    (#234): none of it changes what the layer draws."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["LinkLayerItemUUID"] = "7859dbc67b-3945-da85-9f14-a145569b00"
+    row["LinkLayerLastUpdate"] = 2227649498849299
+    row["LinkLayerLastModifiedCount"] = 0
+    row["LinkLayerInfo"] = b"\x03\xe9"
+    row["LinkLayerRenderSettings"] = b"\x03\xe8"
+    assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
 def test_unknown_column_still_raises(test000_clip):
     """The ignore list stays narrow: a column nobody has seen still stops the load."""
     row = list(test000_clip)[0]._record.iloc[0].copy()
