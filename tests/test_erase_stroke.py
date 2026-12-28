@@ -11,7 +11,7 @@ import clip_tools.rendering as rendering
 from clip_tools.constants import VectorType
 from clip_tools.types import VectorPoint, VectorStroke
 
-from test_bugfixes import _mk_shaped_brush
+from tests.builders import mk_shaped_brush
 from test_csp_stroke_model import brush, line
 
 PEN, ERASER = 1, 2
@@ -19,7 +19,7 @@ CANVAS = (60, 100)  # (h, w)
 
 
 def brushes_by_id():
-    pen = _mk_shaped_brush(texture_pattern=0, interval_base=1.0)
+    pen = mk_shaped_brush(texture_pattern=0, interval_base=1.0)
     pen.pattern_style = 0
     eraser = dataclasses.replace(pen, main_id=ERASER, composite_mode=27, hardness=0.01)
     return {PEN: pen, ERASER: eraser}
