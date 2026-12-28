@@ -9,7 +9,7 @@ import pytest
 
 from clip_tools.composite import compositor as cm
 from clip_tools.composite.layer_color import solid_fill_rgba
-from tests.test_bugfixes import _layer_with
+from tests.builders import layer_with
 from tests.test_composite_boxes import H, W, blob, folder, leaf
 
 
@@ -92,7 +92,7 @@ PAPER = dict(
 
 
 def test_a_paper_fill_of_a_size_is_the_canvas_fill_cut_to_it():
-    layer = _layer_with(PAPER, canvas_size=(5, 3))
+    layer = layer_with(PAPER, canvas_size=(5, 3))
 
     assert np.array_equal(
         solid_fill_rgba(layer, (2, 1)), solid_fill_rgba(layer)[:2, :1]
