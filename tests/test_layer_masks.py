@@ -16,7 +16,9 @@ from tests.test_gray_layer_blocks import BLOCK, attribute
 H, W = 3, 4
 
 
-def mask_tables(layer_id=7, visibility=3, mask_x=0, mask_y=0, mipmap=50):
+def mask_tables(
+    layer_id=7, visibility=3, mask_x=0, mask_y=0, mipmap=50, init_color=None
+):
     """The tables that tie a layer to its mask's offscreen (MainId 90), and
     its blocks: block 0 of a 2 x 1 grid stored, holding 200 at (0, 1)."""
     width, height = 2 * BLOCK, BLOCK
@@ -42,7 +44,9 @@ def mask_tables(layer_id=7, visibility=3, mask_x=0, mask_y=0, mipmap=50):
                     "MainId": 90,
                     "LayerId": layer_id,
                     "BlockData": b"extrnlidMASK",
-                    "Attribute": attribute(width, height, 2, 1, 0),
+                    "Attribute": attribute(
+                        width, height, 2, 1, 0, init_color=init_color
+                    ),
                 }
             ]
         ),
@@ -61,6 +65,14 @@ def test_a_mask_is_read_and_its_blocks_taken_out():
     assert plane[0, 1] == 200 and plane.sum() == 200
     assert (plane[:, BLOCK:] == 0).all()  # no block stored: hidden
     assert list(clip_data) == ["other"]  # process_clip_data never sees it
+
+
+def test_a_mask_with_a_white_init_colour_shows_where_no_block_is_stored():
+    # CSP draws the layer where such a mask stores no block (GT, #233).
+    dfs, clip_data = mask_tables(init_color=0xFFFFFFFF)
+    plane = layer_masks(clip_data, dfs)[7]
+    assert plane[0, 1] == 200 and plane[0, 0] == 0  # the stored block as is
+    assert (plane[:, BLOCK:] == 255).all()
 
 
 def test_an_untouched_layers_mask_is_not_read():
@@ -175,3 +187,29 @@ def test_the_compositor_draws_a_leaf_through_its_mask(boxed):
     expected[2, 2] = 0.2
     assert np.allclose(alpha, expected)
     assert np.allclose(src.shape, src.alpha)
+
+
+def test_the_init_colour_payload_is_still_read_when_stored():
+    from clip_tools.structs.offscreen_attributes import process_offscreen_attributes
+
+    attrs = process_offscreen_attributes(
+        attribute(BLOCK, BLOCK, 1, 1, 4, init_color=0xFFFFFFFF, extra=(1, 2, 3, 4))
+    )
+    assert attrs.init_color_extra_raw == (1, 2, 3, 4)
+    assert attrs.block_sizes == [BLOCK * BLOCK * 2]
+
+
+@pytest.mark.parametrize(
+    "init_color, mask",
+    [(0xFFFFFFFF, False), (0x000000FF, True)],
+    ids=["not a mask", "not white"],
+)
+def test_unstored_blocks_stay_0(init_color, mask):
+    # Only the white init colour of a mask was compared with CSP (#233).
+    from clip_tools.structs import process_layer_blocks
+
+    off = pd.Series(
+        {"Attribute": attribute(2 * BLOCK, BLOCK, 2, 1, 0, init_color=init_color)}
+    )
+    plane = process_layer_blocks([], off, mask=mask)
+    assert (plane == 0).all()

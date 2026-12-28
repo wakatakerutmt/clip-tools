@@ -79,7 +79,7 @@ def layer_masks(
         ):
             continue
         try:
-            plane = process_layer_blocks(sorted(blocks.items()), offscreen)
+            plane = process_layer_blocks(sorted(blocks.items()), offscreen, mask=True)
         except Exception:
             logger.exception(f"Error processing the mask of layer {layer_id}")
             continue

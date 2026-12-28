@@ -44,9 +44,17 @@ def stored_blocks_box(
     )
 
 
+# The init colour of a layer mask that shows the layer: the only one seen
+# (#233), and the one compared with CSP.
+WHITE_INIT_COLOR = 0xFFFFFFFF
+
+
 def process_layer_blocks(
-    blocks: List[Tuple[int, bytes]], offscreen: pd.Series
+    blocks: List[Tuple[int, bytes]], offscreen: pd.Series, mask: bool = False
 ) -> np.ndarray:
+    """The image of ``offscreen`` from its stored ``blocks``. A ``.clip`` keeps
+    only the blocks with content: the rest is 0, or, for a ``mask`` whose init
+    colour is white, 255 (CSP shows the layer there, #233)."""
     attr_ds, num_cols, num_rows = _block_grid(offscreen)
 
     block_width = attr_ds.block_width
@@ -55,8 +63,10 @@ def process_layer_blocks(
     num_channels = attr_ds.num_channels
 
     if num_channels == 0:
-        buffer = np.zeros(
-            (num_rows * block_height, num_cols * block_width), dtype=np.uint8
+        white = attr_ds.has_init_color and attr_ds.init_color == WHITE_INIT_COLOR
+        fill = 255 if mask and white else 0
+        buffer = np.full(
+            (num_rows * block_height, num_cols * block_width), fill, dtype=np.uint8
         )
     else:
         buffer = np.zeros(
