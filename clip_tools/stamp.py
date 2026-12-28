@@ -946,9 +946,10 @@ positions the grain saturates less, so the share is of a wider spacing
 the stamps are actually spaced out (0.37). One stamp per canvas pixel
 needs a size-dependent share (0.82× at size 3, 0.99× at 6 and 12).
 
-Type-1 brushes keep one stamp per path sample: a size-12.6 paper brush
-built up this way kept only 0.75× of its ground-truth ink, against 0.99×
-per sample. (Rewriting the type-2 brush's column to 1 or 3 did not change
+Type-1 tips build up too, at their own spacing (``STAMP_INTERVAL_TYPE``),
+except the textured pencils of ``PER_SAMPLE_TEXTURE_COMPOSITE``: a size-12.6
+paper brush of that kind built up at 0.7 kept only 0.75× of its
+ground-truth ink, against 0.99× per sample. (Rewriting the type-2 brush's column to 1 or 3 did not change
 CSP's output, so the column may stand in for another setting.) Thin tips
 (ThicknessBase < 1) of other types keep their own spacing."""
 
@@ -980,6 +981,54 @@ pencil tip re-converted at ThicknessBase 0.5 / 0.7 / 0.85 came out at
 0.95-0.97x of CSP's ink built up this way, and 0.63-0.71x drawn as a thin
 tip (``thin_tip_mask`` and dense stamping), a soft line without CSP's solid
 core. The thin-tip handling was measured on types 1 and 3."""
+
+STAMP_INTERVAL_TYPE = 1
+"""``BrushStyle.AutoIntervalType`` of the shaped tips that are, like type 2
+(``AUTO_INTERVAL_SIZE``), built up in proportion to their size, at
+``SHAPED_TYPE1_STAMP_INTERVAL``. Full-width tips only: thin ones
+(ThicknessBase < 1) keep ``thin_tip_mask``.
+
+Stamped once per path sample instead, a tip thinned by the pen pressure
+covered each pixel fewer times and its line came out light: one layer of
+pencil strokes (size 5, size following a pressure curve down to 0.05),
+re-converted by CSP with the paper texture off, kept 0.80x of CSP's ink,
+and 0.77 / 0.85 / 0.93 / 1.02x as the size curve was rewritten to let the
+tips get less thin. Built up per size, the same files came out at
+0.97-1.05x with the mean difference to CSP down from 0.48-0.88 to
+0.40-0.52. The tips fitted here and in ``SHAPED_TYPE1_STAMP_INTERVAL``
+also thin with a thickness curve; the build-up spacing follows their
+unsquashed size."""
+
+PER_SAMPLE_TEXTURE_COMPOSITE = 1
+"""``TextureComposite`` of the type-1 tips that keep one stamp per path
+sample. The paper-texture loss of shaped strokes (the ``shaped`` branch of
+the texture pass in ``render_vector_line_stamp``) was fitted on such
+pencils (texture density 0.89) stamped per sample, and the pair matches
+CSP: built up per size, ten cells of one file came out 1.11-1.15x of
+their ground-truth ink, against 0.95-1.0x per sample."""
+
+SHAPED_TYPE1_STAMP_INTERVAL = 0.4
+"""``SHAPED_STAMP_INTERVAL`` of ``STAMP_INTERVAL_TYPE`` tips. Fitted on the
+files in ``STAMP_INTERVAL_TYPE`` without the paper texture (0.45 left them
+at 0.93-1.01x, 0.4 at 0.97-1.05x) and on two LO correction layers of
+another file whose type-1 pencil has no texture (GT mean difference
+0.19 / 0.13 at main, 0.16 / 0.10 at 0.4, 0.23 / 0.15 at 0.5)."""
+
+TEXTURE_ON = 0x1
+"""``TextureFlag`` bit that turns the paper texture on: CSP draws no grain
+for a brush whose flag has it cleared, ``TexturePattern`` set or not
+(a layer of textured pencil strokes re-converted with the flag at 272
+matched the render with the texture density at 0). Every textured brush
+in the files seen has the bit set."""
+
+
+def paper_texture(brush: BrushStyle, pattern_images) -> Optional[np.ndarray]:
+    """The brush's paper-texture tile, or ``None`` when it has none or its
+    ``TextureFlag`` turns it off (``TEXTURE_ON``)."""
+    if not brush.texture_flag & TEXTURE_ON:
+        return None
+    return pattern_images.get(brush.texture_pattern) if brush.texture_pattern else None
+
 
 PATTERN_STAMP_OFFSET_PX = 0.3
 """CSP places a shaped (pattern-image) stamp about 0.3 canvas px right of

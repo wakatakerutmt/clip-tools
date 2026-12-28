@@ -20,6 +20,7 @@ from clip_tools.brush_pattern import (
 )
 from clip_tools.stamp import (
     ERASE_COMPOSITE_MODE,
+    paper_texture,
     composite_q15_alpha_onto,
     disc_alpha_into,
     erase_alpha_onto,
@@ -85,9 +86,7 @@ def render_spray_stroke(
     # reference to a pattern image; the grain modulates per-pixel coverage
     # as ``strength = (strength * tex_density_q15) >> 15``. Applied to the
     # stroke alpha plane at composite time.
-    secondary_tex: Optional[np.ndarray] = None
-    if brush.texture_pattern and brush.texture_pattern in pattern_images:
-        secondary_tex = pattern_images[brush.texture_pattern]
+    secondary_tex = paper_texture(brush, pattern_images)
 
     # Spray brushes typically reference multiple pattern bitmaps and cycle
     # among them per stamp for visual variety. The cycling mode lives in

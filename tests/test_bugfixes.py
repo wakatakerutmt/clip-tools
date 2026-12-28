@@ -879,6 +879,84 @@ def test_shaped_stroke_ink_grows_with_size_at_the_same_peak(monkeypatch):
     assert peak6 == pytest.approx(peak2, abs=0.05)
 
 
+def test_a_type1_shaped_line_builds_up_in_proportion_to_its_size(monkeypatch):
+    # CSP builds full-width AutoIntervalType-1 tips up per size too
+    # (STAMP_INTERVAL_TYPE): a pencil whose size follows the pen pressure
+    # kept 0.77-0.93x of CSP's ink where its thinned stamps were laid once
+    # per path sample, since a small stamp covers each pixel fewer times.
+    def render(size):
+        a = (
+            _render_shaped(
+                monkeypatch,
+                SQUARE_NIB,
+                _mk_single_stamp_stroke(
+                    brush_size=size, points=[(20.0 + i, 50.0) for i in range(61)]
+                ),
+                canvas=(100, 100),
+                interval_base=1.0,
+                flow_base=0.1,
+                auto_interval_type=1,
+            )[..., 3]
+            / 255.0
+        )
+        return float(a[:, 30:70].sum()), float(a[:, 30:70].max())
+
+    ink2, peak2 = render(4.0)
+    ink6, peak6 = render(12.0)
+    assert ink6 / ink2 == pytest.approx(3.0, rel=0.15)
+    assert peak6 == pytest.approx(peak2, abs=0.05)
+
+
+def test_a_type1_pencil_with_a_composite1_texture_keeps_per_sample_stamps(
+    monkeypatch,
+):
+    # The shaped texture loss was fitted on such pencils stamped once per
+    # path sample (PER_SAMPLE_TEXTURE_COMPOSITE); built up per size they
+    # came out 1.11-1.15x of their ground-truth ink.
+    grain = np.full((16, 16), 200, dtype=np.uint8)
+
+    def render(auto_interval_type, composite):
+        return _render_shaped(
+            monkeypatch,
+            SQUARE_NIB,
+            _mk_single_stamp_stroke(
+                brush_size=4.0, points=[(20.0 + i, 30.0) for i in range(61)]
+            ),
+            grain_tex=grain,
+            interval_base=1.0,
+            flow_base=0.1,
+            texture_density_base=0.89,
+            texture_composite=composite,
+            auto_interval_type=auto_interval_type,
+        )
+
+    np.testing.assert_array_equal(render(1, 1), render(0, 1))
+    assert not np.array_equal(render(1, 4), render(0, 4))
+
+
+def test_a_texture_switched_off_by_its_flag_draws_no_grain(monkeypatch):
+    # CSP draws no grain for a brush whose TextureFlag has bit 0 cleared,
+    # even with a TexturePattern (TEXTURE_ON).
+    grain = np.tile(np.array([[0, 255], [255, 0]], dtype=np.uint8), (8, 8))
+
+    def render(**fields):
+        return _render_shaped(
+            monkeypatch,
+            SQUARE_NIB,
+            _mk_single_stamp_stroke(
+                brush_size=8.0, points=[(20.0 + i, 30.0) for i in range(61)]
+            ),
+            interval_base=1.0,
+            **fields,
+        )
+
+    plain = render()
+    off = render(grain_tex=grain, texture_flag=0x110)
+    on = render(grain_tex=grain, texture_flag=0x111)
+    np.testing.assert_array_equal(off, plain)
+    assert not np.array_equal(on, plain)
+
+
 def _type2_line(monkeypatch, **brush_fields):
     a = (
         _render_shaped(

@@ -256,6 +256,11 @@ class BrushStyle:
     # multiply until they are measured.
     texture_composite: int = 0
 
+    # ``TextureFlag`` bits: bit 0 turns the paper texture on
+    # (``stamp.TEXTURE_ON``). 0x100 lays it on every stamp instead of on the
+    # finished stroke and 0x10 deepens it; neither is modeled yet.
+    texture_flag: int = 1
+
     # Per-stamp rotation inside spray. Bit 7 of ``rotation_effector_in_spray``
     # gates the per-stamp jitter RNG draw; ``rotation_random_in_spray`` is
     # the jitter amplitude.
@@ -338,6 +343,7 @@ class BrushStyle:
             spray_density_effector=as_effector("SprayDensityEffector"),
             style_flag=as_int("StyleFlag"),
             texture_composite=as_int("TextureComposite"),
+            texture_flag=as_int("TextureFlag", 1) if "TextureFlag" in row.index else 1,
             sub_color_effector=as_effector("SubColorEffector"),
             hue_change_effector=as_effector("HueChangeEffector"),
             saturation_change_effector=as_effector("SaturationChangeEffector"),
