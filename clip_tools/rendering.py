@@ -40,6 +40,10 @@ from clip_tools.stamp import (
     PLAIN_TIP_INTERVAL_TYPE,
     plain_tip_size,
     SHAPED_STAMP_INTERVAL,
+    SHAPED_TYPE1_STAMP_INTERVAL,
+    PER_SAMPLE_TEXTURE_COMPOSITE,
+    STAMP_INTERVAL_TYPE,
+    paper_texture,
     SOFT_DISC_MIN_STEP_PX,
     TEXTURE_DENSITY_GAIN,
     accumulating_soft_disc_tip,
@@ -515,8 +519,7 @@ def render_vector_line_stamp(
             use_analytic_disc
             and stroke_accumulate_over
             and brush.texture_composite == 0
-            and bool(brush.texture_pattern)
-            and brush.texture_pattern in pattern_images
+            and paper_texture(brush, pattern_images) is not None
         )
         hard_aa_disc = (
             use_analytic_disc and brush.hardness >= 0.9 and brush.anti_alias != 0
@@ -550,8 +553,24 @@ def render_vector_line_stamp(
         }
 
         # Type-2 shaped tips build up in proportion to their size, thin
-        # ones too (AUTO_INTERVAL_SIZE).
-        size_build_up = shaped and brush.auto_interval_type == AUTO_INTERVAL_SIZE
+        # ones too (AUTO_INTERVAL_SIZE); full-width type-1 tips as well, at
+        # their own spacing (STAMP_INTERVAL_TYPE).
+        size_build_up = shaped and (
+            brush.auto_interval_type == AUTO_INTERVAL_SIZE
+            or (
+                brush.auto_interval_type == STAMP_INTERVAL_TYPE
+                and brush.thickness_base >= 1.0
+                and not (
+                    brush.texture_composite == PER_SAMPLE_TEXTURE_COMPOSITE
+                    and paper_texture(brush, pattern_images) is not None
+                )
+            )
+        )
+        build_up_interval = (
+            SHAPED_TYPE1_STAMP_INTERVAL
+            if brush.auto_interval_type == STAMP_INTERVAL_TYPE
+            else SHAPED_STAMP_INTERVAL
+        )
         # Other thin shaped tips (ThicknessBase < 1) need stamps closer than
         # their squashed width, not one per path sample.
         dense_shaped = shaped and not size_build_up and brush.thickness_base < 1.0
@@ -801,7 +820,7 @@ def render_vector_line_stamp(
             if size_build_up:
                 rate = 1.0 - (1.0 - rate) ** SHAPED_FLOW_EXPONENT
                 rate = min(rate, SHAPED_BUILD_UP_RATE_MAX)
-                spacing = max(1.0, size * brush.interval_base * SHAPED_STAMP_INTERVAL)
+                spacing = max(1.0, size * brush.interval_base * build_up_interval)
                 rate = 1.0 - (1.0 - rate) ** (stamp_step(size) / spacing)
             cx = (s.x + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[0]
             cy = (s.y + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[1]
@@ -967,9 +986,8 @@ def render_vector_line_stamp(
         # Texture and composite only the parts of the bbox that carry ink: a
         # long diagonal line's bbox is mostly empty, and the grain lookup
         # and the compositing cost as much per empty pixel as per inked one.
-        tex = None
-        if brush.texture_pattern and brush.texture_pattern in pattern_images:
-            tex = pattern_images[brush.texture_pattern]
+        tex = paper_texture(brush, pattern_images)
+        if tex is not None:
             bright = (
                 brush.texture_brightness
                 if hasattr(brush, "texture_brightness")
