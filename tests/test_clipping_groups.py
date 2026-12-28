@@ -329,13 +329,12 @@ def test_clipping_group_unchecked_group_base_drops_the_clipped_layer(field, valu
     assert alpha[5, 5, 0] == 0.0
 
 
-@pytest.mark.parametrize("use_color", [1, 0])
-def test_clipping_group_light_table_reference_base_drops_the_clipped_layer(
-    use_color,
-):
-    """A light-table reference cel (a nested cel folder CSP shows tinted)
-    is not a clipping base in CSP's export: the clipped layer is dropped
-    (#107)."""
+def test_clipping_group_light_table_reference_base_clips_like_any_folder():
+    """A cel folder registered to a light table (nested in a cel, with a
+    ``linklayerid``) is a clipping base like any NORMAL, opaque folder, and
+    it is not tinted with the canvas's onion-skin colour: CSP's export kept its own
+    colour where nothing was clipped onto it, and drew the clipped layer
+    where one was (#237)."""
     from clip_tools.composite.compositor import composite
 
     grp = group_base_with_clipped_red()
@@ -347,13 +346,14 @@ def test_clipping_group_light_table_reference_base_drops_the_clipped_layer(
         b"\x01\x01\x01\x08typename\x06\x00"
         b"\x01\x0blinklayerid\x06\x01$9cf8ee5e8a-9f4a-fab7-311f-6ce38cec6f"
     )
-    base._canvas_record = types.SimpleNamespace(
-        onion_skin_use_color=use_color, onion_skin_behind_color=(0, 255, 0)
-    )
     color, _shape, alpha = composite(grp)
     assert alpha[15, 15, 0] > 0.9
-    assert color[15, 15, 0] < 0.1, color[15, 15]  # no red, tinted or not
+    assert color[15, 15, 0] > 0.9 and color[15, 15, 1] < 0.1, color[15, 15]  # red
     assert alpha[5, 5, 0] == 0.0
+
+    grp._children = [base]  # nothing clipped onto it: its own blue, no tint
+    color, _shape, alpha = composite(grp)
+    assert color[15, 15, 2] > 0.9 and color[15, 15, 1] < 0.1, color[15, 15]
 
 
 def test_clipping_group_group_base_recolours_source_atop():

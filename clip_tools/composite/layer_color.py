@@ -1,96 +1,14 @@
 """Colours CSP gives a whole layer rather than its pixels: the layer color
-(レイヤーカラー), the light-table tint of a reference cel, and the paper
-layer's flat fill."""
+(レイヤーカラー) and the paper layer's flat fill.
+
+CSP's export does not tint a cel registered to a light table: a nested cel
+folder that looks tinted is coloured by a layer clipped onto it (#237)."""
 
 from __future__ import annotations
 
-import re
 from typing import Optional, Tuple
 
 import numpy as np
-
-from clip_tools.composite.leaf import is_group
-from clip_tools.structs.blob_parsers import parse_light_table_info
-
-_CEL_NAME_PREFIX = re.compile(r"^\d")
-
-
-def _is_nested_cel_reference(layer) -> bool:
-    """A CSP cel ("1", "9", "11a", etc.) nested INSIDE another cel is the
-    CSP data shape for a light-table reference — an animation cel that
-    displays the content of another cel for tracing. These are the layers
-    CSP tints with the onion-skin color.
-
-    Top-level cels (child of a letter group like ``A`` / ``B``) carry
-    `light_table_info` too, but as *metadata about their own references*,
-    not as content to be tinted. Those render normally.
-
-    Heuristic: this layer is a folder, and both it and its parent have
-    cel-style names (match ``_CEL_NAME_PREFIX`` = starts with a digit). A
-    raster layer named like a cel inside a cel (a drawing copied in at a low
-    opacity to trace over) is part of the cel's own drawing: CSP does not tint
-    it (checked against CSP's export, #107).
-    """
-    if not is_group(layer):
-        return False
-    name = getattr(layer, "name", None)
-    if not name or not _CEL_NAME_PREFIX.match(name):
-        return False
-    parent = getattr(layer, "parent", None)
-    if parent is None:
-        return False
-    pname = getattr(parent, "name", None)
-    if not pname or not _CEL_NAME_PREFIX.match(pname):
-        return False
-    return True
-
-
-def is_light_table_reference(layer) -> bool:
-    """True for a nested cel folder registered to a light table: it carries
-    ``light_table_info`` that links to a reference layer. CSP also writes a
-    light_table_info record on ordinary cels that are not registered to any
-    light table: it then has no ``linklayerid``, so a non-empty blob is not
-    enough."""
-    lti_bytes = getattr(getattr(layer, "metadata", None), "light_table_info", None)
-    if not lti_bytes:
-        return False
-    info = parse_light_table_info(lti_bytes)
-    if info is None or not info.link_layer_id:
-        return False
-    return _is_nested_cel_reference(layer)
-
-
-def onion_skin_tint(layer) -> Optional[Tuple[float, float, float]]:
-    """Return the CSP onion-skin/light-table tint color for ``layer`` as
-    float32 RGB (0..1), or ``None`` if no tint applies.
-
-    Preconditions:
-    - layer carries ``light_table_info`` metadata (CSP's marker for the
-      light-table / onion-skin feature) that links to a reference layer
-      (non-empty ``link_layer_id``)
-    - the canvas has ``OnionSkinUseColor=1`` (feature left on by the user)
-    - layer is a *nested cel reference* (see ``_is_nested_cel_reference``):
-      a cel folder whose parent is also a cel. Top-level cels carry
-      ``light_table_info`` too, but as config about their own references
-      rather than content to be tinted — CSP does not tint those.
-
-    The color is the canvas-level ``OnionSkinBehindColor*`` triple;
-    Front/Behind differentiation would require timeline state clip-tools
-    doesn't carry yet, so Behind — the color CSP shows for previous-frame
-    references and the only one the Issue #61 regression exercises — is
-    used as the default (Issue #61 Phase A).
-    """
-    if not is_light_table_reference(layer):
-        return None
-    canvas = getattr(layer, "_canvas_record", None)
-    if canvas is None:
-        return None
-    if int(getattr(canvas, "onion_skin_use_color", 0) or 0) != 1:
-        return None
-    rgb = getattr(canvas, "onion_skin_behind_color", None)
-    if not rgb or len(rgb) != 3:
-        return None
-    return (rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0)
 
 
 def layer_color_rgb(
