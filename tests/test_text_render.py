@@ -168,7 +168,7 @@ def test_render_text_puts_each_line_in_its_own_band():
 
 @needs_font
 def test_special_window_is_outlined_text_in_the_font_style_colour():
-    img = render_text("ep#13", _attrs(window=TextWindowType.SPECIAL), CANVAS)
+    img = render_text("ab#12", _attrs(window=TextWindowType.SPECIAL), CANVAS)
     solid = img[img[..., 3] == 255][:, :3]
     # White glyphs (the font style colour, not TLV 34's red) in a black edge.
     assert (solid.min(axis=1) == 255).sum() > 20

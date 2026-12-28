@@ -1,12 +1,12 @@
 """Regression tests for compositor correctness fixes.
 
-Two bugs were reported together by a downstream (kakidashi-kun #89) when the
+Two bugs were reported together by a downstream user when the
 PSD and CLIP export routes disagreed on an identical fixture:
 
 1. ``ClipLayer.children_ids`` used to return children in SQLite row order,
    which only coincidentally matches CSP's stack order for some groups.
    For groups where the raw row order was reversed vs. the real stack,
-   kakidashi-kun's ``work_folder_papers`` layer (e.g. ``paper_yellow``)
+   a downstream paper layer
    was composited on top of the cel instead of under it.
 
 2. ``solid_fill_rgba`` used to treat any layer with
@@ -217,7 +217,7 @@ def _mk_brush(flow_effector):
 
 
 def test_implicit_pressure_flow_detected_when_flags_bit0_only():
-    # Y4 sen's actual FlowEffector: 4-byte blob 00 00 00 01. parsed to
+    # A downstream line brush's actual FlowEffector: 4-byte blob 00 00 00 01. parsed to
     # BrushEffector(flags=1, every modulator None). This is the pattern
     # that must trigger implicit pressure-flow modulation.
     eff = BrushEffector(flags=0x1, pressure=None, velocity=None, smooth=None)
@@ -309,7 +309,7 @@ def test_stamp_dimensions_elliptical_uses_thickness_as_aspect_ratio():
 
 
 def test_stamp_dimensions_shaped_brush_ignores_thickness_scaling():
-    # kakidashi-kun #84: shaped hatching brush 10949's actual params —
+    # A downstream shaped hatching brush's actual params —
     # brush_size=3, anti_alias=2, pattern_style=16 (texture-based),
     # thickness_base=0.01. The old path applied thickness^(1/3) = 0.2154
     # here, collapsing stamp_long from 6px to 1.3px. The fix: for shaped
@@ -376,12 +376,12 @@ def test_stamp_size_multiplies_its_four_documented_factors():
 
 
 def test_stamp_size_ignores_brush_texture_scale():
-    # kakidashi-kun #84 continuation: brush.texture_scale is CSP's
+    # brush.texture_scale is CSP's
     # secondary canvas-grain tile scale, not a per-stamp nib scale. The
     # old code path multiplied it into the stamp size, which collapsed
     # strokes for brushes whose author had tuned down the canvas grain
-    # — most severely brush id 10948 with texture_scale=0.25 (Y4 LOSS
-    # sen) whose 2.4 px stamps dropped to 0.6 px (sub-pixel, zeroed by
+    # — most severely a brush with texture_scale=0.25 (a LOSS
+    # line) whose 2.4 px stamps dropped to 0.6 px (sub-pixel, zeroed by
     # the supersample reduce, line disappeared from output).
     low = _mk_size_brush(texture_scale=0.25)
     quarter = _mk_size_brush(texture_scale=0.28)
@@ -411,7 +411,7 @@ def test_stamp_alpha_multiplies_the_three_base_factors():
 
 # ---------------------------------------------------------------------------
 # multiply_alpha_onto: per-stroke MULTIPLY composite for composite_mode=2
-# (clip-tools fork #44, LOSA/A2 sen over-darkness)
+# (clip-tools fork #44, line-layer over-darkness)
 # ---------------------------------------------------------------------------
 
 
@@ -498,7 +498,7 @@ def test_multiply_alpha_onto_alpha_channel_follows_source_over():
 
 # ---------------------------------------------------------------------------
 # sample_paper_grain_patch: per-pixel paper-grain modulation for line_stamp
-# path (clip-tools fork #44 Phase 2, kakidashi-kun #84 continuation)
+# path (clip-tools fork #44 Phase 2)
 # ---------------------------------------------------------------------------
 
 
@@ -1284,11 +1284,11 @@ def test_tilt_only_thickness_effector_squashes_the_tip():
 
 
 def test_erase_brush_lays_down_no_color():
-    # Regression (kakidashi-kun #96 Y4 LOSS/A2 nuri 眼下の黒):
+    # Regression (a dark mark under an eye in a LOSS paint layer):
     # CSP's CompositeMode 27 is the "Erase" brush — it reduces dst alpha
     # by the stamp's src alpha without laying down any color. Drawn as
-    # standard OVER, it painted its authoring color (brush 10951 in Y4
-    # LOSS/A2 nuri uses (43, 52, 51) with very low hardness) as a visible
+    # standard OVER, it painted its authoring color (a LOSS paint brush
+    # uses (43, 52, 51) with very low hardness) as a visible
     # dark mark CSP's own output never shows. On an empty layer the
     # destination-out composite (#89, tests/test_erase_stroke.py) leaves
     # nothing.
@@ -1312,7 +1312,7 @@ def test_erase_brush_lays_down_no_color():
 
 
 def test_ss_reduce_preserves_edge_color_at_low_alpha():
-    # Regression (kakidashi-kun #96 Y4 LOSS/A2, user-reported "縁に黒"):
+    # Regression (dark edges around a LOSS paint stroke):
     # the supersample-reduce step used to average ``buf`` in straight-RGB
     # space, so a single painted sub-pixel surrounded by three never-
     # painted neighbors (RGB=0, A=0) averaged its RGB channels toward
@@ -1374,8 +1374,8 @@ def test_ss_reduce_preserves_edge_color_at_low_alpha():
 #   meta.layer_offset_x = 110, meta.layer_offset_y = -12
 #   meta.layer_render_offscr_offset_x = -110 (negates layer_offset_x)
 #   attr.general_offset_x = 263
-#   raster shape (h=2304, w=2560)
-#   canvas (h=2150, w=2338) — raster strictly larger
+#   raster shape (h=2150, w=2400)
+#   canvas (h=2000, w=2200) — raster strictly larger
 
 
 def _mk_text_layer_shim(
@@ -1384,8 +1384,8 @@ def _mk_text_layer_shim(
     render_offscr_xy=(-110, 12),
     draw_to_render_offscreen_type=40.0,
     general_offset_xy=(263, 175),
-    raster_shape=(2304, 2560, 4),
-    canvas_hw=(2150, 2338),
+    raster_shape=(2150, 2400, 4),
+    canvas_hw=(2000, 2200),
     layer_id=81,
 ):
     meta = types.SimpleNamespace(
@@ -1434,7 +1434,7 @@ def test_bbox_text_layer_canvas_sized_raster_uses_offsets():
     a wider fix would need a fixture that proves it with pixel-level parity.
     """
     shim = _mk_text_layer_shim(
-        raster_shape=(2150, 2338, 4),  # canvas size exactly → not offscreen
+        raster_shape=(2000, 2200, 4),  # canvas size exactly → not offscreen
     )
     bbox = ClipLayer.bbox.fget(shim)
     assert bbox[0] == 2 * 110 + 263, f"canvas-raster text layer offset: {bbox}"
@@ -1454,10 +1454,10 @@ def test_bbox_text_layer_offscreen_when_only_one_axis_larger():
     """A raster that is larger than canvas on only one axis still counts as
     offscreen (CSP may pad one dimension when text runs wide)."""
     # Wider only
-    shim = _mk_text_layer_shim(raster_shape=(2150, 3000, 4))
+    shim = _mk_text_layer_shim(raster_shape=(2000, 3000, 4))
     assert ClipLayer.bbox.fget(shim) == (0, 0, 0, 0)
     # Taller only
-    shim = _mk_text_layer_shim(raster_shape=(3000, 2338, 4))
+    shim = _mk_text_layer_shim(raster_shape=(3000, 2200, 4))
     assert ClipLayer.bbox.fget(shim) == (0, 0, 0, 0)
 
 
@@ -1466,13 +1466,13 @@ def _mk_non_text_shim(
     layer_offset_xy=(-7, -56),
     render_offscr_xy=(7, 56),
     draw_to_render_offscreen_type=10.0,
-    raster_shape=(2150, 2338, 4),
-    canvas_hw=(2150, 2338),
+    raster_shape=(2000, 2200, 4),
+    canvas_hw=(2000, 2200),
     layer_id=616,
 ):
     """Shim for a non-text raster layer (Issue #56 fixtures).
 
-    Defaults reproduce Y4_13_302_GSA_systemtest's ``BG/atari`` raster:
+    Defaults reproduce a downstream background raster:
     canvas-sized raster, symmetric (-7, +7) / (-56, +56) offsets, and a
     non-None ``draw_to_render_offscreen_type``.
     """
@@ -1505,15 +1505,15 @@ def _mk_non_text_shim(
 # already been refreshed and both ``layer_offset_x/y`` AND
 # ``layer_render_offscr_offset_x/y`` live inside it at canvas coordinates.
 # The pre-fix code added ``layer_offset_x`` a second time, producing a net
-# non-zero shift (e.g. -7, -56 for Y4 BG/atari) that leaked a double
-# version of the text and flare band through the BG_Book composite.
+# non-zero shift (e.g. -7, -56 for a background layer) that leaked a double
+# version of the text and flare band through the background composite.
 
 
 def test_bbox_non_text_refreshed_offscreen_returns_zero_offset():
     """Issue #56: a non-text raster with ``draw_to_render_offscreen_type``
     set has the offsets already baked into its pixels — bbox must be (0,0).
 
-    Mirrors Y4_13_302_GSA_systemtest's ``BG_Book/BG/atari`` layer.
+    Mirrors a downstream background raster layer.
     """
     shim = _mk_non_text_shim()
     bbox = ClipLayer.bbox.fget(shim)
@@ -1527,14 +1527,14 @@ def test_bbox_non_text_dirty_offscreen_still_applies_offsets():
     been refreshed — ``layer_offset_x/y`` + ``layer_render_offscr_offset_x/y``
     still live outside the raster and both must be applied.
 
-    Mirrors Y4_13_302_GSA_systemtest's ``BG_Book/BG/bg`` layer (raster
-    2560x2816, canvas 2338x2150, both offsets contribute to -256/-256).
+    Mirrors a downstream background layer whose raster is larger than the
+    canvas (both offsets contribute to -256/-256).
     """
     shim = _mk_non_text_shim(
         layer_offset_xy=(-10, -170),
         render_offscr_xy=(-246, -86),
         draw_to_render_offscreen_type=None,
-        raster_shape=(2560, 2816, 4),
+        raster_shape=(2400, 2700, 4),
     )
     bbox = ClipLayer.bbox.fget(shim)
     assert bbox == (-256, -256, 0, 0), bbox
@@ -1560,7 +1560,7 @@ def test_bbox_vector_layer_is_canvas_placed_even_with_dirty_offscreen():
         layer_offset_xy=(0, -6),
         render_offscr_xy=(0, 0),
         draw_to_render_offscreen_type=None,
-        raster_shape=(2150, 2338, 4),
+        raster_shape=(2000, 2200, 4),
     )
     shim._raster[shim.layer_id].type = "vector"
     assert ClipLayer.bbox.fget(shim) == (0, 0, 0, 0)
@@ -1572,8 +1572,8 @@ def test_offscreen_text_raster_placed_at_identity_end_to_end():
 
     Catches regressions anywhere along the pipeline from ``ClipLayer.bbox``
     through ``bbox[:2]`` → ``place_raster_on_canvas(offset_xy=bbox[:2])``,
-    not just the bbox formula pinned by the unit tests above. Mirrors the
-    Y4_13_302 / ep#13 fixture: a raster whose shape exceeds canvas, with
+    not just the bbox formula pinned by the unit tests above. Mirrors a
+    downstream text layer: a raster whose shape exceeds canvas, with
     text pre-baked at absolute canvas coordinates. The pre-fix formula
     would place a raster-local (400, 200) pixel at canvas (883, 351)
     instead of the expected (400, 200).
@@ -2098,10 +2098,10 @@ def test_a_hidden_clipped_layer_does_not_change_how_the_others_draw():
 # Two bugs with the straight multiply_alpha_onto path for soft-pen MULTIPLY
 # brushes (composite_mode=2 + hardness<0.1):
 #   (1) Color loss: MULTIPLY on the transparent stroke buffer zeros RGB
-#       regardless of brush color (dst=0 → dst*anything=0), so Y4's cyan
+#       regardless of brush color (dst=0 → dst*anything=0), so cyan
 #       strokes (113,198,210) rendered as pure black.
 #   (2) OVER-saturation: soft discs with brush_size/interval overlap heavily,
-#       stroke_alpha saturates to ≈1.0, layer composite on paper_yellow
+#       stroke_alpha saturates to ≈1.0, layer composite on a paper layer
 #       collapses to pitch black instead of GT's faint translucent ink.
 # Fix: soft-pen profile swaps MULTIPLY for OVER (color preserved); (2) is
 # fixed at the source — these pens keep the MAX of their stamps within a
@@ -2110,7 +2110,7 @@ def test_a_hidden_clipped_layer_does_not_change_how_the_others_draw():
 
 
 def _soft_pen_multiply_brush() -> object:
-    """Y4 GSA/A/1/line profile (brushes 10678/10790/11445 et al)."""
+    """A downstream GSA line soft-pen profile."""
     return types.SimpleNamespace(
         composite_mode=2,
         hardness=0.01,
@@ -2218,7 +2218,7 @@ def test_soft_pen_multiply_cascade_depth_1_damps_scale():
 
 
 def test_soft_pen_multiply_cascade_depth_2_damps_twice():
-    """Depth=2 (two MULTIPLY ancestors, Y4 LOSS case) applies damping squared."""
+    """Depth=2 (two MULTIPLY ancestors, as under LOSS/A) applies damping squared."""
     from clip_tools.stamp import (
         SOFT_PEN_MULTIPLY_CASCADE_DAMPING,
         soft_pen_multiply_or_fallback,
