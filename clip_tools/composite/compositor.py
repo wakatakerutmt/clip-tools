@@ -19,8 +19,6 @@ from clip_tools.composite.blend import BLEND_FUNC, normal
 from clip_tools.composite.edge import edge_cover_on_canvas, under_edge
 from clip_tools.composite.layer_color import (
     apply_layer_color,
-    is_light_table_reference,
-    onion_skin_tint,
     paper_color_rgb,
     solid_fill_rgba,
 )
@@ -625,17 +623,7 @@ class Compositor:
             nested=nested,
         ).source()
         box = (box[0] + top, box[1] + left, box[2] + top, box[3] + left)
-        # CSP light-table / onion-skin tint for the WHOLE group output when
-        # the group itself is marked (``light_table_info``). CSP flattens
-        # these folders to a baked tinted raster at PSD export time; we
-        # reproduce the same by overriding the composited RGB channels
-        # with the tint color, preserving the group's own shape/alpha.
-        tint = onion_skin_tint(group)
-        if tint is not None:
-            color = np.broadcast_to(
-                np.asarray(tint, dtype=np.float32), color.shape
-            ).copy()
-        elif child_isolated:
+        if child_isolated:
             # A folder's layer color recolours everything drawn in it, as a
             # leaf's does its own pixels (checked against CSP flatten export).
             # A pass-through folder's colour also holds its backdrop, so it
@@ -871,11 +859,8 @@ def _blend_mode(layer) -> LayerComposite:
 def _clips_by_folder_alpha(compositor, folder) -> bool:
     """Whether the layers clipped onto ``folder`` are masked by its
     composited alpha. Only the shape checked against CSP's export (#107): a
-    NORMAL, fully opaque folder. A light-table reference cel is shown apart
-    from the drawing and CSP draws nothing clipped onto it. Otherwise the
-    clipped layers are dropped, as before."""
+    NORMAL, fully opaque folder, a cel registered to a light table included
+    (#237). Otherwise the clipped layers are dropped, as before."""
     return (
-        _blend_mode(folder) == LayerComposite.NORMAL
-        and _stored_opacity(folder) >= 255
-        and not is_light_table_reference(folder)
+        _blend_mode(folder) == LayerComposite.NORMAL and _stored_opacity(folder) >= 255
     )

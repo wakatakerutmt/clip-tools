@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import types
 
 import pandas as pd
 import pytest
@@ -111,94 +110,6 @@ def test_canvas_record_onion_skin_normalizes_uint32_to_byte():
     assert canvas.onion_skin_use_color == 1
     assert canvas.onion_skin_behind_color == (255, 0, 0)
     assert canvas.onion_skin_front_color == (0, 0, 255)
-
-
-def test_onion_skin_tint_fires_only_for_nested_cel_reference():
-    """``onion_skin_tint`` returns a tint only for a layer that is a cel
-    whose parent is also a cel — the shape CSP uses for light-table
-    references. A top-level cel (parent = letter group ``A``) does NOT get
-    a tint even though it carries ``light_table_info`` (that blob is
-    reference *config*, not tinted content)."""
-    from clip_tools.composite.layer_color import onion_skin_tint
-
-    canvas = types.SimpleNamespace(
-        onion_skin_use_color=1,
-        onion_skin_behind_color=(255, 0, 0),
-    )
-    # Minimal blob registered to a reference layer (non-empty linklayerid).
-    lti_blob = (
-        b"\x01\x01\x01\x08typename\x06\x00"
-        b"\x01\x0blinklayerid\x06\x01$9cf8ee5e8a-9f4a-fab7-311f-6ce38cec6f"
-    )
-
-    # Nested cel folder (parent is also a cel): tint fires.
-    parent_cel = types.SimpleNamespace(name="9")
-    nested = types.SimpleNamespace(
-        name="11",
-        parent=parent_cel,
-        metadata=types.SimpleNamespace(light_table_info=lti_blob, layer_folder=17),
-        _canvas_record=canvas,
-    )
-    tint = onion_skin_tint(nested)
-    assert tint == (1.0, 0.0, 0.0)
-
-    # A raster layer named like a cel inside a cel (a drawing copied in to
-    # trace over): CSP does not tint it (#107).
-    nested_raster = types.SimpleNamespace(
-        name="2",
-        parent=parent_cel,
-        metadata=types.SimpleNamespace(light_table_info=lti_blob, layer_folder=0),
-        _canvas_record=canvas,
-    )
-    assert onion_skin_tint(nested_raster) is None
-
-    # Top-level cel (parent is letter group "A"): no tint.
-    letter_group = types.SimpleNamespace(name="A")
-    top_cel = types.SimpleNamespace(
-        name="9",
-        parent=letter_group,
-        metadata=types.SimpleNamespace(light_table_info=lti_blob, layer_folder=17),
-        _canvas_record=canvas,
-    )
-    assert onion_skin_tint(top_cel) is None
-
-    # Layer without light_table_info: no tint even if nested.
-    no_lti = types.SimpleNamespace(
-        name="11",
-        parent=parent_cel,
-        metadata=types.SimpleNamespace(light_table_info=None, layer_folder=17),
-        _canvas_record=canvas,
-    )
-    assert onion_skin_tint(no_lti) is None
-
-    # light_table_info present but not linked to any reference layer (CSP
-    # writes this on ordinary cels): no tint even if nested.
-    for unlinked_blob in (
-        b"\x01\x01\x01\x08typename\x06\x00",
-        b"\x01\x01\x01\x08typename\x06\x00\x01\x0blinklayerid\x06\x00",
-    ):
-        unlinked = types.SimpleNamespace(
-            name="11",
-            parent=parent_cel,
-            metadata=types.SimpleNamespace(
-                light_table_info=unlinked_blob, layer_folder=17
-            ),
-            _canvas_record=canvas,
-        )
-        assert onion_skin_tint(unlinked) is None
-
-    # Canvas with OnionSkinUseColor=0: no tint.
-    canvas_off = types.SimpleNamespace(
-        onion_skin_use_color=0,
-        onion_skin_behind_color=(255, 0, 0),
-    )
-    disabled = types.SimpleNamespace(
-        name="11",
-        parent=parent_cel,
-        metadata=types.SimpleNamespace(light_table_info=lti_blob, layer_folder=17),
-        _canvas_record=canvas_off,
-    )
-    assert onion_skin_tint(disabled) is None
 
 
 def test_canvas_time_lapse_columns_are_ignored():
