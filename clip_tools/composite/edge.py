@@ -19,11 +19,16 @@ from clip_tools.composite.placement import place_raster_on_canvas
 #   pixel with any alpha, which reaches further the more opaque it is, and the
 #   border fades out over 1 / 0.6 px: coverage is
 #   ``0.6 * (width + 0.9 + 0.9 * that pixel's alpha - distance)``. Taking the
-#   most coverage over all nearby pixels, or ignoring faint ones, fits worse
+#   most coverage over all nearby pixels, or ignoring faint ones, fits worse.
+#   Fitted on antialiased lines, whose nearest pixel is never opaque: next to
+#   an opaque pixel (an aliased edge) the border fades twice as fast around
+#   the same half-covered distance (#243, fitted on CSP's export; a mean
+#   coverage error of 0.084 -> 0.070 there, the antialiased lines unchanged)
 _EDGE_REACH = 1.5
 EDGE_NEW_REACH = 0.9
 EDGE_NEW_ALPHA_REACH = 0.9
 EDGE_NEW_SLOPE = 0.6
+EDGE_NEW_HARD_STEEPEN = 2.0
 
 
 def edge_reach(new_render: bool) -> float:
@@ -58,7 +63,9 @@ def edge_coverage(
     )
     nearest = np.concatenate(([0.0], alpha[y0:y1, x0:x1][outside == 0]))[label]
     reach = EDGE_NEW_REACH + EDGE_NEW_ALPHA_REACH * nearest
-    cover[y0:y1, x0:x1] = np.clip(EDGE_NEW_SLOPE * (width + reach - dist), 0.0, 1.0)
+    soft = EDGE_NEW_SLOPE * (width + reach - dist)
+    hard = 0.5 + EDGE_NEW_HARD_STEEPEN * (soft - 0.5)
+    cover[y0:y1, x0:x1] = np.clip(np.where(nearest >= 1.0, hard, soft), 0.0, 1.0)
     cover[y0:y1, x0:x1][outside == 0] = 1.0
     return cover
 
