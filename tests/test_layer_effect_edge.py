@@ -110,21 +110,23 @@ def test_edge_coverage_reaches_width_plus_reach():
 def test_new_render_coverage_fades_from_every_pixel_with_alpha():
     """A newer CSP (``LayerEffectEdgeNewRender`` = 1, #112) measures from every
     pixel with any alpha, reaches further from opaque ones, and fades out over
-    1 / 0.6 px: coverage is ``0.6 * (width + 0.9 + 0.9 * alpha - distance)``."""
+    1 / 0.6 px: coverage is ``0.6 * (width + 0.9 + 0.9 * alpha - distance)``.
+    Next to an opaque pixel it fades twice as fast around the same half (#243)."""
     # the opaque pixel comes first by rows, the faint one first by columns
     alpha = np.zeros((3, 30), np.float32)
     alpha[0, 20] = 1.0
     alpha[2, 5] = 0.1  # ignored by the older border (alpha < 0.5)
     cover = edge_coverage(alpha, 2.0, new_render=True)
     assert cover[0, 18:23].tolist() == [1.0] * 5  # 0.6 * (3.8 - 2) > 1
-    assert cover[0, 17] == pytest.approx(0.6 * 0.8)  # 3 px from the opaque pixel
+    # 3 px from the opaque pixel: 0.6 * 0.8 = 0.48, steepened around 0.5
+    assert cover[0, 17] == pytest.approx(0.5 + 2 * (0.6 * 0.8 - 0.5))
     assert cover[0, 16] == 0.0
     assert cover[2, 4:7].tolist() == [1.0] * 3  # 0.6 * (2.99 - 1) > 1
     assert cover[2, 3] == pytest.approx(0.6 * 0.99)
     assert cover[2, 2] == 0.0
     assert edge_coverage(alpha, 2.0)[2, :12].max() == 0.0
     # a diagonal neighbour: the exact distance sqrt(5), not the 5x5 mask's 2.197
-    assert cover[2, 19] == pytest.approx(0.6 * (3.8 - np.sqrt(5)), abs=1e-5)
+    assert cover[0, 4] == pytest.approx(0.6 * (2.99 - np.sqrt(5)), abs=1e-5)
 
 
 def make_layer(blob, rgba, folder=0, new_render=None):
@@ -227,3 +229,14 @@ def test_a_newer_csp_longer_trailer_reads_the_same():
         trailer=bytes.fromhex("0000000100000001000000c80000000100000001")
     )
     assert parse_layer_effect_info(newer) == parse_layer_effect_info(effect_blob())
+
+
+def test_a_new_render_border_fades_faster_next_to_an_opaque_pixel():
+    # An aliased edge (#243): twice the slope around the same half-covered
+    # distance; a pixel short of opaque keeps the soft border
+    alpha = np.zeros((1, 30), np.float32)
+    alpha[0, 5] = 1.0
+    alpha[0, 25] = 0.999
+    cover = edge_coverage(alpha, 2.0, new_render=True)
+    assert cover[0, 8] == pytest.approx(0.5 + 2 * (0.6 * (3.8 - 3) - 0.5))
+    assert cover[0, 22] == pytest.approx(0.6 * (2.9 + 0.9 * 0.999 - 3), abs=1e-5)
