@@ -213,3 +213,35 @@ def test_unstored_blocks_stay_0(init_color, mask):
     )
     plane = process_layer_blocks([], off, mask=mask)
     assert (plane == 0).all()
+
+
+def test_a_mask_moved_only_in_its_offscreen_is_read():
+    dfs, clip_data = mask_tables()
+    dfs["Layer"]["LayerMaskOffscrOffsetY"] = -256
+    assert 7 in layer_masks(clip_data, dfs)
+
+
+def test_a_mask_starts_at_its_offscreen_offset():
+    # The plane's top-left is at the offset on the canvas, as a layer image is
+    # at LayerRenderOffscrOffset (CSP's export of one layer, #241)
+    dfs, _ = mask_tables()
+    dfs["Layer"]["LayerMaskOffscrOffsetX"] = -1
+    dfs["Layer"]["LayerMaskOffscrOffsetY"] = -2
+    plane = np.arange((H + 3) * (W + 2), dtype=np.uint8).reshape(H + 3, W + 2)
+    raster = leaf_raster()
+    attach_masks(raster, {7: plane}, dfs["Layer"], (H, W))
+    assert np.array_equal(raster[7].mask, plane[2 : 2 + H, 1 : 1 + W])
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "plane_size"),
+    [(1, 0, (H, W + 1)), (0, -2, (H + 1, W))],
+    ids=["starts inside the canvas", "ends inside the canvas"],
+)
+def test_a_mask_offscreen_that_does_not_cover_the_canvas_goes_nowhere(x, y, plane_size):
+    dfs, _ = mask_tables()
+    dfs["Layer"]["LayerMaskOffscrOffsetX"] = x
+    dfs["Layer"]["LayerMaskOffscrOffsetY"] = y
+    raster = leaf_raster()
+    attach_masks(raster, {7: np.full(plane_size, 255, np.uint8)}, dfs["Layer"], (H, W))
+    assert raster[7].mask is None

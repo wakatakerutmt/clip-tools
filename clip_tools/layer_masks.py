@@ -6,8 +6,11 @@ content, and CSP hides the layer where no block is stored (compared with
 CSP's export, #221). The mask is on while bit 1 of ``LayerVisibility`` is set:
 with it cleared, CSP draws the layer whole.
 
-Only a leaf's mask is drawn, and only with every offset 0; a folder's, and a
-moved layer's or mask's, stay unsupported (not compared with CSP).
+Only a leaf's mask is drawn, and only with every offset 0 but the mask
+offscreen's (``LayerMaskOffscrOffsetX/Y``): the mask plane then starts at that
+point of the canvas, as a layer image does at ``LayerRenderOffscrOffset*``
+(compared with CSP's export of one layer, #241). A folder's, and a moved
+layer's or mask's, stay unsupported (not compared with CSP).
 """
 
 from __future__ import annotations
@@ -28,26 +31,37 @@ logger = logging.getLogger(__name__)
 
 # the kinds of LayerEntry the compositor draws as a leaf (leaf_raster)
 _LEAF_TYPES = ("raster", "vector", "text", "gradient")
-_OFFSETS = (
+# A layer or mask moved by these is not drawn (not compared with CSP)
+_MOVED = (
     "LayerOffsetX",
     "LayerOffsetY",
     "LayerRenderOffscrOffsetX",
     "LayerRenderOffscrOffsetY",
     "LayerMaskOffsetX",
     "LayerMaskOffsetY",
-    "LayerMaskOffscrOffsetX",
-    "LayerMaskOffscrOffsetY",
 )
 
 
 def _drawn(row) -> bool:
     """Whether the mask of the Layer ``row`` is drawn: it is on, on a leaf,
-    and every offset is 0."""
+    and every offset but the mask offscreen's is 0."""
     return (
         bool(int(cell(row, "LayerVisibility", 0)) & LayerVisibilityBit.MASK_ON)
         and not int(cell(row, "LayerFolder", 0)) & LayerFolderBit.IS_FOLDER
-        and not any(cell(row, c, 0) for c in _OFFSETS)
+        and not any(cell(row, c, 0) for c in _MOVED)
     )
+
+
+def _on_canvas(
+    plane: np.ndarray, x: int, y: int, canvas_size: Tuple[int, int]
+) -> Optional[np.ndarray]:
+    """``plane`` placed with its top-left at canvas point (``x``, ``y``) and
+    cut to the canvas; None unless it covers the whole canvas (some planes
+    are padded to whole blocks; a smaller one stays unsupported)."""
+    height, width = canvas_size
+    if x > 0 or y > 0 or plane.shape[0] + y < height or plane.shape[1] + x < width:
+        return None
+    return plane[-y : height - y, -x : width - x]
 
 
 def layer_masks(
@@ -95,18 +109,23 @@ def attach_masks(
     canvas_size: Tuple[int, int],
 ) -> None:
     """Set each mask that is on on its leaf's image in ``raster`` (layer id →
-    LayerEntry). Only the mask of a layer with every offset 0, the case
-    compared with CSP: a moved layer or mask stays unsupported. A mask stored
-    at least the canvas's size (some are padded to whole blocks) is cut to
-    the canvas from its top-left; a smaller one stays unsupported."""
+    LayerEntry). Only the mask of a layer whose offsets are 0 but the mask
+    offscreen's, the cases compared with CSP: a moved layer or mask stays
+    unsupported. The plane starts at the mask offscreen's offset and is cut
+    to the canvas; one that does not cover the canvas stays unsupported."""
     rows = layer_df.set_index("MainId")
     for layer_id, plane in masks.items():
         entry = raster.get(layer_id)
         if entry is None or entry.type not in _LEAF_TYPES or layer_id not in rows.index:
             continue
         row = rows.loc[layer_id]
-        height, width = canvas_size
-        if not _drawn(row) or plane.shape[0] < height or plane.shape[1] < width:
+        if not _drawn(row):
             continue
-        # A mask may be stored padded to whole blocks: cut to the canvas
-        raster[layer_id] = dataclasses.replace(entry, mask=plane[:height, :width])
+        placed = _on_canvas(
+            plane,
+            int(cell(row, "LayerMaskOffscrOffsetX", 0)),
+            int(cell(row, "LayerMaskOffscrOffsetY", 0)),
+            canvas_size,
+        )
+        if placed is not None:
+            raster[layer_id] = dataclasses.replace(entry, mask=placed)
