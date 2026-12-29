@@ -6,11 +6,15 @@ content, and CSP hides the layer where no block is stored (compared with
 CSP's export, #221). The mask is on while bit 1 of ``LayerVisibility`` is set:
 with it cleared, CSP draws the layer whole.
 
-Only a leaf's mask is drawn, and only with every offset 0 but the mask
-offscreen's (``LayerMaskOffscrOffsetX/Y``): the mask plane then starts at that
-point of the canvas, as a layer image does at ``LayerRenderOffscrOffset*``
-(compared with CSP's export of one layer, #241). A folder's, and a moved
-layer's or mask's, stay unsupported (not compared with CSP).
+Only a leaf's mask is drawn, and only where it is not moved on the canvas:
+every offset but the mask offscreen's is 0, or, on a layer whose image is
+placed by its offsets (``DrawToRenderOffscreenType`` empty, ClipLayer.bbox),
+the layer's offset (``LayerOffset*``) and the mask's (``LayerMaskOffset*``)
+cancel out, as when the image was moved and the mask left where it was
+(compared with CSP's export, #241). The mask plane starts at the mask
+offscreen's offset (``LayerMaskOffscrOffsetX/Y``), as a layer image does at
+``LayerRenderOffscrOffset*`` (#241). A folder's, and a mask moved on the
+canvas, stay unsupported (not compared with CSP).
 """
 
 from __future__ import annotations
@@ -31,24 +35,29 @@ logger = logging.getLogger(__name__)
 
 # the kinds of LayerEntry the compositor draws as a leaf (leaf_raster)
 _LEAF_TYPES = ("raster", "vector", "text", "gradient")
-# A layer or mask moved by these is not drawn (not compared with CSP)
-_MOVED = (
-    "LayerOffsetX",
-    "LayerOffsetY",
-    "LayerRenderOffscrOffsetX",
-    "LayerRenderOffscrOffsetY",
-    "LayerMaskOffsetX",
-    "LayerMaskOffsetY",
-)
+
+
+def _still(row) -> bool:
+    """Whether the mask of the Layer ``row`` is not moved on the canvas, in the
+    cases compared with CSP (#241): every offset but the mask offscreen's 0, or
+    on an image placed by its offsets, the layer's and the mask's cancelling."""
+    columns = ("LayerOffset", "LayerRenderOffscrOffset", "LayerMaskOffset")
+    if not any(int(cell(row, f"{c}{a}", 0)) for c in columns for a in "XY"):
+        return True
+    return cell(row, "DrawToRenderOffscreenType") is None and all(
+        int(cell(row, f"LayerOffset{a}", 0)) + int(cell(row, f"LayerMaskOffset{a}", 0))
+        == 0
+        for a in "XY"
+    )
 
 
 def _drawn(row) -> bool:
     """Whether the mask of the Layer ``row`` is drawn: it is on, on a leaf,
-    and every offset but the mask offscreen's is 0."""
+    and not moved on the canvas (``_still``)."""
     return (
         bool(int(cell(row, "LayerVisibility", 0)) & LayerVisibilityBit.MASK_ON)
         and not int(cell(row, "LayerFolder", 0)) & LayerFolderBit.IS_FOLDER
-        and not any(cell(row, c, 0) for c in _MOVED)
+        and _still(row)
     )
 
 
@@ -70,7 +79,7 @@ def layer_masks(
     touched_layer_ids: Optional[Iterable[int]] = None,
 ) -> Dict[int, np.ndarray]:
     """The plane (uint8, the size its offscreen gives) of each mask that is
-    drawn (on, on a leaf, every offset 0), by layer id. Takes every mask's
+    drawn (on, on a leaf, not moved on the canvas), by layer id. Takes every mask's
     blocks out of ``clip_data``, drawn or not: nothing else reads them.
     Layers outside ``touched_layer_ids`` (when given) are skipped."""
     offscreens = dfs.get("Offscreen")
@@ -109,9 +118,8 @@ def attach_masks(
     canvas_size: Tuple[int, int],
 ) -> None:
     """Set each mask that is on on its leaf's image in ``raster`` (layer id →
-    LayerEntry). Only the mask of a layer whose offsets are 0 but the mask
-    offscreen's, the cases compared with CSP: a moved layer or mask stays
-    unsupported. The plane starts at the mask offscreen's offset and is cut
+    LayerEntry). Only a mask not moved on the canvas, the cases compared with
+    CSP: a moved one stays unsupported. The plane starts at the mask offscreen's offset and is cut
     to the canvas; one that does not cover the canvas stays unsupported."""
     rows = layer_df.set_index("MainId")
     for layer_id, plane in masks.items():

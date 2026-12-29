@@ -281,12 +281,12 @@ def test_a_mask_on_a_layer_with_no_images_is_reported():
     assert unsupported_features(layer) == [Feature.LAYER_MASK]
 
 
-def test_a_mask_on_a_layer_with_a_border_is_left_out_and_reported(monkeypatch):
-    # the フチ would follow the shape before the mask
+def test_a_mask_on_a_layer_with_a_border_is_drawn(monkeypatch):
+    # the mask hides the フチ too (#241)
     monkeypatch.setattr(leaf, "edge_effect", lambda layer: object())
     layer = masked_layer()
-    assert leaf_mask(layer) is None
-    assert Feature.LAYER_MASK in unsupported_features(layer)
+    assert leaf_mask(layer) is not None
+    assert Feature.LAYER_MASK not in unsupported_features(layer)
 
 
 def test_audio_layer_is_read(test000_clip):
