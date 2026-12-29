@@ -12,6 +12,7 @@ from clip_tools.processing import (
     augment_layer_df,
     build_external_id_map,
     drop_rulers,
+    drop_vectors_with_stored_images,
     dump_dfs_csv,
     process_clip_data,
     rasterize_vectors,
@@ -68,6 +69,7 @@ class ClipImage(ClipLayer):
             process_chunk_binary(clip_binary, canvas_size, external_id_map, brush_style)
         )
         drop_rulers(clip_data, dfs)
+        drop_vectors_with_stored_images(clip_data, dfs)
 
         for key, value in external_id_map.items():
             if not value.found:

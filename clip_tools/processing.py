@@ -151,6 +151,34 @@ def drop_rulers(clip_data: Dict[str, Any], dfs: Dict[str, pd.DataFrame]) -> None
             continue
 
 
+def drop_vectors_with_stored_images(
+    clip_data: Dict[str, Any], dfs: Dict[str, pd.DataFrame]
+) -> None:
+    """Remove from ``clip_data`` the strokes of the vector layers that keep a
+    stored image (``LayerRenderMipmap`` with blocks), so the stored image is
+    drawn in their place (#313). CSP exports a vector layer from that image and
+    does not redraw its strokes, even when the brush settings no longer match
+    them or ``DrawToRenderOffscreenType`` is empty. The image is placed like a
+    raster layer's, so a moved layer lands where CSP draws it. A vector layer
+    saved without blocks there is still drawn from its strokes."""
+    vectors, offscreens = dfs.get("VectorObjectList"), dfs.get("Offscreen")
+    if vectors is None or offscreens is None:
+        return
+    render = mipmap_offscreen_ids(dfs, "LayerRenderMipmap")
+    stored = {
+        int(layer_id)
+        for main_id, layer_id, key in zip(
+            offscreens["MainId"], offscreens["LayerId"], offscreens["BlockData"]
+        )
+        if int(main_id) in render
+        and isinstance(key, bytes)
+        and clip_data.get(key.decode("ascii", "replace"))
+    }
+    for layer_id, key in zip(vectors["LayerId"], vectors["VectorData"]):
+        if isinstance(key, bytes) and not pd.isna(layer_id) and int(layer_id) in stored:
+            clip_data.pop(key.decode("ascii", "replace"), None)
+
+
 def process_clip_data(
     name: str,
     clip_data: Dict[str, Union[Dict[int, bytes], np.ndarray]],
