@@ -78,15 +78,15 @@ def test_stamp_discs_elliptical_matches_disc_alpha_into(hardness, accumulate):
 def test_stale_kernel_module_falls_back_to_numpy(monkeypatch):
     # Without the batched kernels (missing or stale compiled module) a
     # shaped stroke renders the same through the numpy references.
-    from tests.test_bugfixes import SQUARE_NIB, _mk_single_stamp_stroke, _render_shaped
+    from tests.builders import SQUARE_NIB, mk_single_stamp_stroke, render_shaped
 
-    stroke = _mk_single_stamp_stroke(
+    stroke = mk_single_stamp_stroke(
         points=[(20.0 + i, 30.0 + i / 3) for i in range(60)]
     )
     kwargs = dict(interval_base=1.0, thickness_base=0.2)
-    with_kernel = _render_shaped(monkeypatch, SQUARE_NIB, stroke, **kwargs)
+    with_kernel = render_shaped(monkeypatch, SQUARE_NIB, stroke, **kwargs)
     monkeypatch.setattr(R, "_stamp_patterns_fast", None)
     monkeypatch.setattr(R, "_stamp_ellipses_fast", None)
-    without = _render_shaped(monkeypatch, SQUARE_NIB, stroke, **kwargs)
+    without = render_shaped(monkeypatch, SQUARE_NIB, stroke, **kwargs)
     assert with_kernel[..., 3].max() > 0
     assert np.abs(with_kernel.astype(int) - without.astype(int)).max() <= 1

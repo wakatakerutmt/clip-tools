@@ -8,9 +8,9 @@ single native pass. Scope is deliberately narrow:
 * NORMAL blend mode (``LayerComposite.NORMAL``)
 * non-knockout (``knockout=False``) — all CSP leaf layers currently
 
-Everything else (MULTIPLY/SCREEN/… blends, PASS_THROUGH knockout group
-nesting) stays on the numpy fallback by letting ``_apply_source``
-dispatch at the top of the function. The two paths remain
+Everything else (MULTIPLY/SCREEN/… blends, knockout) stays on the numpy
+expression, which ``_apply_source`` dispatches to. ``merge_transparent``
+merges the transparent rest of any source outside its box. The paths remain
 byte-equivalent because the kernel transcribes numpy's per-element
 expression order one-for-one (same ``*`` associativity, same float32
 intermediate rounding).
@@ -27,9 +27,9 @@ The numpy expression (specialized to NORMAL non-knockout) is:
 
 Shapes:
 * ``color_state`` (self._color):  (H, W, 3) float32  — mutated in place
-* ``shape_g``, ``alpha_g``, ``alpha_state``, ``alpha_0``, ``src_shape``,
-  ``src_alpha``:  (H, W, 1) float32
-* ``src_color``:  (H, W, 3) float32
+* ``shape_g``, ``alpha_g``, ``alpha_state``, ``alpha_0``:  (H, W, 1) float32
+* ``src_shape``, ``src_alpha``:  (h, w, 1) float32, the source's box
+* ``src_color``:  (h, w, 3) float32
 
 ``alpha_state`` is mutated so the caller does not need to assign the
 new value; ``shape_g`` and ``alpha_g`` are mutated too.
@@ -37,8 +37,109 @@ new value; ``shape_g`` and ``alpha_g`` are mutated too.
 
 import numpy as np
 cimport numpy as cnp
+from libc.math cimport rintf
 
 ctypedef cnp.float32_t f32_t
+ctypedef cnp.uint8_t u8_t
+
+
+def merge_transparent(
+    cnp.ndarray[f32_t, ndim=3] color_state,
+    cnp.ndarray[f32_t, ndim=3] alpha_g,
+    cnp.ndarray[f32_t, ndim=3] alpha_state,
+    cnp.ndarray[f32_t, ndim=3] alpha_0,
+    Py_ssize_t r_top,
+    Py_ssize_t r_left,
+    Py_ssize_t r_bottom,
+    Py_ssize_t r_right,
+    Py_ssize_t hole_top,
+    Py_ssize_t hole_left,
+    Py_ssize_t hole_bottom,
+    Py_ssize_t hole_right,
+):
+    """Merge a transparent source (shape and alpha 0) over the region
+    ``(r_top, r_left, r_bottom, r_right)``, except the hole, where the
+    caller merges the real source.
+
+    Any blend mode's expression in ``_apply_source`` (non-knockout) reduces
+    there to ``color' = clip(alpha_prev * color / alpha')``, shape and alpha
+    unchanged, as long as the blend function is finite: each dropped term
+    is an exact +0. It is not the identity in float32 (``a * c / a`` misses
+    ``c`` by one ULP for about one value in ten), so it is not skipped.
+
+    Outside the region it changes nothing when the region holds every pixel
+    whose alpha is strictly between 0 and 1: where alpha is 1 it gives
+    ``clip(c)``, and the colour is already in [0, 1]; where it is 0 it gives
+    1, which the colour already is once any source has been merged.
+
+    Returns the box of the visited pixels left strictly between 0 and 1
+    (``(0, 0, 0, 0)`` when none).
+    """
+    cdef Py_ssize_t h = color_state.shape[0]
+    cdef Py_ssize_t w = color_state.shape[1]
+    if (
+        r_top < 0 or r_left < 0 or r_bottom > h or r_right > w
+        or alpha_g.shape[0] != h or alpha_g.shape[1] != w
+        or alpha_state.shape[0] != h or alpha_state.shape[1] != w
+        or alpha_0.shape[0] != h or alpha_0.shape[1] != w
+    ):
+        raise ValueError("region does not fit the state")
+    cdef Py_ssize_t py, px, x0, x1
+    cdef Py_ssize_t p_top = h, p_left = w, p_bottom = 0, p_right = 0
+    cdef f32_t a_prev, a0, ag, a_new, t_a0_ag, out_r, out_g, out_b
+    cdef f32_t one = <f32_t>1.0
+    cdef f32_t zero = <f32_t>0.0
+    for py in range(r_top, r_bottom):
+        if hole_top <= py < hole_bottom:
+            x0 = hole_left
+            x1 = hole_right
+        else:
+            x0 = x1 = r_right
+        for px in range(r_left, r_right):
+            if x0 <= px < x1:
+                continue
+            a_prev = alpha_state[py, px, 0]
+            a0 = alpha_0[py, px, 0]
+            ag = alpha_g[py, px, 0]
+            t_a0_ag = a0 * ag
+            a_new = a0 + ag
+            a_new = a_new - t_a0_ag
+            if a_new == zero:
+                out_r = one
+                out_g = one
+                out_b = one
+            else:
+                out_r = (a_prev * color_state[py, px, 0]) / a_new
+                out_g = (a_prev * color_state[py, px, 1]) / a_new
+                out_b = (a_prev * color_state[py, px, 2]) / a_new
+                if out_r < zero:
+                    out_r = zero
+                elif out_r > one:
+                    out_r = one
+                if out_g < zero:
+                    out_g = zero
+                elif out_g > one:
+                    out_g = one
+                if out_b < zero:
+                    out_b = zero
+                elif out_b > one:
+                    out_b = one
+            color_state[py, px, 0] = out_r
+            color_state[py, px, 1] = out_g
+            color_state[py, px, 2] = out_b
+            alpha_state[py, px, 0] = a_new
+            if zero < a_new < one:
+                if py < p_top:
+                    p_top = py
+                if py >= p_bottom:
+                    p_bottom = py + 1
+                if px < p_left:
+                    p_left = px
+                if px >= p_right:
+                    p_right = px + 1
+    if p_bottom == 0:
+        return (0, 0, 0, 0)
+    return (p_top, p_left, p_bottom, p_right)
 
 
 def apply_source_normal(
@@ -50,16 +151,34 @@ def apply_source_normal(
     cnp.ndarray[f32_t, ndim=3] src_color,
     cnp.ndarray[f32_t, ndim=3] src_shape,
     cnp.ndarray[f32_t, ndim=3] src_alpha,
+    Py_ssize_t top,
+    Py_ssize_t left,
 ):
     """Inner kernel for NORMAL + non-knockout path of ``_apply_source``.
 
-    Caller guarantees shapes match and ``blend_mode == NORMAL``,
-    ``knockout == False``. On return, ``color_state``, ``shape_g``,
-    ``alpha_g`` and ``alpha_state`` reflect the post-apply state.
+    Caller guarantees ``blend_mode == NORMAL``, ``knockout == False``. The
+    source covers the box of its own size at ``(top, left)`` of the state,
+    and only that box is merged (``merge_transparent`` does the rest). On
+    return, ``color_state``, ``shape_g``, ``alpha_g`` and ``alpha_state``
+    reflect the post-apply state there. Returns the box of the pixels it
+    left with alpha strictly between 0 and 1 (``(0, 0, 0, 0)`` when none).
     """
     cdef Py_ssize_t h = color_state.shape[0]
     cdef Py_ssize_t w = color_state.shape[1]
-    cdef Py_ssize_t py, px
+    cdef Py_ssize_t bh = src_shape.shape[0]
+    cdef Py_ssize_t bw = src_shape.shape[1]
+    cdef Py_ssize_t py, px, sy, sx
+    cdef Py_ssize_t p_top = h, p_left = w, p_bottom = 0, p_right = 0
+    if (
+        top < 0 or left < 0 or top + bh > h or left + bw > w
+        or src_alpha.shape[0] != bh or src_alpha.shape[1] != bw
+        or src_color.shape[0] != bh or src_color.shape[1] != bw
+        or shape_g.shape[0] != h or shape_g.shape[1] != w
+        or alpha_g.shape[0] != h or alpha_g.shape[1] != w
+        or alpha_state.shape[0] != h or alpha_state.shape[1] != w
+        or alpha_0.shape[0] != h or alpha_0.shape[1] != w
+    ):
+        raise ValueError("source box does not fit the state")
 
     cdef f32_t s, a_src, a_prev, a0, sg, ag
     cdef f32_t cr, cg, cb
@@ -84,14 +203,16 @@ def apply_source_normal(
     cdef f32_t one = <f32_t>1.0
     cdef f32_t zero = <f32_t>0.0
 
-    for py in range(h):
-        for px in range(w):
+    for sy in range(bh):
+        py = sy + top
+        for sx in range(bw):
+            px = sx + left
             # Read inputs for this pixel.
-            s = src_shape[py, px, 0]
-            a_src = src_alpha[py, px, 0]
-            cr = src_color[py, px, 0]
-            cg = src_color[py, px, 1]
-            cb = src_color[py, px, 2]
+            s = src_shape[sy, sx, 0]
+            a_src = src_alpha[sy, sx, 0]
+            cr = src_color[sy, sx, 0]
+            cg = src_color[sy, sx, 1]
+            cb = src_color[sy, sx, 2]
 
             sg = shape_g[py, px, 0]
             ag = alpha_g[py, px, 0]
@@ -196,6 +317,19 @@ def apply_source_normal(
             shape_g[py, px, 0] = sg_new
             alpha_g[py, px, 0] = ag_new
             alpha_state[py, px, 0] = a_new
+            if zero < a_new < one:
+                if py < p_top:
+                    p_top = py
+                if py >= p_bottom:
+                    p_bottom = py + 1
+                if px < p_left:
+                    p_left = px
+                if px >= p_right:
+                    p_right = px + 1
+
+    if p_bottom == 0:
+        return (0, 0, 0, 0)
+    return (p_top, p_left, p_bottom, p_right)
 
 
 def finalize_color(
@@ -297,4 +431,51 @@ def finalize_color(
             out[py, px, 1] = vg
             out[py, px, 2] = vb
 
+    return out
+
+
+cdef inline u8_t _to_u8(f32_t v) noexcept nogil:
+    # numpy: multiply by 255 in float32, clip to [0, 255], rint (half to
+    # even), astype(uint8). ``not (v > 0)`` sends NaN to 0 as numpy's cast
+    # does on the supported platforms.
+    cdef f32_t scaled = v * <f32_t>255.0
+    if not (scaled > <f32_t>0.0):
+        return 0
+    if scaled > <f32_t>255.0:
+        return 255
+    return <u8_t>rintf(scaled)
+
+
+def to_rgba8(
+    cnp.ndarray[f32_t, ndim=3] color,
+    cnp.ndarray[f32_t, ndim=3] alpha,
+):
+    """``(H, W, 4)`` uint8 RGBA from float32 ``color`` (H, W, 3) and
+    ``alpha`` (H, W, 1) in one pass. Replaces the numpy expression
+
+        rgba = concatenate([color, alpha], axis=2)
+        rint(clip(rgba * 255, 0, 255)).astype(uint8)
+
+    which goes over the image five times (#213).
+    """
+    cdef Py_ssize_t h = color.shape[0]
+    cdef Py_ssize_t w = color.shape[1]
+    cdef Py_ssize_t py, px
+    if (
+        color.shape[2] != 3
+        or alpha.shape[0] != h
+        or alpha.shape[1] != w
+        or alpha.shape[2] != 1
+    ):
+        raise ValueError(
+            f"color {np.shape(color)} and alpha {np.shape(alpha)} do not match"
+        )
+    cdef cnp.ndarray[u8_t, ndim=3] out = np.empty((h, w, 4), dtype=np.uint8)
+
+    for py in range(h):
+        for px in range(w):
+            out[py, px, 0] = _to_u8(color[py, px, 0])
+            out[py, px, 1] = _to_u8(color[py, px, 1])
+            out[py, px, 2] = _to_u8(color[py, px, 2])
+            out[py, px, 3] = _to_u8(alpha[py, px, 0])
     return out

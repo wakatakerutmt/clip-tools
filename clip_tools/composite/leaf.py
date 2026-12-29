@@ -17,6 +17,7 @@ from clip_tools.structs.blob_parsers import EdgeEffect, parse_layer_effect_info
 from clip_tools.structs.resizable_image_attributes import (
     process_resizable_image_attributes,
 )
+from clip_tools.types import LayerEntry, drawn_box
 
 
 def flag_on(meta, attr: str) -> bool:
@@ -31,9 +32,37 @@ def is_group(layer) -> bool:
 def leaf_raster(layer) -> Optional[np.ndarray]:
     """Return the leaf raster for ``layer`` as a numpy ndarray (RGBA uint8)."""
     entry = layer._raster.get(layer.layer_id)
-    if entry is not None and entry.type in ("raster", "vector", "text"):
+    if entry is not None and entry.type in ("raster", "vector", "text", "gradient"):
         return entry.image
     return None
+
+
+def leaf_mask(layer) -> Optional[np.ndarray]:
+    """The leaf's layer mask on the canvas (uint8, 255 shows) while it is on
+    (clip_tools.layer_masks, #221). It hides the layer's フチ too, the フチ
+    drawn around the unmasked shape (compared with CSP's export, #241). None
+    when it has none, and when the layer's image is moved: by keyframes, or as
+    an image material. These were not compared with CSP: the mask stays where
+    it is while the image moves."""
+    raster = getattr(layer, "_raster", None)
+    entry = raster.get(layer.layer_id) if raster is not None else None
+    mask = getattr(entry, "mask", None)
+    if mask is None or (
+        entry.offset is not None
+        or entry.original
+        or image_material_transform(layer) is not None
+    ):
+        return None
+    return mask
+
+
+def leaf_drawn_box(layer) -> Optional[Tuple[int, int, int, int]]:
+    """Where in its raster (``leaf_raster``) the leaf draws: ``drawn_box``,
+    kept with a parsed layer image."""
+    entry = layer._raster.get(layer.layer_id)
+    if isinstance(entry, LayerEntry):
+        return entry.drawn_box
+    return drawn_box(entry.image)
 
 
 def edge_effect(layer) -> Optional[EdgeEffect]:

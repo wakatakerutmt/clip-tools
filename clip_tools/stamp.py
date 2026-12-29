@@ -47,9 +47,10 @@ def disc_alpha_into(
     opacity: float,
     accumulate: bool = False,
     cap: float = 1.0,
-) -> None:
+) -> Optional[Tuple[slice, slice]]:
     """Accumulate an analytic elliptical soft stamp into an alpha buffer using
-    MAX (not over-composite), or with ``accumulate`` toward ``cap``.
+    MAX (not over-composite), or with ``accumulate`` toward ``cap``. Returns
+    the (rows, columns) box it wrote, or None when the stamp is off the buffer.
 
     Separate x/y radii + rotation support chisel / brush-tip brushes where
     ``ThicknessBase`` is an aspect ratio (short-axis / long-axis) and
@@ -71,7 +72,7 @@ def disc_alpha_into(
     dx1 = min(alpha_buf.shape[1], x1)
     dy1 = min(alpha_buf.shape[0], y1)
     if dx1 <= dx0 or dy1 <= dy0:
-        return
+        return None
     # World-coords relative to stamp center.
     yy = np.arange(dy0, dy1) + 0.5 - cy
     xx = np.arange(dx0, dx1) + 0.5 - cx
@@ -127,6 +128,7 @@ def disc_alpha_into(
         # Hard brushes: overlapping stamps form a single silhouette via MAX
         # (avoids per-stamp AA boundaries in the interior).
         np.maximum(region, src_a, out=region)
+    return slice(dy0, dy1), slice(dx0, dx1)
 
 
 def compute_stamp_dimensions(
@@ -180,10 +182,10 @@ def compute_stamp_size(
     canvas grain on:
 
     - Shaped hatching brushes with ``texture_scale=0.28`` had their 6px
-      stamp drop to ~1.7px (kakidashi-kun #84, LOSS/A2 nuri over-collapse
+      stamp drop to ~1.7px (a LOSS paint layer's over-collapse
       masked by compensating errors).
-    - A standard pen whose brush carried any canvas texture (e.g. brush
-      id 10948, ``texture_scale=0.25``) had 2.4px stamps drop to 0.6px
+    - A standard pen whose brush carried any canvas texture (e.g. one with
+      ``texture_scale=0.25``) had 2.4px stamps drop to 0.6px
       sub-pixel, which the supersample reduce then zeroed — the line
       disappeared entirely from the rendered output.
 
@@ -329,7 +331,7 @@ def has_implicit_pressure_flow(brush: BrushStyle) -> bool:
     overlapping sub-unity stamps build up alpha gradually). Without
     this treatment, a hard pen with low-pressure samples (typical
     artist input ~0.2-0.5) renders as a fully-opaque silhouette
-    (kakidashi-kun #81: Y4 sen had 17,681 alpha=255 pixels vs 183 in
+    (a downstream line layer had about 100 times as many alpha=255 pixels as
     the matching PSD raster — PSD matches CSP output).
 
     Returns True only when the FlowEffector has flags bit 0 set AND no
@@ -402,9 +404,10 @@ lines build up past CSP's peak (a pixel collects more AA coverage than
 CSP's stamps give it). 0.65 with ``ACCUMULATING_HARD_DISC_RENDER_DIAMETERS``
 puts the line peak on CSP's for straight lines at pressures 0.5–1.0 and
 for the strokes of a real file redrawn at a fixed pressure (0.358 vs
-0.359 at 0.7, measured before the 6.3 px and wider entries of that table
-were refitted; the refit left those 0.7 strokes' width and ink within
-0.1%); 0.5 matches the ink better but drops the peak to 0.33."""
+0.359 at 0.7, measured with the table's earlier 6.3 px and wider
+entries; those entries now take ``HARD_DISC_RENDER_DIAMETERS``' values,
+which widen the line, and were checked against CSP's exports at this
+rate); 0.5 matches the ink better but drops the peak to 0.33."""
 
 
 def phased_stamp_samples(
@@ -480,7 +483,18 @@ opacity-curve value), clamped to 1. Measured by re-converting a file with
 the opacity curve flattened to 0.1 / 0.25 / 0.5 / 0.75 and the stroke
 opacity at 0.8 and 1.0: the rendered line peak was 1.49 × the product in
 every case (0.118 / 0.298 / 0.596 / 0.894 at 0.8; 0.745 for 0.5 at 1.0),
-with and without the paper texture."""
+with and without the paper texture. Those were brushes with a pressure
+opacity curve. A hard pen without one (hardness 1.0, its opacity the stroke
+opacity alone) peaked at the stroke opacity itself, 127 / 255 at opacity
+0.5, so a hard disc (``HARD_CEILING_MIN_HARDNESS`` or more) without the
+curve gets no gain. A soft one without the curve (hardness 0.6, stroke
+opacity 0.7) kept the gain: its light lines matched CSP's own layer pixels
+with it and nearly vanished without."""
+
+HARD_CEILING_MIN_HARDNESS = 0.9
+"""Hardness from which a disc without a pressure opacity curve levels off
+at the stroke opacity (see ``OPACITY_CEILING_GAIN``); the same line between
+hard and soft discs as the renderer's."""
 
 SHAPED_OPACITY_CEILING_GAIN = 1.0
 """Shaped (pattern-image) strokes level off at the stroke opacity × the
@@ -499,6 +513,43 @@ moving a pixel ``rate × (ceiling − alpha)``) scaled the whole line: the
 pencil strokes at stroke opacity 0.9 in one key-animation layer carried
 0.80x of CSP's own layer pixels against 0.98x for opacity 1.0, and
 1.00x / 0.97x clamped."""
+
+PLAIN_TIP_INTERVAL_TYPE = 3
+PLAIN_TIP_FULL_WIDTH_PX = 1.8
+PLAIN_TIP_SATURATION_PX = 0.27
+"""An image tip of ``AutoIntervalType`` 3 (not squashed thin) is drawn at
+least ``PLAIN_TIP_FULL_WIDTH_PX × (1 − exp(−size / PLAIN_TIP_SATURATION_PX))``
+across, unsquashed (see ``plain_tip_size``). Below about 1.8 px this floor
+is what is drawn; above it the tip's own size and thickness take over
+without a step, as the floor levels off. No CSP line wider than 2 px was
+measured with such a tip.
+
+The width was 2.8 while these tips were stamped once per path sample.
+Laid between path samples too (see ``render_vector_line_stamp``), 1.8
+put the ink of eight pencil layers at 0.94-1.03× CSP's (1.03-1.16×
+before) and their mean difference from CSP's pixels at 0.13-0.15
+(0.15-0.18 before); 1.9 and 2.0 were within 2% of it, 1.6 8% worse.
+
+Measured on a pencil whose size curve takes the tip to 0.05-2 px, over
+about 9,000 cross-sections of its lines in CSP's export: the ink across
+the line levels off at about 1.55 above 0.6 px and falls off below it,
+as ``1.55 × (1 − exp(−size / 0.27))``. The tip's thickness (0.68-1.36
+there) did not show in CSP's lines. Drawn this way the ink is 0.93-1.08×
+CSP's from 0.15 px up (0.73× below). Drawn at its own size the tip gave
+0.53× CSP's ink; at least 1 px and 1 px wider, 1.6× on the lightest
+strokes and 0.74× at 0.6-1 px. Type 1 tips are left at their size: grown,
+lines of 3-8 px drawn with them came out wider and darker than CSP's."""
+
+
+def plain_tip_size(size: float, ss: int) -> float:
+    """Size, in supersampled px, a plain image tip of ``size`` is drawn at
+    (see ``PLAIN_TIP_FULL_WIDTH_PX``)."""
+    return (
+        PLAIN_TIP_FULL_WIDTH_PX
+        * (1.0 - math.exp(-size / ss / PLAIN_TIP_SATURATION_PX))
+        * ss
+    )
+
 
 ROTATION_PEN_AZIMUTH = 0x10
 """``BrushStyle.RotationEffector`` bit that turns each stamp by the pen
@@ -571,19 +622,18 @@ less ink in CSP (6.3 px: 4.83 / 4.43 / 4.18 px of ink per px of length
 for levels 1 / 2 / 3); below 2.5 px the levels agree."""
 
 ACCUMULATING_HARD_DISC_RENDER_DIAMETERS: Dict[int, Tuple[float, ...]] = {
-    1: (0.0, 0.76, 1.218, 1.753, 2.863, 4.159, 5.45, 6.40, 8.85, 11.2),
-    2: (0.0, 0.76, 1.218, 1.753, 2.629, 3.625, 4.984, 5.998, 8.486, 10.858),
-    3: (0.0, 0.76, 1.218, 1.753, 2.629, 3.615, 4.700, 5.624, 8.161, 10.555),
+    1: (0.0, 0.76, 1.218, 1.753, 2.863, 4.159, 5.38, 6.68, 9.25, 11.8),
+    2: (0.0, 0.76, 1.218, 1.753, 2.629, 3.625, 4.92, 6.26, 8.87, 11.44),
+    3: (0.0, 0.76, 1.218, 1.753, 2.629, 3.615, 4.64, 5.87, 8.53, 11.12),
 }
 """``HARD_DISC_RENDER_DIAMETERS`` for accumulating hard disc strokes, whose
 stamps ``phased_stamp_samples`` lays at ``HARD_DISC_STAMP_RATE``. Level 1
 up to 5.04 is refitted so constant-pressure lines (pressures 0.2–1.0,
-sizes 1–8) carry CSP's ink with those stamps. From 6.3 on it is fitted on
-CSP re-conversions of a real pencil layer's strokes pinned to pressures
-0.7–0.95 (lines 4.7–10.7 px wide), which the earlier entries drew
-4–11% wider than CSP over the whole line, not only at the edge; 12.6 lies
-just past those lines and is set to keep their width ratio. Levels 2
-and 3 keep their ratio to level 1 in ``HARD_DISC_RENDER_DIAMETERS``."""
+sizes 1–8) carry CSP's ink with those stamps. From 6.3 on the entries are
+``HARD_DISC_RENDER_DIAMETERS``' own: CSP's lines of an untextured pen
+(nominal 8–14 px, stroke opacity 0.5) came out 0.35–0.63 px wider than
+the narrower entries fitted on one textured pencil drew them, and these
+values matched both that pen and the pencil's file better."""
 
 
 def stroke_opacity_ceiling(
@@ -598,13 +648,14 @@ def stroke_opacity_ceiling(
     CSP treats the OpacityEffector output as a ceiling on how far the
     stroke's flow can build up, not as a per-stamp flow: a stroke whose
     opacity curve is flat at ``a`` renders at a fixed level however many
-    stamps overlap (see ``OPACITY_CEILING_GAIN``).
+    stamps overlap (see ``OPACITY_CEILING_GAIN``). A hard disc without a
+    pressure opacity curve levels off at the stroke opacity, with no gain.
     """
-    curve = (
-        apply_effector(brush.opacity_effector, 1.0, cp, effector_curves)
-        if has_pressure_opacity_curve(brush)
-        else 1.0
-    )
+    if not has_pressure_opacity_curve(brush):
+        if brush.hardness >= HARD_CEILING_MIN_HARDNESS:
+            return stroke_op
+        return gain * stroke_op
+    curve = apply_effector(brush.opacity_effector, 1.0, cp, effector_curves)
     return gain * stroke_op * curve
 
 
@@ -694,7 +745,7 @@ def composite_alpha_onto(
     been MAX-accumulated into ``stroke_alpha``."""
     if _composite_alpha_onto_fast is not None:
         # Single-pass native loop: ~6× faster than the numpy version on
-        # Y4 (6k calls × bbox-sized temporaries) and allocates no scratch.
+        # a large file (6k calls × bbox-sized temporaries) and allocates no scratch.
         _composite_alpha_onto_fast(
             buffer, stroke_alpha, color[0] / 255.0, color[1] / 255.0, color[2] / 255.0
         )
@@ -729,7 +780,7 @@ SOFT_PEN_MULTIPLY_HARDNESS_THRESHOLD = 0.1
 # amplify the stroke's colored contribution (CSP's layer blend math
 # with a non-black source intensifies hue on each cascade). Scale
 # ``stroke_alpha`` by this factor per MULTIPLY ancestor to counter the
-# amplification and keep colored strokes (e.g. Y4 LOSS/A2 cyan) at
+# amplification and keep colored strokes (e.g. a cyan LOSS line) at
 # roughly the GT-measured saturation level.
 SOFT_PEN_MULTIPLY_CASCADE_DAMPING = 0.7
 
@@ -768,8 +819,8 @@ def soft_pen_multiply_or_fallback(
        ``multiply_alpha_onto`` computes
        ``out_rgb = dst_rgb * (1 - a*(1-src_rgb))``, so with ``dst_rgb=0``
        the result is ``0 * anything = 0`` regardless of ``src_rgb``. Any
-       non-black brush ink (Y4's cyan soft-pen ``(113, 198, 210)`` is a
-       known example, ~80 strokes across brushes 10764/11460/11523) was
+       non-black brush ink (a cyan soft-pen ``(113, 198, 210)`` is a
+       known example) was
        output as pure black.
 
     2. **Soft-OVER saturation on the stroke_alpha buffer** — fixed at
@@ -803,7 +854,7 @@ def multiply_alpha_onto(
     stroke color where the stroke covers, weighted by the stroke's alpha
     mask. In contrast to OVER (which replaces dst with src where the
     stroke is opaque), MULTIPLY keeps the dst showing through — just
-    darkened — which is how sen ink layers in CSP preserve the paper
+    darkened — which is how line ink layers in CSP preserve the paper
     color behind them.
 
     ``buffer`` holds straight (un-premultiplied) RGBA. The blend follows
@@ -910,9 +961,10 @@ positions the grain saturates less, so the share is of a wider spacing
 the stamps are actually spaced out (0.37). One stamp per canvas pixel
 needs a size-dependent share (0.82× at size 3, 0.99× at 6 and 12).
 
-Type-1 brushes keep one stamp per path sample: a size-12.6 paper brush
-built up this way kept only 0.75× of its ground-truth ink, against 0.99×
-per sample. (Rewriting the type-2 brush's column to 1 or 3 did not change
+Type-1 tips build up too, at their own spacing (``STAMP_INTERVAL_TYPE``),
+except the textured pencils of ``PER_SAMPLE_TEXTURE_COMPOSITE``: a size-12.6
+paper brush of that kind built up at 0.7 kept only 0.75× of its
+ground-truth ink, against 0.99× per sample. (Rewriting the type-2 brush's column to 1 or 3 did not change
 CSP's output, so the column may stand in for another setting.) Thin tips
 (ThicknessBase < 1) of other types keep their own spacing."""
 
@@ -957,6 +1009,54 @@ pencil tip re-converted at ThicknessBase 0.5 / 0.7 / 0.85 came out at
 tip (``thin_tip_mask`` and dense stamping), a soft line without CSP's solid
 core. The thin-tip handling was measured on types 1 and 3."""
 
+STAMP_INTERVAL_TYPE = 1
+"""``BrushStyle.AutoIntervalType`` of the shaped tips that are, like type 2
+(``AUTO_INTERVAL_SIZE``), built up in proportion to their size, at
+``SHAPED_TYPE1_STAMP_INTERVAL``. Full-width tips only: thin ones
+(ThicknessBase < 1) keep ``thin_tip_mask``.
+
+Stamped once per path sample instead, a tip thinned by the pen pressure
+covered each pixel fewer times and its line came out light: one layer of
+pencil strokes (size 5, size following a pressure curve down to 0.05),
+re-converted by CSP with the paper texture off, kept 0.80x of CSP's ink,
+and 0.77 / 0.85 / 0.93 / 1.02x as the size curve was rewritten to let the
+tips get less thin. Built up per size, the same files came out at
+0.97-1.05x with the mean difference to CSP down from 0.48-0.88 to
+0.40-0.52. The tips fitted here and in ``SHAPED_TYPE1_STAMP_INTERVAL``
+also thin with a thickness curve; the build-up spacing follows their
+unsquashed size."""
+
+PER_SAMPLE_TEXTURE_COMPOSITE = 1
+"""``TextureComposite`` of the type-1 tips that keep one stamp per path
+sample. The paper-texture loss of shaped strokes (the ``shaped`` branch of
+the texture pass in ``render_vector_line_stamp``) was fitted on such
+pencils (texture density 0.89) stamped per sample, and the pair matches
+CSP: built up per size, ten cells of one file came out 1.11-1.15x of
+their ground-truth ink, against 0.95-1.0x per sample."""
+
+SHAPED_TYPE1_STAMP_INTERVAL = 0.4
+"""``SHAPED_STAMP_INTERVAL`` of ``STAMP_INTERVAL_TYPE`` tips. Fitted on the
+files in ``STAMP_INTERVAL_TYPE`` without the paper texture (0.45 left them
+at 0.93-1.01x, 0.4 at 0.97-1.05x) and on two LO correction layers of
+another file whose type-1 pencil has no texture (GT mean difference
+0.19 / 0.13 at main, 0.16 / 0.10 at 0.4, 0.23 / 0.15 at 0.5)."""
+
+TEXTURE_ON = 0x1
+"""``TextureFlag`` bit that turns the paper texture on: CSP draws no grain
+for a brush whose flag has it cleared, ``TexturePattern`` set or not
+(a layer of textured pencil strokes re-converted with the flag at 272
+matched the render with the texture density at 0). Every textured brush
+in the files seen has the bit set."""
+
+
+def paper_texture(brush: BrushStyle, pattern_images) -> Optional[np.ndarray]:
+    """The brush's paper-texture tile, or ``None`` when it has none or its
+    ``TextureFlag`` turns it off (``TEXTURE_ON``)."""
+    if not brush.texture_flag & TEXTURE_ON:
+        return None
+    return pattern_images.get(brush.texture_pattern) if brush.texture_pattern else None
+
+
 PATTERN_STAMP_OFFSET_PX = 0.3
 """CSP places a shaped (pattern-image) stamp about 0.3 canvas px right of
 and below the sample point. Re-converted strokes of a thin hatching tip
@@ -985,14 +1085,22 @@ def thin_tip_mask(pattern: np.ndarray) -> np.ndarray:
 
 
 def pattern_footprint(
-    pattern: np.ndarray, size: float, thickness: float, min_width: float
+    pattern: np.ndarray,
+    size: float,
+    thickness: float,
+    min_width: float,
+    min_size: float = 0.0,
 ) -> Tuple[float, float]:
     """``(width, height)`` a shaped stamp covers before rotation: the long
     side of the image at ``size``, the width squashed by ``thickness`` but
-    never below ``min_width``."""
+    never below ``min_width``, and neither side below the image drawn
+    unsquashed at ``min_size`` (see ``plain_tip_size``)."""
     th, tw = pattern.shape
     long_side = float(max(th, tw))
-    return max(min_width, size * tw / long_side * thickness), size * th / long_side
+    return (
+        max(min_width, size * tw / long_side * thickness, min_size * tw / long_side),
+        max(size, min_size) * th / long_side,
+    )
 
 
 def pattern_alpha_into(
@@ -1009,6 +1117,7 @@ def pattern_alpha_into(
     thickness: float = 1.0,
     line: Optional[Tuple[float, float, float]] = None,
     min_width: float = 1.0,
+    min_size: float = 0.0,
 ) -> None:
     """Build a shaped-brush stamp up toward ``cap`` in a stroke alpha plane.
 
@@ -1023,7 +1132,7 @@ def pattern_alpha_into(
     the line's center reaches ``K = rate × k_line`` (see
     ``SOFT_DISC_LINE_DENSITY``) however thin or turned the stamp is.
     """
-    size_x, size_y = pattern_footprint(pattern, size, thickness, min_width)
+    size_x, size_y = pattern_footprint(pattern, size, thickness, min_width, min_size)
     sampled = sample_pattern_stamp(
         alpha_buf.shape,
         pattern,
@@ -1170,6 +1279,12 @@ def soft_disc_stamp_rate(
     return float(1.0 - np.exp(-flow * density * 2.0 * step / max(size, 1e-6)))
 
 
+def built_up(alpha, cap: float):
+    """Alpha in the build-up domain ``K = -ln(1 - alpha / cap)``, the
+    measure ``subtract_texture`` cuts in. Takes an array or a scalar."""
+    return -np.log1p(-np.clip(alpha / cap, 0.0, 1.0 - 1e-6))
+
+
 def subtract_texture(
     stroke_alpha: np.ndarray,
     grain: np.ndarray,
@@ -1187,7 +1302,7 @@ def subtract_texture(
     ``k_ref × density × GAIN × (1 - grain) / flow``."""
     if density <= 0.0 or flow <= 0.0 or cap <= 0.0:
         return
-    built = -np.log1p(-np.clip(stroke_alpha / cap, 0.0, 1.0 - 1e-6))
+    built = built_up(stroke_alpha, cap)
     if k_ref is None:
         k_ref = float(built.max())
     cut = k_ref * density * TEXTURE_SUBTRACT_GAIN * (1.0 - grain) / flow
@@ -1310,3 +1425,47 @@ def composite_q15_alpha_onto(
             (color[ch] / 255.0) * src_a + buffer[..., ch] * dst_a * (1.0 - src_a)
         ) / safe_a
     buffer[..., 3] = out_a
+
+
+def alias_off_edges(
+    alpha: np.ndarray,
+    coverage: np.ndarray,
+    origin: Tuple[int, int],
+    ss: int,
+) -> None:
+    """Make a hard disc stroke of an anti-aliasing-off brush all-or-nothing
+    per output pixel, in place.
+
+    ``coverage`` is the same stroke stamped at opacity 1 (MAX-combined), so
+    it says how much of each pixel the discs cover whatever their opacity.
+    An output pixel (an ``ss`` × ``ss`` block of the supersampled buffer,
+    counted from the canvas origin; ``origin`` is the buffer's place on it)
+    covered half or more takes the stroke's own opacity there (alpha over
+    coverage), the rest 0. Deciding on coverage, not on alpha, keeps the
+    faded part of a pressure-tapered stroke; deciding per output pixel keeps
+    the edge hard when another brush makes the layer supersampled.
+
+    CSP draws such strokes with no partly covered pixels. The discs left
+    grey edge pixels: on a red pen layer drawn with such a brush they put
+    the mean difference from CSP's layer at 0.17, against 0.05
+    all-or-nothing (with ``CLIP_SUBPIXEL_OFFSET_AA_OFF``)."""
+    if not alpha.size:
+        return
+    h, w = alpha.shape
+    ox, oy = origin[0] % ss, origin[1] % ss
+    bh, bw = -(-(h + oy) // ss), -(-(w + ox) // ss)
+
+    def blocks(a: np.ndarray) -> np.ndarray:
+        pad = np.zeros((bh * ss, bw * ss), dtype=np.float64)
+        pad[oy : oy + h, ox : ox + w] = a
+        return pad.reshape(bh, ss, bw, ss).sum(axis=(1, 3))
+
+    # Pixels the stroke left empty (cut away at a cut edge) count as
+    # uncovered.
+    cov = blocks(np.where(alpha > 0.0, coverage, 0.0))
+    ink = blocks(alpha)
+    covered = cov >= 0.5 * ss * ss
+    # Not clamped to 1: a ceiling above 1 is left for the grain pass to cut.
+    level = np.where(covered, ink / np.where(covered, cov, 1.0), 0.0)
+    full = np.repeat(np.repeat(level, ss, axis=0), ss, axis=1)
+    alpha[...] = full[oy : oy + h, ox : ox + w]

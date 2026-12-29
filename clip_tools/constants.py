@@ -128,6 +128,13 @@ class LayerFolderBit(enum.IntFlag):
     CLOSED = 1 << 4  # folder is collapsed in the UI
 
 
+class LayerVisibilityBit(enum.IntFlag):
+    """Bit flags packed into the `Layer.LayerVisibility` column."""
+
+    SHOWN = 1 << 0  # the layer is shown
+    MASK_ON = 1 << 1  # its layer mask is on (#221)
+
+
 class ChunkMagic:
     """Top-level chunk-type tags found in the binary section."""
 

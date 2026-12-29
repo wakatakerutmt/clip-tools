@@ -654,3 +654,103 @@ def parse_layer_effect_info(blob: Optional[bytes]) -> Optional[LayerEffects]:
         elif name not in _EFFECT_SETTINGS:
             return None
     return LayerEffects(edge, tuple(others))
+
+
+@dataclass(frozen=True)
+class GradientStop:
+    """One colour of a gradient: ``position`` along it (0 to 1), ``color``
+    (RGB, 0-1) and ``opacity`` (0-1)."""
+
+    position: float
+    color: Tuple[float, float, float]
+    opacity: float
+
+
+@dataclass(frozen=True)
+class GradationFill:
+    """A gradient layer's ``GradationFillInfo``: its colours, and the line from
+    ``start`` to ``end`` (canvas pixels) that position 0 and 1 lie at."""
+
+    stops: Tuple[GradientStop, ...]
+    start: Tuple[float, float]
+    end: Tuple[float, float]
+
+
+# The GradationSetting values seen and compared with CSP (#220): three ints,
+# then three doubles before the line's start and end. Others are not known.
+_GRADATION_SETTING_INTS = (0, 0, 1)
+_GRADATION_SETTING_DOUBLES = (100.0, 100.0, 0.0)
+# A stop's colour type: 0 seen with its own colour, 3 on a stop CSP drew
+# from the same RGB fields (#220)
+_GRADATION_STOP_TYPES = (0, 3)
+
+
+def parse_gradation_fill_info(blob: Optional[bytes]) -> Optional[GradationFill]:
+    """Decode ``LayerRecord.gradation_fill_info``; None when the layout or a
+    setting is not one compared with CSP's export (#220).
+
+    The blob is a total size and a version (2), then named records:
+    ``GradationData`` (a size, a 24-byte header with the stop size and count,
+    then per stop: colour type, R, G, B, opacity, an unused field and the
+    position, as u32; colours and opacity are fractions of 0xFFFFFFFF, the
+    position of 0x8000; then a u32 0), ``GradationSetting`` (three ints and seven doubles,
+    the last four the line's start and end), and ``GradationSettingAdd0001``
+    (a size, then values all 0 in every file seen)."""
+    if not blob or len(blob) < 8:
+        return None
+    total, version = struct.unpack_from(">II", blob, 0)
+    if total != len(blob) or version != 2:
+        return None
+    off, stops, line = 8, None, None
+    full = float(0xFFFFFFFF)
+    try:
+        while off + 4 <= len(blob):
+            (n,) = struct.unpack_from(">I", blob, off)
+            name_end = off + 4 + 2 * n
+            name = blob[off + 4 : name_end].decode("utf-16-be", errors="replace")
+            if name_end > len(blob) or not name.startswith("Gradation"):
+                break  # the trailer
+            off = name_end
+            if name == "GradationData":
+                size, header, stop_size, count = struct.unpack_from(">4I", blob, off)
+                if stop_size != 28 or header + stop_size * count != size:
+                    return None
+                stops = []
+                for i in range(count):
+                    kind, r, g, b, a, _unused, pos = struct.unpack_from(
+                        ">7I", blob, off + header + stop_size * i
+                    )
+                    if kind not in _GRADATION_STOP_TYPES:
+                        return None
+                    stops.append(
+                        GradientStop(
+                            pos / 0x8000, (r / full, g / full, b / full), a / full
+                        )
+                    )
+                off += size
+                # then a u32, 0 in every file seen
+                if struct.unpack_from(">I", blob, off)[0] != 0:
+                    return None
+                off += 4
+            elif name == "GradationSetting":
+                ints = struct.unpack_from(">3I", blob, off)
+                doubles = struct.unpack_from(">7d", blob, off + 12)
+                if (
+                    ints != _GRADATION_SETTING_INTS
+                    or doubles[:3] != _GRADATION_SETTING_DOUBLES
+                ):
+                    return None
+                line = doubles[3:]
+                off += 12 + 56
+            elif name == "GradationSettingAdd0001":
+                (size,) = struct.unpack_from(">I", blob, off)
+                if size < 4 or any(blob[off + 4 : off + size]):
+                    return None
+                off += size
+            else:
+                return None
+    except struct.error:
+        return None
+    if not stops or line is None:
+        return None
+    return GradationFill(tuple(stops), (line[0], line[1]), (line[2], line[3]))

@@ -20,6 +20,7 @@ from clip_tools.brush_pattern import (
 )
 from clip_tools.stamp import (
     ERASE_COMPOSITE_MODE,
+    paper_texture,
     composite_q15_alpha_onto,
     disc_alpha_into,
     erase_alpha_onto,
@@ -28,6 +29,7 @@ from clip_tools.stamp import (
     q15_stamp_pattern_into_alpha,
     sample_size_factor,
 )
+from clip_tools.layer_buffer import TiledLayerBuffer
 from clip_tools.stroke_path import sample_curve_points
 from clip_tools.types import BrushStyle, VectorSample, VectorStroke
 
@@ -42,7 +44,7 @@ COS_LUT_DEG = np.cos(np.deg2rad(np.arange(360, dtype=np.float64)))
 def render_spray_stroke(
     st: VectorStroke,
     brush: BrushStyle,
-    buf: np.ndarray,
+    buf: TiledLayerBuffer,
     ss: int,
     brushes: Dict[int, BrushStyle],
     dfs: Dict[str, pd.DataFrame],
@@ -74,7 +76,7 @@ def render_spray_stroke(
     color = st.color
     stroke_op = st.stroke_opacity
 
-    canvas_h_ss, canvas_w_ss = buf.shape[:2]
+    canvas_h_ss, canvas_w_ss = buf.shape
 
     # Per-stroke alpha plane (Q15). Each stamp accumulates onto this via the
     # Q15 row writer; one final composite happens at stroke end.
@@ -84,9 +86,7 @@ def render_spray_stroke(
     # reference to a pattern image; the grain modulates per-pixel coverage
     # as ``strength = (strength * tex_density_q15) >> 15``. Applied to the
     # stroke alpha plane at composite time.
-    secondary_tex: Optional[np.ndarray] = None
-    if brush.texture_pattern and brush.texture_pattern in pattern_images:
-        secondary_tex = pattern_images[brush.texture_pattern]
+    secondary_tex = paper_texture(brush, pattern_images)
 
     # Spray brushes typically reference multiple pattern bitmaps and cycle
     # among them per stamp for visual variety. The cycling mode lives in
@@ -99,6 +99,9 @@ def render_spray_stroke(
             if iid in pattern_images:
                 tex_masks.append(pattern_images[iid])
         order_type, reverse2 = get_pattern_style_order(dfs, brush.pattern_style)
+    # Particles without a pattern draw soft discs into one zeroed plane, made
+    # at the first such particle and cleared again after each (``emit_stamp``).
+    disc_scratch: Optional[np.ndarray] = None
 
     rng = MsvcRandom(seed=st.random_seed or brush.main_id)
     num_stamps = max(1, int(round(brush.spray_density_base)))
@@ -148,10 +151,12 @@ def render_spray_stroke(
             )
         else:
             # Soft disc fallback for brushes without a pattern.
+            nonlocal disc_scratch
+            if disc_scratch is None:
+                disc_scratch = np.zeros(buf.shape, dtype=np.float32)
             rx = size / 2.0
-            stamp_alpha = np.zeros_like(buf[..., 0])
-            disc_alpha_into(
-                stamp_alpha,
+            box = disc_alpha_into(
+                disc_scratch,
                 cx,
                 cy,
                 rx,
@@ -161,13 +166,21 @@ def render_spray_stroke(
                 alpha,
                 accumulate=False,
             )
-            # Convert to Q15 and additive-blend into stroke buffer.
+            if box is None:
+                return
+            # Convert to Q15 and additive-blend into the stroke buffer. Only
+            # the box the disc was drawn in can be non-zero, and a zero disc
+            # leaves the stroke buffer as it is, so the blend runs on that box
+            # alone. A whole-canvas blend per particle took hours on dense
+            # sprays.
+            stamp_alpha = disc_scratch[box]
             disc_q15 = np.minimum(0x8000, (stamp_alpha * 0x8000).astype(np.int32))
-            sb = stroke_alpha_q15.astype(np.int32)
+            sb = stroke_alpha_q15[box].astype(np.int32)
             active = sb < disc_q15
             sb = np.where(active, sb + (((disc_q15 - sb) * disc_q15) >> 15), sb)
             np.clip(sb, 0, 0x8000, out=sb)
-            stroke_alpha_q15[...] = sb.astype(np.uint16)
+            stroke_alpha_q15[box] = sb.astype(np.uint16)
+            stamp_alpha[...] = 0.0
 
     def scatter_offset(cluster_radius: float) -> Tuple[float, float]:
         # Spray scatter: bias <= -1 short-circuits to radius=1 with 1 RNG
@@ -347,6 +360,17 @@ def render_spray_stroke(
             accum = 0.0
         last_sample = s
 
+    # Everything below runs on the box the particles covered: a full-canvas
+    # grain and composite per stroke took about a second each, hours on a
+    # file with thousands of spray strokes.
+    rows = np.flatnonzero(stroke_alpha_q15.any(axis=1))
+    if rows.size == 0:
+        return
+    cols = np.flatnonzero(stroke_alpha_q15.any(axis=0))
+    y0, y1 = int(rows[0]), int(rows[-1]) + 1
+    x0, x1 = int(cols[0]), int(cols[-1]) + 1
+    stroke_alpha_q15 = stroke_alpha_q15[y0:y1, x0:x1]
+
     # Apply the secondary canvas-grain texture
     # multiplicatively to the stroke alpha plane before compositing. Each
     # buffer pixel `p` is scaled by the wrap-tiled grain at that canvas
@@ -356,10 +380,10 @@ def render_spray_stroke(
     if secondary_tex is not None:
         grain = paper_grain_texels(
             secondary_tex,
-            canvas_h_ss,
-            canvas_w_ss,
-            0,
-            0,
+            y1 - y0,
+            x1 - x0,
+            x0,
+            y0,
             max(0.001, brush.texture_scale),
             ss,
             layer_offset or (0, 0),
@@ -383,6 +407,13 @@ def render_spray_stroke(
     # alpha-over pass at stroke end (NOT per-stamp blending). This is the
     # key behavioural difference vs the line-stamp path's direct blit.
     if brush.composite_mode == ERASE_COMPOSITE_MODE:
-        erase_alpha_onto(buf, stroke_alpha_q15.astype(np.float32) / 32768.0)
+        buf.apply(
+            x0, y0, stroke_alpha_q15.astype(np.float32) / 32768.0, erase_alpha_onto
+        )
     else:
-        composite_q15_alpha_onto(buf, stroke_alpha_q15, color)
+        buf.apply(
+            x0,
+            y0,
+            stroke_alpha_q15,
+            lambda region, q15: composite_q15_alpha_onto(region, q15, color),
+        )

@@ -10,7 +10,12 @@ import logging
 
 from clip_tools.composite import composite_pil as _composite_pil
 from clip_tools.composite.layer_color import paper_color_rgb
-from clip_tools.constants import DEBUG, LayerComposite, LayerFolderBit
+from clip_tools.constants import (
+    DEBUG,
+    LayerComposite,
+    LayerFolderBit,
+    LayerVisibilityBit,
+)
 from clip_tools.structs import (
     process_text_attributes,
 )
@@ -31,7 +36,6 @@ class ClipLayer:
         canvas_size: Tuple[int, int],
         layer_map: Optional[Dict[int, int]] = None,
         instance_map: Optional[Dict[int, "ClipLayer"]] = None,
-        canvas_record=None,
     ):
         """
         Args:
@@ -46,17 +50,11 @@ class ClipLayer:
                 walks look up here so every reference to the same layer is
                 the same Python object (identity semantics match psd-tools).
                 Passing ``None`` at the root starts a fresh map.
-            canvas_record: Optional :class:`CanvasRecord` — the single row of
-                the Canvas table carrying onion-skin tint settings. Attached
-                to every layer so the compositor can look up
-                ``canvas_record.onion_skin_behind_color`` when rendering a
-                layer with ``light_table_info`` (Issue #61).
         """
         self._record = record
         self._idx = idx
         self._raster = raster
         self._canvas_size = canvas_size
-        self._canvas_record = canvas_record
 
         self._text_attrs = None
         self._composited = None
@@ -102,7 +100,6 @@ class ClipLayer:
                     self._canvas_size,
                     self._layer_map,
                     self._instance_map,
-                    canvas_record=self._canvas_record,
                 )
             )
 
@@ -151,8 +148,8 @@ class ClipLayer:
         The DataFrame row order from SQLite is NOT reliable for stack
         order — ``ParentLayer`` tagging only identifies membership, and
         for many groups the row order just happens to coincide with the
-        linked-list order while for others (kakidashi-kun #89
-        ``wn_op_028_GSA/GSA``) it comes back reversed, which puts a
+        linked-list order while for others (a downstream file's ``GSA``
+        folder) it comes back reversed, which puts a
         paper-tone layer above the cel instead of under it.
 
         Sorting the DataFrame by an added ``StackIndex`` column is the
@@ -164,7 +161,7 @@ class ClipLayer:
         touches rows that aren't actually chained from this group.
 
         Matches psd-tools' iteration convention (first = bottom = drawn
-        first), so the kakidashi-kun compositor pass gets paper_yellow
+        first), so a downstream compositor pass gets the paper layer
         rendered under cels and ``layer_filter`` sets work the same way
         they do on a PSDImage.
         """
@@ -220,7 +217,18 @@ class ClipLayer:
         # Update both the snapshot and the DataFrame together: reads come
         # from the snapshot, but the DataFrame is still the source of
         # truth for anything that round-trips back to the .clip file.
-        v = 1 if value else 0
+        # The getter reads any non-zero value as shown (#157), so hiding
+        # writes 0. The other bits mark a layer mask that is on (#221) or
+        # rulers: showing keeps a value that is already non-zero, and gives
+        # back the value from before hiding, rather than 1 (#223).
+        current = int(self._meta.layer_visibility or 0)
+        if value:
+            v = current or getattr(self, "_visibility_before_hiding", 0)
+            v = v or LayerVisibilityBit.SHOWN
+        else:
+            if current:
+                self._visibility_before_hiding = current
+            v = 0
         self._meta.layer_visibility = v
         self._record.loc[self._idx, "LayerVisibility"] = v
 
@@ -353,8 +361,8 @@ class ClipLayer:
             # refreshed (draw_to_render_offscreen_type != None), BOTH
             # layer_render_offscr_offset_x/y AND layer_offset_x/y are
             # already baked into the raster at canvas coordinates — adding
-            # either one here shifts the raster off-position. For Y4's
-            # BG/atari layer the stored offsets are symmetric (-7, +7) and
+            # either one here shifts the raster off-position. For one
+            # downstream file's background raster layer the stored offsets are symmetric (-7, +7) and
             # (-56, +56), so the "cancellation" only works if both are
             # treated the same way; otherwise a net -7 / -56 shift leaks
             # out. When the offscreen is still "dirty" (type is None),
@@ -432,8 +440,8 @@ class ClipLayer:
 
         For the "find all layers with this name" case use a comprehension
         over ``descendants()`` (``[l for l in img.descendants() if l.name == name]``);
-        psd-tools exposes this as ``findall()`` but kakidashi-kun's
-        current consumers only need first-match semantics, so clip-tools
+        psd-tools exposes this as ``findall()`` but the downstream
+        consumers only need first-match semantics, so clip-tools
         starts with the smaller surface here.
         """
         for layer in self.descendants():
@@ -451,7 +459,7 @@ class ClipLayer:
 
         psd-tools parity: this matches ``PSDImage.composite`` /
         ``Group.composite`` in both the shape of the keyword arguments and
-        their semantics. Downstream consumers (e.g. kakidashi-kun) can call
+        their semantics. Downstream consumers can call
         ``img.composite(viewport=..., force=True, layer_filter=lambda l: ...)``
         identically against a PSDImage or a ClipImage.
 

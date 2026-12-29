@@ -11,7 +11,7 @@ from clip_tools.constants import DEBUG, LayerFolderBit
 # re-exported for backwards compat
 from clip_tools.brush_pattern import extract_brush_pattern_images
 from clip_tools.vector_layers import rasterize_vectors
-from clip_tools.structs import process_layer_blocks
+from clip_tools.structs import process_layer_blocks, stored_blocks_box
 from clip_tools.types import ExternalIdEntry, LayerEntry, LayerRecord
 from clip_tools.utils import arr_to_pil
 
@@ -151,6 +151,34 @@ def drop_rulers(clip_data: Dict[str, Any], dfs: Dict[str, pd.DataFrame]) -> None
             continue
 
 
+def drop_vectors_with_stored_images(
+    clip_data: Dict[str, Any], dfs: Dict[str, pd.DataFrame]
+) -> None:
+    """Remove from ``clip_data`` the strokes of the vector layers that keep a
+    stored image (``LayerRenderMipmap`` with blocks), so the stored image is
+    drawn in their place (#313). CSP exports a vector layer from that image and
+    does not redraw its strokes, even when the brush settings no longer match
+    them or ``DrawToRenderOffscreenType`` is empty. The image is placed like a
+    raster layer's, so a moved layer lands where CSP draws it. A vector layer
+    saved without blocks there is still drawn from its strokes."""
+    vectors, offscreens = dfs.get("VectorObjectList"), dfs.get("Offscreen")
+    if vectors is None or offscreens is None:
+        return
+    render = mipmap_offscreen_ids(dfs, "LayerRenderMipmap")
+    stored = {
+        int(layer_id)
+        for main_id, layer_id, key in zip(
+            offscreens["MainId"], offscreens["LayerId"], offscreens["BlockData"]
+        )
+        if int(main_id) in render
+        and isinstance(key, bytes)
+        and clip_data.get(key.decode("ascii", "replace"))
+    }
+    for layer_id, key in zip(vectors["LayerId"], vectors["VectorData"]):
+        if isinstance(key, bytes) and not pd.isna(layer_id) and int(layer_id) in stored:
+            clip_data.pop(key.decode("ascii", "replace"), None)
+
+
 def process_clip_data(
     name: str,
     clip_data: Dict[str, Union[Dict[int, bytes], np.ndarray]],
@@ -226,6 +254,7 @@ def process_clip_data(
             del value
             try:
                 processed_layer_arr = process_layer_blocks(blocks, offscreen)
+                stored = stored_blocks_box((i for i, _ in blocks), offscreen)
             except Exception:
                 # Leave the layer out (as if it had no pixels): falling
                 # through would store the previous layer's array under
@@ -310,6 +339,7 @@ def process_clip_data(
                 type="raster",
                 image=processed_layer_arr,
                 original=int(offscreen["MainId"]) in original_offscreens,
+                stored=stored,
             )
             # (``blocks`` already deleted above right after process_layer_blocks)
 

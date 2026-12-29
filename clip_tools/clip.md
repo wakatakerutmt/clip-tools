@@ -152,11 +152,10 @@ Per-block sizes vary wildly based on content:
    `"?"`. No decoding attempted; needs sample files containing text layers.
 
 5. **`vector.py`** — stroke records have `mystery_0` through `mystery_6` fields.
-   The `wn_04_009_LOSA.clip` sample has real vector strokes, so these are now
+   A sample file has real vector strokes, so these are now
    investigable.
 
-6. **`ExternalTableAndColumnName` schema drift** — the `wn_04_009_LOSA.clip`
-   sample references a `BankData` column that doesn't exist in the target
+6. **`ExternalTableAndColumnName` schema drift** — a sample file references a `BankData` column that doesn't exist in the target
    table for this file version. The parser currently skips missing columns
    with a debug log; the semantics of `BankData` (vs `BlockData` / `VectorData`)
    are unknown.

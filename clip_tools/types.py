@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from functools import cached_property
 from typing import List, Optional, Tuple
 
 import re
@@ -12,8 +13,9 @@ from clip_tools.structs.blob_parsers import BrushEffector, parse_brush_effector
 class LayerEntry:
     """A parsed layer image and its classification.
 
-    type is "raster", "vector" or "text" (drawn from text settings, see
-    clip_tools.text_render) for renderable entries; auxiliary entries
+    type is "raster", "vector", "text" (drawn from text settings, see
+    clip_tools.text_render) or "gradient" (drawn from gradient settings, see
+    clip_tools.gradient_render) for renderable entries; auxiliary entries
     use values like "invalid", "clipped", "group", "mipmap", "other".
 
     offset, when set, is the canvas position of the image's top-left, which
@@ -24,12 +26,59 @@ class LayerEntry:
     original size (ResizableOriginalMipmap): the compositor places it by the
     material's ResizableImageInfo (#115). The image CSP drew on the canvas
     (LayerRenderMipmap) is already placed (#121).
+
+    stored, when set, is the box ``(top, left, bottom, right)`` of the blocks
+    the ``.clip`` stores for a raster image (``stored_blocks_box``): the image
+    is transparent outside it (#212).
+
+    mask, when set, is the layer's mask placed on the canvas (uint8, the
+    canvas's size; 255 shows the layer, 0 hides it), set while the mask is on
+    (clip_tools.layer_masks, #221).
     """
 
     type: str
     image: np.ndarray
     offset: Optional[Tuple[float, float]] = None
     original: bool = False
+    stored: Optional[Tuple[int, int, int, int]] = None
+    mask: Optional[np.ndarray] = None
+
+    @cached_property
+    def drawn_box(self) -> Optional[Tuple[int, int, int, int]]:
+        """``drawn_box(self.image)``, once per image (the compositor asks for
+        it each time the layer is drawn), looking only inside ``stored``."""
+        return drawn_box(self.image, self.stored)
+
+
+def drawn_box(
+    image: np.ndarray, within: Optional[Tuple[int, int, int, int]] = None
+) -> Optional[Tuple[int, int, int, int]]:
+    """``(top, left, bottom, right)`` of the pixels of an RGBA uint8 image
+    whose alpha is not 0; ``(0, 0, 0, 0)`` when there are none, and None for
+    any other kind of image. CSP stores most layer images at the size of the
+    canvas, so this is where a layer draws, not the image's size.
+
+    ``within`` is a box the caller knows holds every such pixel; only it is
+    scanned."""
+    if (
+        image is None
+        or image.dtype != np.uint8
+        or image.ndim != 3
+        or image.shape[2] != 4
+    ):
+        return None
+    top, left, bottom, right = within or (0, 0, *image.shape[:2])
+    alpha = image[top:bottom, left:right, 3]
+    rows = np.flatnonzero(alpha.any(axis=1))
+    if rows.size == 0:
+        return (0, 0, 0, 0)
+    cols = np.flatnonzero(alpha[rows[0] : rows[-1] + 1].any(axis=0))
+    return (
+        top + int(rows[0]),
+        left + int(cols[0]),
+        top + int(rows[-1]) + 1,
+        left + int(cols[-1]) + 1,
+    )
 
 
 @dataclass
@@ -207,6 +256,11 @@ class BrushStyle:
     # multiply until they are measured.
     texture_composite: int = 0
 
+    # ``TextureFlag`` bits: bit 0 turns the paper texture on
+    # (``stamp.TEXTURE_ON``). 0x100 lays it on every stamp instead of on the
+    # finished stroke and 0x10 deepens it; neither is modeled yet.
+    texture_flag: int = 1
+
     # Per-stamp rotation inside spray. Bit 7 of ``rotation_effector_in_spray``
     # gates the per-stamp jitter RNG draw; ``rotation_random_in_spray`` is
     # the jitter amplitude.
@@ -289,6 +343,7 @@ class BrushStyle:
             spray_density_effector=as_effector("SprayDensityEffector"),
             style_flag=as_int("StyleFlag"),
             texture_composite=as_int("TextureComposite"),
+            texture_flag=as_int("TextureFlag", 1) if "TextureFlag" in row.index else 1,
             sub_color_effector=as_effector("SubColorEffector"),
             hue_change_effector=as_effector("HueChangeEffector"),
             saturation_change_effector=as_effector("SaturationChangeEffector"),
@@ -327,11 +382,20 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         # drawing and is not in CSP's export: processing.drop_rulers leaves its
         # shape out, and the layer's own pixels still draw.
         "RulerVectorIndex",
+        # A 集中線 (saturated lines) layer's lines (#217): an index into
+        # VectorObjectList like RulerVectorIndex, but the row it points at is
+        # the layer's own strokes (VectorNormalStrokeIndex holds the same
+        # number). CSP exports them, so unlike a ruler's they are drawn.
+        "StreamLineIndex",
         # The settings of a colour-correction (adjustment) layer, LayerType
         # 4096/4098 (#154): the kind first (FilterLayerKind), then its values.
         # clip-tools cannot apply a correction; the compositor warns when it
         # composites such a layer (``clip_tools.composite.unsupported``).
         "FilterLayerInfo",
+        # A setting of a gradient layer ('1' seen, #218) beside its
+        # GradationFillInfo. clip-tools does not draw gradient layers: the
+        # compositor warns (``clip_tools.composite.unsupported``, #155).
+        "GradationFillColorMixingInfo",
         # A selection layer's quick-mask state (#150); the layer itself is
         # marked by SelectAreaLayerInfo (LayerRecord.select_area_layer_info).
         "SelectAreaQuickMask",
@@ -343,6 +407,15 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         "ResizableOriginalMipmap",
         "LinkLayerUUID",
         "LinkLayerStatus",
+        # More bookkeeping of an image material layer linked to an outside
+        # file (#234): the file's id, last update and edit count, the link
+        # and its render settings. The layer draws from LayerRenderMipmap like
+        # any image material layer.
+        "LinkLayerItemUUID",
+        "LinkLayerLastUpdate",
+        "LinkLayerLastModifiedCount",
+        "LinkLayerInfo",
+        "LinkLayerRenderSettings",
         "CropFrame",
         "LightTableReferCell",
         # Comic-story metadata type: workflow metadata, not a render input.
@@ -370,6 +443,8 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         "TimeLineMaskExtentTop",
         "TimeLineMaskExtentRight",
         "TimeLineMaskExtentBottom",
+        # Set (1) beside the box on some masked layers (#218).
+        "TimeLineMaskFixAspectRatio",
         # Layer effects (#105): how CSP renders them. `LayerEffectAttached` and
         # `LayerEffectInfo` (the settings) are LayerRecord fields.
         "EffectLayerRenderType",
@@ -504,6 +579,18 @@ _LAYER_RECORD_FIELD_TO_COLUMN = {
     "guide_move": "GuideMove",
 }
 
+# Columns ignored only while the feature they belong to is off: column ->
+# the flag column that switches it on. With the flag on they count as
+# unknown, so a file that uses the feature still stops at parse time.
+# DrawUpperMipmapForLine* (#195): written by newer CSP on some raster layers,
+# the flag 0 in every file seen and the kind number 2 (not an index into
+# Mipmap). With the flag off the layer draws from its own pixels.
+LAYER_RECORD_OFF_FEATURE_COLUMNS = {
+    "DrawUpperMipmapForLineFlag": "DrawUpperMipmapForLineFlag",
+    "DrawUpperMipmapForLineIndex": "DrawUpperMipmapForLineFlag",
+}
+
+
 LAYER_RECORD_KNOWN_COLUMNS = (
     frozenset(_LAYER_RECORD_FIELD_TO_COLUMN.values()) | LAYER_RECORD_IGNORED_COLUMNS
 )
@@ -514,7 +601,7 @@ class LayerRecord:
     """A typed view of one row of the Layer SQLite table.
 
     Field set covers every column observed populated in real .clip files
-    (test fixtures + production wn_* samples). Unpopulated columns from the
+    (test fixtures + production samples). Unpopulated columns from the
     raw schema are intentionally omitted — add them as they become relevant
     rather than carrying an exhaustive 200-field surface.
     """
@@ -675,6 +762,9 @@ class LayerRecord:
         unknown = []
         for col in row.index:
             if col in LAYER_RECORD_KNOWN_COLUMNS or VERSION_FLAG_COLUMN.fullmatch(col):
+                continue
+            flag = LAYER_RECORD_OFF_FEATURE_COLUMNS.get(col)
+            if flag is not None and not row.get(flag):
                 continue
             v = row[col]
             if v is None:

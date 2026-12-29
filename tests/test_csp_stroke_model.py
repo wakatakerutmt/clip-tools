@@ -14,11 +14,12 @@ import numpy as np
 import pytest
 
 from clip_tools import vector_layers
+from clip_tools.layer_buffer import TiledLayerBuffer
 from clip_tools.spray import render_spray_stroke
 from clip_tools import stamp
 import clip_tools.rendering as R
 from clip_tools import stroke_cut, stroke_path
-from clip_tools.brush_dynamics import eval_curve_graph
+from clip_tools.brush_dynamics import CurvePoint, eval_curve_graph
 from clip_tools.constants import VectorType
 from clip_tools.structs.blob_parsers import BrushEffector, EffectorPressure
 from clip_tools.types import VectorPoint, VectorSample, VectorStroke
@@ -166,9 +167,19 @@ def test_accumulating_stroke_levels_off_at_the_opacity_ceiling(level):
 @pytest.mark.parametrize("pressure", [0.3, 0.6, 1.0])
 def test_pressure_does_not_scale_flow_of_accumulating_disc(pressure):
     """CSP draws the same peak at pressure 0.3 and 1.0 for an implicit
-    flow brush; the peak is the 1.5 × stroke-opacity ceiling."""
+    flow brush; a hard one without an opacity curve peaks at the stroke
+    opacity itself (``stroke_opacity_ceiling``)."""
     a = render(brush(flow_effector=IMPLICIT_FLOW), line(op=0.4, pressure=pressure))
-    assert a.max() == pytest.approx(0.6, abs=2 / 255)
+    assert a.max() == pytest.approx(0.4, abs=2 / 255)
+
+
+def test_a_soft_disc_without_an_opacity_curve_keeps_the_ceiling_gain():
+    """Only hard discs without an opacity curve drop the 1.5 gain: CSP's
+    light lines from a soft one (hardness 0.6) matched it."""
+    hard = stamp.stroke_opacity_ceiling(brush(hardness=1.0), 0.4, CurvePoint(), {})
+    soft = stamp.stroke_opacity_ceiling(brush(hardness=0.6), 0.4, CurvePoint(), {})
+    assert hard == pytest.approx(0.4)
+    assert soft == pytest.approx(1.5 * 0.4)
 
 
 # ---------------------------------------------------------------------------
@@ -191,7 +202,7 @@ def test_texture_density_scales_the_grain_on_the_ceiling(composite, density, exp
         texture_density_base=density,
         texture_composite=composite,
     )
-    a = render(b, line(op=1 / 3), patterns={5: grain})
+    a = render(b, line(op=0.5), patterns={5: grain})
     assert a.max() == pytest.approx(expected, abs=3 / 255)
 
 
@@ -224,17 +235,69 @@ def test_spray_paper_grain_moves_with_the_layer():
     st = line(op=0.6, bsize=12.0)
 
     def spray(grain, layer_offset=None):
-        buf = np.zeros((60, 170, 4), dtype=np.float32)
+        buf = TiledLayerBuffer((60, 170), 1)
         render_spray_stroke(
             st, b, buf, 1, {}, {}, {5: grain}, {}, layer_offset=layer_offset
         )
-        return buf[..., 3]
+        return buf.dense()[..., 3]
 
     moved = spray(STRIPES, layer_offset=(3, 0))
     still = spray(STRIPES)
     assert still.max() > 0.1
     assert np.abs(moved - still).max() > 0.1
     assert np.array_equal(moved, spray(np.roll(STRIPES, 3, axis=1)))
+
+
+def test_spray_soft_discs_blend_around_each_particle(monkeypatch):
+    """A spray brush without a pattern draws soft discs. Each particle is
+    blended over its own box, not over the whole canvas: a dense spray on a
+    large canvas took hours when every particle touched every pixel."""
+    import clip_tools.spray as spray_mod
+
+    sizes = []
+
+    class CountingNumpy:
+        def __getattr__(self, name):
+            return getattr(np, name)
+
+        @staticmethod
+        def where(cond, *a):
+            sizes.append(np.asarray(cond).size)
+            return np.where(cond, *a)
+
+    monkeypatch.setattr(spray_mod, "np", CountingNumpy())
+    b = brush(spray_flag=1, spray_size_base=3.0, spray_density_base=5.0)
+    buf = TiledLayerBuffer((300, 400), 1)
+    render_spray_stroke(line(op=0.6, bsize=12.0), b, buf, 1, {}, {}, {}, {})
+    assert buf.dense()[..., 3].max() > 0.1
+    assert sizes and max(sizes) < 100 * 100
+
+
+def test_spray_composites_only_the_box_it_covered(monkeypatch):
+    """The paper grain and the composite at the end of a spray stroke run
+    on the box the particles covered. On the whole canvas they took about a
+    second per stroke, hours on a file with thousands of spray strokes."""
+    import clip_tools.spray as spray_mod
+
+    shapes = []
+    real = spray_mod.composite_q15_alpha_onto
+    monkeypatch.setattr(
+        spray_mod,
+        "composite_q15_alpha_onto",
+        lambda buf, a, color: shapes.append(a.shape) or real(buf, a, color),
+    )
+    b = brush(
+        spray_flag=1,
+        spray_size_base=3.0,
+        spray_density_base=2.0,
+        texture_pattern=5,
+        texture_density_base=1.0,
+    )
+    buf = TiledLayerBuffer((600, 800), 1)
+    render_spray_stroke(line(op=0.6, bsize=12.0), b, buf, 1, {}, {}, {5: STRIPES}, {})
+    assert buf.dense()[..., 3].max() > 0.1
+    # one composite per tile the box falls in
+    assert shapes and sum(h * w for h, w in shapes) < 100 * 200
 
 
 def test_line_renderer_hands_spray_brushes_to_the_spray_renderer(monkeypatch):
@@ -654,14 +717,15 @@ def test_accumulating_hard_line_ink_does_not_follow_point_spacing():
     assert inks[1] == pytest.approx(inks[0], rel=0.03)
 
 
-def test_wide_accumulating_hard_line_is_narrower_than_its_nominal_size():
-    """A 10.08 px accumulating hard line (anti-alias level 1) renders at
-    8.85 px, as CSP draws it; the former 9.916 px entry laid ~9.6 px of
-    ink per px of length, the refit ~8.55 (AA edges carry ~0.3 px less
-    than the render diameter)."""
-    assert stamp.hard_disc_render_diameter(
-        10.08, 1, accumulating=True
-    ) == pytest.approx(8.85)
+def test_wide_accumulating_hard_line_takes_the_hard_disc_width():
+    """From 6.3 px on an accumulating hard line (anti-alias level 1) renders
+    at the MAX-combined hard disc's diameter: a 10.08 px line at 9.25 px.
+    CSP's lines of an untextured pen were 0.35-0.63 px wider than the
+    former 8.85 px entry drew them."""
+    for nominal in (6.3, 7.56, 10.08, 12.6):
+        assert stamp.hard_disc_render_diameter(
+            nominal, 1, accumulating=True
+        ) == pytest.approx(stamp.hard_disc_render_diameter(nominal, 1))
     a = render(
         accumulating_hard(),
         stroke_of(points_at([10, 80, 150]), op=1.0, bsize=10.08),
@@ -669,7 +733,7 @@ def test_wide_accumulating_hard_line_is_narrower_than_its_nominal_size():
     )
     column = a[:, 60:120]
     width = (column / column.max()).sum(axis=0)
-    assert 8.2 < np.median(width) < 9.1
+    assert 8.75 < np.median(width) < 9.6
 
 
 def test_accumulating_hard_disc_table_is_increasing():
@@ -802,6 +866,23 @@ def test_parse_layer_strokes_moves_points_by_offset(monkeypatch):
     moved = vector_layers.parse_layer_strokes(b"", (4, -2))[0].points
     assert (moved[0].x, moved[0].y) == (14.0, 28.0)
     assert vector_layers.parse_layer_strokes(b"", None)[0].points[0].x == 10.0
+
+
+def test_parse_layer_strokes_moves_curve_handles_with_the_points(monkeypatch):
+    """A CURVE point's handle is a position in layer space like the point
+    itself. Left unmoved, a straight curve stroke on a moved layer bowed
+    far off its line toward the handles' old place."""
+
+    def curve_line(blob):
+        st = line(x0=10, x1=20)
+        st.vtype = VectorType.CURVE
+        for p in st.points:
+            p.curve = (p.x, p.y)
+        return [st]
+
+    monkeypatch.setattr(vector_layers, "parse_vector_binary", curve_line)
+    moved = vector_layers.parse_layer_strokes(b"", (4, -2))[0].points
+    assert [p.curve for p in moved] == [(p.x, p.y) for p in moved]
 
 
 def test_rasterize_vectors_draws_moved_layer_at_its_offset(monkeypatch):
@@ -953,19 +1034,104 @@ def test_cut_start_is_replaced_by_the_middle_of_its_edge():
     assert kept.inside[0] > 100.0
 
 
-def test_cut_end_of_a_curve_stroke_ends_straight():
-    """The middle of the edge must not inherit the handle of the segment
-    the corner ended: the last segment would loop back behind it."""
-    pts = cut_end_points([10, 60, 97], edge_x=100.0)
+def test_cut_start_of_a_curve_stroke_keeps_the_next_handle():
+    """At a cut start the segment from the edge's middle is straight, and
+    the point after it keeps its own handle for the segment it starts."""
+    end = cut_end_points([190, 140, 103], edge_x=100.0)
     pts = [
-        dataclasses.replace(p, curve=((q.x + p.x) / 2, 30.0)) if q else p
-        for q, p in zip([None] + pts[:-1], pts)
+        dataclasses.replace(p, flags={0x20: 0x10}.get(p.flags, p.flags))
+        for p in reversed(end)
+    ]
+    pts = [
+        dataclasses.replace(p, curve=((p.x + q.x) / 2, 50.0)) if q else p
+        for p, q in zip(pts, pts[1:] + [None])
     ]
     points, _ = stroke_cut.split_cut_ends(pts, 10.0)
     samples = stroke_path.sample_curve_points(points, VectorType.CURVE)
-    last = [s.x for s in samples if s.segment == len(points) - 2]
-    assert min(last) > 96.9
-    assert np.all(np.diff(last) >= 0)
+
+    def y_span(seg):
+        ys = [s.y for s in samples if s.segment == seg]
+        return max(ys) - min(ys)
+
+    assert y_span(0) < 0.01
+    assert y_span(1) > 5.0
+
+
+def test_spline_stops_at_a_corner_point():
+    """A point with flag 0x1 is a corner: CSP bends the line there instead of
+    rounding it, so the segments on either side are fitted without the
+    points past the corner. Rounding it carried a line that turns back on
+    itself 40-50 px past the corner."""
+    pts = [
+        VectorPoint(x=40.0, y=0.0, pressure=1.0),
+        VectorPoint(x=0.0, y=0.0, pressure=1.0, flags=0x1),
+        VectorPoint(x=0.0, y=40.0, pressure=1.0),
+        VectorPoint(x=0.0, y=80.0, pressure=1.0),
+    ]
+    samples = stroke_path.sample_curve_points(pts, VectorType.STANDARD, aa_on=False)
+    dx, dy = samples[0].x - 40.0, samples[0].y  # the samples' sub-pixel shift
+    assert min(s.x - dx for s in samples) >= -0.01
+    assert min(s.y - dy for s in samples) >= -0.01
+
+
+def test_a_short_end_segment_does_not_hook_behind_its_point():
+    """A 34 px first segment followed by a 730 px one (a real stroke's
+    points): the far point's small negative weight used to pull the curve
+    49 px back behind the first point. CSP's line starts at the point."""
+    pts = [
+        VectorPoint(x=1503.5, y=1080.3, pressure=0.2),
+        VectorPoint(x=1503.2, y=1113.6, pressure=0.5),
+        VectorPoint(x=1496.1, y=1842.5, pressure=0.6),
+        VectorPoint(x=1494.0, y=2055.1, pressure=0.5),
+    ]
+    samples = stroke_path.sample_curve_points(pts, VectorType.STANDARD, aa_on=False)
+    dy = samples[0].y - 1080.3
+    assert min(s.y - dy for s in samples) >= 1080.3 - 0.5
+
+
+def test_evenly_spaced_points_keep_the_six_point_spline():
+    """The reach limit only moves points much further than the segment:
+    an evenly spaced stroke keeps its window unchanged."""
+    pts = [VectorPoint(x=10.0 * k, y=(k % 2) * 6.0, pressure=1.0) for k in range(8)]
+    for i in range(len(pts) - 1):
+        w = stroke_path.standard_window(pts, i)
+        n = len(pts)
+        raw = [pts[max(0, min(n - 1, j))] for j in range(i - 2, i + 4)]
+        assert w == tuple((q.x, q.y) for q in raw)
+
+
+def test_a_curve_handle_shapes_the_segment_leaving_its_point():
+    """CSP bends a CURVE segment by the handle of the point it starts at
+    (the handles lie between that point and the next)."""
+    pts = [
+        VectorPoint(x=0.0, y=0.0, pressure=1.0, curve=(50.0, 100.0)),
+        VectorPoint(x=100.0, y=0.0, pressure=1.0, curve=(150.0, 0.0)),
+        VectorPoint(x=200.0, y=0.0, pressure=1.0),
+    ]
+    samples = stroke_path.sample_curve_points(pts, VectorType.CURVE, aa_on=False)
+    dy = samples[0].y
+    first = [s.y - dy for s in samples if s.segment == 0]
+    second = [s.y - dy for s in samples if s.segment == 1]
+    assert max(first) == pytest.approx(50.0, abs=0.5)
+    assert max(abs(y) for y in second) < 0.01
+
+
+def test_cut_end_of_a_curve_stroke_ends_straight():
+    """The segment to the middle of the edge must not keep the handle the
+    point before it had for the segment to the corner: it would bend
+    (and could loop back behind the point)."""
+    pts = cut_end_points([10, 60, 97], edge_x=100.0)
+    pts = [
+        dataclasses.replace(p, curve=((p.x + q.x) / 2, 50.0)) if q else p
+        for p, q in zip(pts, pts[1:] + [None])
+    ]
+    points, _ = stroke_cut.split_cut_ends(pts, 10.0)
+    samples = stroke_path.sample_curve_points(points, VectorType.CURVE)
+    last = [s for s in samples if s.segment == len(points) - 2]
+    xs = [s.x for s in last]
+    assert min(xs) > 96.9
+    assert np.all(np.diff(xs) >= 0)
+    assert max(s.y for s in last) - min(s.y for s in last) < 0.01
 
 
 def test_only_the_cut_end_itself_is_cut():
@@ -1093,10 +1259,10 @@ def test_two_point_stroke_is_cut_square():
 
 
 def test_cut_side_is_judged_on_the_stored_path(monkeypatch):
-    """Aliased stamps sit half a pixel off the stored path. The side to keep
-    is judged against the edge in stored coordinates, so the path handed
-    over must be too: with the offset, a thin end could be judged from the
-    wrong side and cut on its body."""
+    """Aliased stamps may sit off the stored path (``CLIP_SUBPIXEL_OFFSET_AA_OFF``).
+    The side to keep is judged against the edge in stored coordinates, so
+    the path handed over must be too: with an offset, a thin end could be
+    judged from the wrong side and cut on its body."""
     seen = []
     real = stroke_cut.settle_cut_edges
 
@@ -1285,3 +1451,61 @@ def test_locked_flow_is_not_applied_twice():
         stamp.sample_flow_factor(VectorSample(x=0.0, y=0.0, pressure=1.0, flow=0.3))
         == 0.3
     )
+
+
+# ---------------------------------------------------------------------------
+# Anti-aliasing-off hard discs
+# ---------------------------------------------------------------------------
+
+
+def test_aliased_hard_stroke_is_all_or_nothing():
+    """CSP draws a hard disc stroke of an anti-aliasing-off brush with no
+    partly covered pixels (``stamp.alias_off_edges``)."""
+    a = render(brush(anti_alias=0, hardness=1.0), line(op=1.0, bsize=5.0))
+    levels = np.unique(np.round(a, 3))
+    assert len(levels) == 2 and levels[0] == 0.0
+
+
+def test_aliased_pressure_stroke_keeps_its_faded_end():
+    """An anti-aliasing-off hard stroke whose opacity follows pressure is
+    all-or-nothing in coverage, not in opacity: the faint end stays drawn
+    at its own opacity rather than cut away at half the stroke's peak."""
+    pts = [
+        VectorPoint(x=float(x), y=30.0, pressure=p, size=1.0, velocity=1.0)
+        for x, p in zip(np.linspace(10, 150, 8), np.linspace(1.0, 0.1, 8))
+    ]
+    a = render(
+        brush(anti_alias=0, hardness=1.0, opacity_effector=OPACITY_CURVE),
+        stroke_of(pts, op=1.0, bsize=5.0),
+        curves={7: [(0, 0), (1, 1)]},
+    )
+    peaks = [float(a[25:36, c].max()) for c in (20, 80, 140)]
+    assert peaks[0] > peaks[1] > peaks[2] > 0.05
+
+
+def test_aliased_stroke_stays_hard_in_a_supersampled_layer():
+    """Another brush with anti-aliasing on makes the layer supersampled;
+    the anti-aliasing-off stroke must still come out with no partly
+    covered pixels."""
+    aa_on = dataclasses.replace(R.default_brush(2), anti_alias=2)
+    out = R.render_vector_line_stamp(
+        [line(op=1.0, bsize=5.0)],
+        (60, 170),
+        None,
+        {},
+        {},
+        brushes={1: brush(anti_alias=0, hardness=1.0), 2: aa_on},
+    )
+    levels = np.unique(np.asarray(out[..., 3]))
+    assert len(levels) == 2 and levels[0] == 0
+
+
+def test_aliased_stroke_sits_on_its_stored_path():
+    """A vertical anti-aliasing-off line through x = 50.5 is centred on
+    pixel column 50 (``CLIP_SUBPIXEL_OFFSET_AA_OFF``); it was drawn half a
+    pixel to the right."""
+    pts = [VectorPoint(x=50.5, y=float(y), pressure=1.0) for y in range(10, 51, 5)]
+    a = render(brush(anti_alias=0, hardness=1.0), stroke_of(pts, op=1.0, bsize=3.0))
+    cols = a[20:40].sum(0)
+    centre = float((cols * (np.arange(cols.size) + 0.5)).sum() / cols.sum())
+    assert centre == pytest.approx(50.5, abs=0.15)
