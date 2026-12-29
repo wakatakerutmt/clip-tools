@@ -87,7 +87,7 @@ class ClipImage(ClipLayer):
         keyframe_offsets = layer_keyframe_offsets(dfs, clip_data)
 
         # Before process_clip_data, which would drop the masks' blocks.
-        masks = layer_masks(clip_data, dfs, touched_layer_ids)
+        masks = layer_masks(clip_data, dfs, touched_layer_ids, canvas_size)
 
         record = augment_layer_df(dfs["Layer"])
         raster, _auxillary_list = process_clip_data(

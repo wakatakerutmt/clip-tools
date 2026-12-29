@@ -6,15 +6,18 @@ content, and CSP hides the layer where no block is stored (compared with
 CSP's export, #221). The mask is on while bit 1 of ``LayerVisibility`` is set:
 with it cleared, CSP draws the layer whole.
 
-Only a leaf's mask is drawn, and only where it is not moved on the canvas:
-every offset but the mask offscreen's is 0, or, on a layer whose image is
-placed by its offsets (``DrawToRenderOffscreenType`` empty, ClipLayer.bbox),
-the layer's offset (``LayerOffset*``) and the mask's (``LayerMaskOffset*``)
-cancel out, as when the image was moved and the mask left where it was
-(compared with CSP's export, #241). The mask plane starts at the mask
-offscreen's offset (``LayerMaskOffscrOffsetX/Y``), as a layer image does at
-``LayerRenderOffscrOffset*`` (#241). A folder's, and a mask moved on the
-canvas, stay unsupported (not compared with CSP).
+Only a leaf's mask is drawn. The mask plane's top-left is on the canvas at
+the sum of the layer's offset (``LayerOffset*``), the mask's
+(``LayerMaskOffset*``) and the mask offscreen's (``LayerMaskOffscrOffset*``),
+and CSP hides the layer where the plane does not reach (compared with CSP's
+export of a mask left where it was when its image moved, of one moved on the
+canvas, and of one moved only in its offscreen, #241). That is drawn on a
+layer whose image is placed by its offsets (``DrawToRenderOffscreenType``
+empty, ClipLayer.bbox), and on any layer with no offset but the mask
+offscreen's. A folder's mask, a mask with offsets on an image with its
+offsets baked in, and a mask that shows the layer where no block is stored
+(white init colour) that does not cover the canvas stay unsupported (not
+compared with CSP).
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ import pandas as pd
 
 from clip_tools.constants import LayerFolderBit, LayerVisibilityBit
 from clip_tools.processing import mipmap_offscreen_ids
-from clip_tools.structs.layer_blocks import process_layer_blocks
+from clip_tools.structs.layer_blocks import process_layer_blocks, shows_unstored
 from clip_tools.text_render import cell
 
 logger = logging.getLogger(__name__)
@@ -37,57 +40,77 @@ logger = logging.getLogger(__name__)
 _LEAF_TYPES = ("raster", "vector", "text", "gradient")
 
 
-def _still(row) -> bool:
-    """Whether the mask of the Layer ``row`` is not moved on the canvas, in the
-    cases compared with CSP (#241): every offset but the mask offscreen's 0, or
-    on an image placed by its offsets, the layer's and the mask's cancelling."""
+def _placed(row) -> bool:
+    """Whether the mask of the Layer ``row`` is placed as compared with CSP
+    (#241): on an image placed by its offsets, or with no offset but the mask
+    offscreen's."""
     columns = ("LayerOffset", "LayerRenderOffscrOffset", "LayerMaskOffset")
-    if not any(int(cell(row, f"{c}{a}", 0)) for c in columns for a in "XY"):
-        return True
-    return cell(row, "DrawToRenderOffscreenType") is None and all(
-        int(cell(row, f"LayerOffset{a}", 0)) + int(cell(row, f"LayerMaskOffset{a}", 0))
-        == 0
-        for a in "XY"
+    return cell(row, "DrawToRenderOffscreenType") is None or not any(
+        int(cell(row, f"{c}{a}", 0)) for c in columns for a in "XY"
     )
+
+
+def _origin(row) -> Tuple[int, int]:
+    """The canvas point (x, y) of the top-left of the mask plane of ``row``."""
+    columns = ("LayerOffset", "LayerMaskOffset", "LayerMaskOffscrOffset")
+    x, y = (sum(int(cell(row, f"{c}{a}", 0)) for c in columns) for a in "XY")
+    return x, y
 
 
 def _drawn(row) -> bool:
     """Whether the mask of the Layer ``row`` is drawn: it is on, on a leaf,
-    and not moved on the canvas (``_still``)."""
+    and placed as compared with CSP (``_placed``)."""
     return (
         bool(int(cell(row, "LayerVisibility", 0)) & LayerVisibilityBit.MASK_ON)
         and not int(cell(row, "LayerFolder", 0)) & LayerFolderBit.IS_FOLDER
-        and _still(row)
+        and _placed(row)
     )
 
 
 def _on_canvas(
     plane: np.ndarray, x: int, y: int, canvas_size: Tuple[int, int]
-) -> Optional[np.ndarray]:
+) -> np.ndarray:
     """``plane`` placed with its top-left at canvas point (``x``, ``y``) and
-    cut to the canvas; None unless it covers the whole canvas (some planes
-    are padded to whole blocks; a smaller one stays unsupported)."""
+    cut to the canvas; 0 (the layer hidden) where it does not reach."""
     height, width = canvas_size
-    if x > 0 or y > 0 or plane.shape[0] + y < height or plane.shape[1] + x < width:
-        return None
-    return plane[-y : height - y, -x : width - x]
+    out = np.zeros((height, width), np.uint8)
+    x0, y0 = max(x, 0), max(y, 0)
+    x1, y1 = min(x + plane.shape[1], width), min(y + plane.shape[0], height)
+    if x0 < x1 and y0 < y1:
+        out[y0:y1, x0:x1] = plane[y0 - y : y1 - y, x0 - x : x1 - x]
+    return out
+
+
+def _covers(plane: np.ndarray, x: int, y: int, canvas_size: Tuple[int, int]) -> bool:
+    height, width = canvas_size
+    return (
+        x <= 0
+        and y <= 0
+        and plane.shape[0] + y >= height
+        and plane.shape[1] + x >= width
+    )
 
 
 def layer_masks(
     clip_data: dict,
     dfs: Dict[str, pd.DataFrame],
     touched_layer_ids: Optional[Iterable[int]] = None,
+    canvas_size: Optional[Tuple[int, int]] = None,
 ) -> Dict[int, np.ndarray]:
     """The plane (uint8, the size its offscreen gives) of each mask that is
     drawn (on, on a leaf, not moved on the canvas), by layer id. Takes every mask's
     blocks out of ``clip_data``, drawn or not: nothing else reads them.
-    Layers outside ``touched_layer_ids`` (when given) are skipped."""
+    Layers outside ``touched_layer_ids`` (when given) are skipped, and, with
+    ``canvas_size``, a mask that shows the layer where no block is stored and
+    does not cover the canvas (not compared with CSP)."""
     offscreens = dfs.get("Offscreen")
     mask_ids = mipmap_offscreen_ids(dfs, "LayerLayerMaskMipmap")
     if offscreens is None or not mask_ids:
         return {}
     touched = set(touched_layer_ids) if touched_layer_ids is not None else None
-    drawn = {int(row["MainId"]) for _, row in dfs["Layer"].iterrows() if _drawn(row)}
+    drawn = {
+        int(row["MainId"]): row for _, row in dfs["Layer"].iterrows() if _drawn(row)
+    }
     masks: Dict[int, np.ndarray] = {}
     for _, offscreen in offscreens[offscreens["MainId"].isin(mask_ids)].iterrows():
         key = offscreen["BlockData"]
@@ -106,8 +129,15 @@ def layer_masks(
         except Exception:
             logger.exception(f"Error processing the mask of layer {layer_id}")
             continue
-        if plane.ndim == 2 and plane.dtype == np.uint8:
-            masks[layer_id] = plane
+        if plane.ndim != 2 or plane.dtype != np.uint8:
+            continue
+        if (
+            canvas_size is not None
+            and shows_unstored(offscreen)
+            and not _covers(plane, *_origin(drawn[layer_id]), canvas_size)
+        ):
+            continue
+        masks[layer_id] = plane
     return masks
 
 
@@ -117,10 +147,8 @@ def attach_masks(
     layer_df: pd.DataFrame,
     canvas_size: Tuple[int, int],
 ) -> None:
-    """Set each mask that is on on its leaf's image in ``raster`` (layer id →
-    LayerEntry). Only a mask not moved on the canvas, the cases compared with
-    CSP: a moved one stays unsupported. The plane starts at the mask offscreen's offset and is cut
-    to the canvas; one that does not cover the canvas stays unsupported."""
+    """Set each mask that is drawn (``_drawn``) on its leaf's image in
+    ``raster`` (layer id → LayerEntry), placed on the canvas (``_origin``)."""
     rows = layer_df.set_index("MainId")
     for layer_id, plane in masks.items():
         entry = raster.get(layer_id)
@@ -129,11 +157,5 @@ def attach_masks(
         row = rows.loc[layer_id]
         if not _drawn(row):
             continue
-        placed = _on_canvas(
-            plane,
-            int(cell(row, "LayerMaskOffscrOffsetX", 0)),
-            int(cell(row, "LayerMaskOffscrOffsetY", 0)),
-            canvas_size,
-        )
-        if placed is not None:
-            raster[layer_id] = dataclasses.replace(entry, mask=placed)
+        placed = _on_canvas(plane, *_origin(row), canvas_size)
+        raster[layer_id] = dataclasses.replace(entry, mask=placed)

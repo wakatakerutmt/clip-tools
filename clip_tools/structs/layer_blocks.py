@@ -49,6 +49,16 @@ def stored_blocks_box(
 WHITE_INIT_COLOR = 0xFFFFFFFF
 
 
+def _white(attr_ds) -> bool:
+    return attr_ds.has_init_color and attr_ds.init_color == WHITE_INIT_COLOR
+
+
+def shows_unstored(offscreen: pd.Series) -> bool:
+    """Whether the mask ``offscreen`` shows its layer where no block is stored
+    (white init colour, #233)."""
+    return _white(process_offscreen_attributes(offscreen["Attribute"]))
+
+
 def process_layer_blocks(
     blocks: List[Tuple[int, bytes]], offscreen: pd.Series, mask: bool = False
 ) -> np.ndarray:
@@ -63,8 +73,7 @@ def process_layer_blocks(
     num_channels = attr_ds.num_channels
 
     if num_channels == 0:
-        white = attr_ds.has_init_color and attr_ds.init_color == WHITE_INIT_COLOR
-        fill = 255 if mask and white else 0
+        fill = 255 if mask and _white(attr_ds) else 0
         buffer = np.full(
             (num_rows * block_height, num_cols * block_width), fill, dtype=np.uint8
         )
