@@ -147,13 +147,49 @@ def test_a_mask_padded_to_whole_blocks_is_cut_to_the_canvas():
     assert raster[7].mask.shape == (H, W) and (raster[7].mask == 255).all()
 
 
-@pytest.mark.parametrize("column", ["LayerOffsetX", "LayerRenderOffscrOffsetY"])
-def test_a_moved_layers_mask_goes_nowhere(column):
+@pytest.mark.parametrize("column", ["LayerOffsetX", "LayerMaskOffsetY"])
+def test_a_mask_moved_on_the_canvas_goes_nowhere(column):
     dfs, _ = mask_tables()
     dfs["Layer"][column] = 2
     raster = leaf_raster()
     attach_masks(raster, {7: np.full((H, W), 255, np.uint8)}, dfs["Layer"], (H, W))
     assert raster[7].mask is None
+
+
+def test_offsets_on_an_image_with_its_offsets_baked_in_go_nowhere():
+    # Its image is not placed by its offsets (ClipLayer.bbox): not compared with CSP
+    dfs, _ = mask_tables()
+    dfs["Layer"]["DrawToRenderOffscreenType"] = 10
+    dfs["Layer"]["LayerOffsetX"] = -3
+    dfs["Layer"]["LayerMaskOffsetX"] = 3
+    raster = leaf_raster()
+    attach_masks(raster, {7: np.full((H, W), 255, np.uint8)}, dfs["Layer"], (H, W))
+    assert raster[7].mask is None
+
+
+@pytest.mark.parametrize(
+    "offsets",
+    [
+        {
+            "LayerOffsetX": -3,
+            "LayerOffsetY": -2,
+            "LayerMaskOffsetX": 3,
+            "LayerMaskOffsetY": 2,
+        },
+        {"LayerRenderOffscrOffsetX": -5, "LayerRenderOffscrOffsetY": -4},
+    ],
+    ids=["the image moved, the mask left", "the image stored off the canvas"],
+)
+def test_a_mask_left_where_it_was_is_drawn(offsets):
+    # The layer's and the mask's offsets cancel: CSP keeps the mask still (#241)
+    dfs, clip_data = mask_tables()
+    for column, value in offsets.items():
+        dfs["Layer"][column] = value
+    assert 7 in layer_masks(clip_data, dfs)
+    plane = np.arange(H * W, dtype=np.uint8).reshape(H, W)
+    raster = leaf_raster()
+    attach_masks(raster, {7: plane}, dfs["Layer"], (H, W))
+    assert np.array_equal(raster[7].mask, plane)
 
 
 def masked_leaf(mask):
@@ -187,6 +223,32 @@ def test_the_compositor_draws_a_leaf_through_its_mask(boxed):
     expected[2, 2] = 0.2
     assert np.allclose(alpha, expected)
     assert np.allclose(src.shape, src.alpha)
+
+
+def test_the_mask_hides_the_border_too(monkeypatch):
+    # The フチ is drawn around the unmasked shape, then the mask hides both (#241)
+    from clip_tools.composite import compositor
+
+    monkeypatch.setattr(
+        compositor,
+        "edge_effect",
+        lambda layer: types.SimpleNamespace(width=1.0, color=(1, 0, 0)),
+    )
+    monkeypatch.setattr(
+        compositor,
+        "edge_cover_on_canvas",
+        lambda raster, layer, width: np.ones((H, W, 1), np.float32),
+    )
+    layer = masked_leaf(np.zeros((H, W), np.uint8))
+    layer._raster[7].image[..., 3] = 0  # only the border would show
+    layer._raster[7].mask[:, :2] = 255
+    src = Compositor((0, 0, W, H), None, None, isolated=True)._get_source(
+        layer, boxed=False
+    )
+    top, left, bottom, right = src.box
+    alpha = np.zeros((H, W))
+    alpha[top:bottom, left:right] = src.alpha[..., 0]
+    assert (alpha[:, :2] == 1.0).all() and (alpha[:, 2:] == 0.0).all()
 
 
 def test_the_init_colour_payload_is_still_read_when_stored():
