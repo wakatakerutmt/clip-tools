@@ -27,6 +27,7 @@ from clip_tools.composite.unsupported import (
     warn_unsupported,
 )
 from clip_tools.constants import LayerKind
+from clip_tools.layer_keyframes import Pose
 from clip_tools.types import LayerEntry, LayerRecord
 
 KEYFRAME_COLUMNS = {
@@ -266,11 +267,17 @@ def test_a_drawn_mask_is_not_reported():
 
 
 @pytest.mark.parametrize(
-    "entry", [{"offset": (3.0, 0.0)}, {"original": True}], ids=["keyframes", "material"]
+    "entry, pose",
+    [
+        ({}, Pose(matrix=np.array([[1.0, 0, 3], [0, 1, 0], [0, 0, 1]]))),
+        ({"original": True}, None),
+    ],
+    ids=["keyframes", "material"],
 )
-def test_a_mask_on_a_moved_image_is_left_out_and_reported(entry):
+def test_a_mask_on_a_moved_image_is_left_out_and_reported(entry, pose):
     # the image moves and the mask would stay where it is
     layer = masked_layer(**entry)
+    layer._pose = pose
     assert leaf_mask(layer) is None
     assert unsupported_features(layer) == [Feature.LAYER_MASK]
 

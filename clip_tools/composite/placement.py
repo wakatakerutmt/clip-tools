@@ -70,6 +70,34 @@ def move_raster_on_canvas(arr: np.ndarray, canvas_size, offset) -> np.ndarray:
     return out
 
 
+def place_raster_through(arr: np.ndarray, canvas_size, matrix) -> np.ndarray:
+    """``arr`` (RGBA uint8) put on the canvas through the 3 x 3 ``matrix`` on
+    pixel indices: ``move_raster_on_canvas`` when it only moves, else
+    ``warp_raster_on_canvas``."""
+    if np.array_equal(matrix[:2, :2], np.eye(2)) and not matrix[2, :2].any():
+        return move_raster_on_canvas(arr, canvas_size, (matrix[0, 2], matrix[1, 2]))
+    return warp_raster_on_canvas(arr, canvas_size, matrix)
+
+
+def warp_composite(color, shape, alpha, matrix, size):
+    """A composited (color, shape, alpha) put through the 3 x 3 ``matrix`` on
+    pixel indices onto an image of ``size`` (H, W): bilinear, on
+    premultiplied colour."""
+    h, w = size
+    flags = dict(
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0, 0),
+    )
+    planes = np.concatenate([color * alpha, alpha], axis=2).astype(np.float32)
+    planes = cv2.warpPerspective(planes, matrix, (w, h), **flags)
+    shape = cv2.warpPerspective(shape[..., 0], matrix, (w, h), **flags)[..., None]
+    alpha = planes[..., 3:]
+    color = planes[..., :3]
+    np.divide(color, alpha, out=color, where=alpha > 0)
+    return color, shape, alpha
+
+
 def place_raster_on_canvas(
     arr: np.ndarray,
     canvas_size,
@@ -135,5 +163,20 @@ def place_raster_on_canvas(
 
 
 def crop_to_viewport(arr: np.ndarray, viewport: Viewport) -> np.ndarray:
+    """The viewport's part of a canvas-sized ``arr``; transparent (0) where
+    the viewport reaches past the canvas (a folder moved by its keyframes is
+    composited over the part of its own canvas that lands on the viewport)."""
     left, top, right, bottom = viewport
-    return arr[top:bottom, left:right]
+    h, w = arr.shape[:2]
+    if left >= 0 and top >= 0 and right <= w and bottom <= h:
+        return arr[top:bottom, left:right]
+    out = np.zeros((bottom - top, right - left, *arr.shape[2:]), dtype=arr.dtype)
+    x0, y0, x1, y1 = max(left, 0), max(top, 0), min(right, w), min(bottom, h)
+    if x0 < x1 and y0 < y1:
+        out[y0 - top : y1 - top, x0 - left : x1 - left] = arr[y0:y1, x0:x1]
+    return out
+
+
+def translate(x: float, y: float) -> np.ndarray:
+    """A 3 x 3 matrix moving pixel indices by (``x``, ``y``)."""
+    return np.array([[1.0, 0.0, x], [0.0, 1.0, y], [0.0, 0.0, 1.0]])

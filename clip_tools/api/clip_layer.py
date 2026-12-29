@@ -28,6 +28,10 @@ logger = logging.getLogger(__name__)
 
 
 class ClipLayer:
+    # The layer at the frame drawn, as its timeline keyframes make it
+    # (clip_tools.layer_keyframes.Pose); set by ClipImage.set_frame.
+    _pose = None
+
     def __init__(
         self,
         record: pd.DataFrame,
@@ -379,6 +383,9 @@ class ClipLayer:
                 # Rendered from its strokes, which ``rasterize_vectors``
                 # already moved by the layer offset: canvas-placed as is.
                 return (0, 0, 0, 0)
+            placed_at = getattr(entry, "placed_at", None)
+            if placed_at is not None:
+                return (*placed_at, 0, 0)
             if meta.draw_to_render_offscreen_type is None:
                 layer_offset_x += meta.layer_render_offscr_offset_x
                 layer_offset_y += meta.layer_render_offscr_offset_y

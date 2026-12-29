@@ -18,10 +18,6 @@ class LayerEntry:
     clip_tools.gradient_render) for renderable entries; auxiliary entries
     use values like "invalid", "clipped", "group", "mipmap", "other".
 
-    offset, when set, is the canvas position of the image's top-left, which
-    may be fractional; otherwise the layer's ``bbox`` places it. Set for a
-    layer that its keyframes move (clip_tools.layer_keyframes).
-
     original is set when the image is an image material's image at its
     original size (ResizableOriginalMipmap): the compositor places it by the
     material's ResizableImageInfo (#115). The image CSP drew on the canvas
@@ -34,14 +30,20 @@ class LayerEntry:
     mask, when set, is the layer's mask placed on the canvas (uint8, the
     canvas's size; 255 shows the layer, 0 hides it), set while the mask is on
     (clip_tools.layer_masks, #221).
+
+    placed_at, when set, is where the image's top-left lies on the canvas,
+    for an image not placed as the layer's own: the image a layer with
+    keyframes has before them (TimeLineOriginalMipmap), stored when the moved
+    image is not, lies at ``LayerOffset + TimeLineRenderOriginalOffset``
+    (#104).
     """
 
     type: str
     image: np.ndarray
-    offset: Optional[Tuple[float, float]] = None
     original: bool = False
     stored: Optional[Tuple[int, int, int, int]] = None
     mask: Optional[np.ndarray] = None
+    placed_at: Optional[Tuple[int, int]] = None
 
     @cached_property
     def drawn_box(self) -> Optional[Tuple[int, int, int, int]]:
