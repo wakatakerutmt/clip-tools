@@ -416,6 +416,9 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         "LinkLayerLastModifiedCount",
         "LinkLayerInfo",
         "LinkLayerRenderSettings",
+        # A small number some linked layers also carry (#248): bookkeeping of
+        # the link like the columns above, not a render input.
+        "LinkLayerTime",
         "CropFrame",
         "LightTableReferCell",
         # Comic-story metadata type: workflow metadata, not a render input.

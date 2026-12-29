@@ -31,6 +31,15 @@ def test_an_image_material_linked_to_a_file_loads(test000_clip):
     assert LayerRecord.from_row(row).layer_name == row["LayerName"]
 
 
+def test_a_linked_layer_with_a_link_time_loads(test000_clip):
+    """Some linked layers also carry a link time (#248): bookkeeping that does
+    not change what the layer draws."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["LinkLayerItemUUID"] = "2d456e4496-8549-9a82-e902-b195c90ec3"
+    row["LinkLayerTime"] = 1.6666666666666667e-05
+    assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
 def test_unknown_column_still_raises(test000_clip):
     """The ignore list stays narrow: a column nobody has seen still stops the load."""
     row = list(test000_clip)[0]._record.iloc[0].copy()
