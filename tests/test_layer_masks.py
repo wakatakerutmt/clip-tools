@@ -83,13 +83,15 @@ def test_an_untouched_layers_mask_is_not_read():
 
 @pytest.mark.parametrize(
     "tables",
-    [{"visibility": 1}, {"mask_x": 4}, {"folder": 1}],
-    ids=["mask off", "moved mask", "folder"],
+    [{"visibility": 1}, {"mask_x": 4, "baked": 10}, {"folder": 1}],
+    ids=["mask off", "moved on an image with its offsets baked in", "folder"],
 )
 def test_a_mask_that_is_not_drawn_is_not_read(tables):
     folder = tables.pop("folder", 0)
+    baked = tables.pop("baked", None)
     dfs, clip_data = mask_tables(**tables)
     dfs["Layer"]["LayerFolder"] = folder
+    dfs["Layer"]["DrawToRenderOffscreenType"] = baked
     assert layer_masks(clip_data, dfs) == {}
     assert "extrnlidMASK" not in clip_data
 
@@ -128,8 +130,6 @@ def test_a_mask_that_is_on_goes_on_its_leaf(kind):
             (H, W),
         ),
         ({}, {}, (H, W)),  # nothing drawn
-        ({"mask_x": 1}, leaf_raster(), (H, W)),  # a moved mask
-        ({}, leaf_raster(), (H, W - 1)),  # smaller than the canvas
     ],
 )
 def test_other_masks_go_nowhere(tables, raster, plane_size):
@@ -147,13 +147,45 @@ def test_a_mask_padded_to_whole_blocks_is_cut_to_the_canvas():
     assert raster[7].mask.shape == (H, W) and (raster[7].mask == 255).all()
 
 
-@pytest.mark.parametrize("column", ["LayerOffsetX", "LayerMaskOffsetY"])
-def test_a_mask_moved_on_the_canvas_goes_nowhere(column):
+@pytest.mark.parametrize(
+    ("column", "x", "y"),
+    [
+        ("LayerOffsetX", 2, 0),
+        ("LayerMaskOffsetY", 0, 2),
+        ("LayerMaskOffscrOffsetX", 2, 0),
+    ],
+)
+def test_a_mask_moved_on_the_canvas_hides_the_layer_where_it_does_not_reach(
+    column, x, y
+):
+    # The plane is at LayerOffset + LayerMaskOffset + LayerMaskOffscrOffset, and
+    # CSP hides the layer outside it (CSP's export of a mask moved 200 px, #241)
     dfs, _ = mask_tables()
     dfs["Layer"][column] = 2
     raster = leaf_raster()
     attach_masks(raster, {7: np.full((H, W), 255, np.uint8)}, dfs["Layer"], (H, W))
-    assert raster[7].mask is None
+    expected = np.zeros((H, W), np.uint8)
+    expected[y:, x:] = 255
+    assert np.array_equal(raster[7].mask, expected)
+
+
+def test_a_mask_left_where_it_was_with_its_offscreen_moved_is_placed_by_all_three():
+    # The image moved by (a, b), the mask by (-a - c, -b - d), its offscreen
+    # by (c, d): the plane stays at the canvas origin (CSP's export, #241)
+    dfs, _ = mask_tables()
+    for column, value in {
+        "LayerOffsetX": 5,
+        "LayerMaskOffsetX": -7,
+        "LayerMaskOffscrOffsetX": 2,
+        "LayerOffsetY": 4,
+        "LayerMaskOffsetY": -5,
+        "LayerMaskOffscrOffsetY": 1,
+    }.items():
+        dfs["Layer"][column] = value
+    plane = np.arange(H * W, dtype=np.uint8).reshape(H, W)
+    raster = leaf_raster()
+    attach_masks(raster, {7: plane}, dfs["Layer"], (H, W))
+    assert np.array_equal(raster[7].mask, plane)
 
 
 def test_offsets_on_an_image_with_its_offsets_baked_in_go_nowhere():
@@ -300,10 +332,26 @@ def test_a_mask_starts_at_its_offscreen_offset():
     [(1, 0, (H, W + 1)), (0, -2, (H + 1, W))],
     ids=["starts inside the canvas", "ends inside the canvas"],
 )
-def test_a_mask_offscreen_that_does_not_cover_the_canvas_goes_nowhere(x, y, plane_size):
+def test_a_mask_offscreen_that_does_not_cover_the_canvas_hides_the_rest(
+    x, y, plane_size
+):
     dfs, _ = mask_tables()
     dfs["Layer"]["LayerMaskOffscrOffsetX"] = x
     dfs["Layer"]["LayerMaskOffscrOffsetY"] = y
     raster = leaf_raster()
     attach_masks(raster, {7: np.full(plane_size, 255, np.uint8)}, dfs["Layer"], (H, W))
-    assert raster[7].mask is None
+    mask = raster[7].mask
+    assert mask.shape == (H, W)
+    assert (mask[:, :x] == 0).all() and (mask[max(0, y + plane_size[0]) :] == 0).all()
+    assert mask.sum() == 255 * (min(H, y + plane_size[0]) - max(0, y)) * (W - x)
+
+
+@pytest.mark.parametrize(
+    ("offset", "kept"), [(0, True), (1, False)], ids=["covers", "does not cover"]
+)
+def test_a_white_init_mask_that_does_not_cover_the_canvas_is_not_read(offset, kept):
+    # Where such a mask's plane does not reach is not compared with CSP
+    dfs, clip_data = mask_tables(init_color=0xFFFFFFFF)
+    dfs["Layer"]["LayerMaskOffscrOffsetX"] = offset
+    canvas = (BLOCK, 2 * BLOCK)
+    assert (7 in layer_masks(clip_data, dfs, canvas_size=canvas)) is kept
