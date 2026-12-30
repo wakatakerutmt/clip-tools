@@ -12,7 +12,7 @@ from typing import Optional, Tuple
 import cv2
 import numpy as np
 
-from clip_tools.constants import LayerFolderBit
+from clip_tools.constants import LayerFolderBit, LayerVisibilityBit
 from clip_tools.structs.blob_parsers import EdgeEffect, parse_layer_effect_info
 from clip_tools.structs.resizable_image_attributes import (
     process_resizable_image_attributes,
@@ -35,6 +35,27 @@ def leaf_raster(layer) -> Optional[np.ndarray]:
     if entry is not None and entry.type in ("raster", "vector", "text", "gradient"):
         return entry.image
     return None
+
+
+def leaf_hsl(layer) -> Optional[Tuple[int, int, int]]:
+    """The (hue, saturation, lightness) of an HSL correction layer clipped
+    onto the layer below (clip_tools.adjustment_layers); None for any other
+    layer, and for one whose mask is on but not drawn (``leaf_mask``)."""
+    raster = getattr(layer, "_raster", None)
+    entry = raster.get(layer.layer_id) if raster is not None else None
+    if getattr(entry, "type", None) != "adjustment":
+        return None
+    meta = getattr(layer, "metadata", None)
+    mask_on = (
+        int(getattr(meta, "layer_visibility", 0) or 0) & LayerVisibilityBit.MASK_ON
+    )
+    if (
+        mask_on
+        and getattr(meta, "layer_layer_mask_mipmap", None)
+        and leaf_mask(layer) is None
+    ):
+        return None
+    return entry.hsl
 
 
 def leaf_mask(layer) -> Optional[np.ndarray]:

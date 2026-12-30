@@ -15,7 +15,9 @@ class LayerEntry:
 
     type is "raster", "vector", "text" (drawn from text settings, see
     clip_tools.text_render) or "gradient" (drawn from gradient settings, see
-    clip_tools.gradient_render) for renderable entries; auxiliary entries
+    clip_tools.gradient_render) for renderable entries, or "adjustment" (an
+    HSL correction layer clipped onto the layer below, drawn by the
+    compositor from ``hsl``, see clip_tools.adjustment_layers); auxiliary entries
     use values like "invalid", "clipped", "group", "mipmap", "other".
 
     original is set when the image is an image material's image at its
@@ -44,6 +46,9 @@ class LayerEntry:
     stored: Optional[Tuple[int, int, int, int]] = None
     mask: Optional[np.ndarray] = None
     placed_at: Optional[Tuple[int, int]] = None
+    # An HSL correction layer's (hue, saturation, lightness), type
+    # "adjustment" (clip_tools.adjustment_layers, #251)
+    hsl: Optional[Tuple[int, int, int]] = None
 
     @cached_property
     def drawn_box(self) -> Optional[Tuple[int, int, int, int]]:

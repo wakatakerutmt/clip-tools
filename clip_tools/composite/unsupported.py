@@ -14,13 +14,14 @@ from __future__ import annotations
 import enum
 import logging
 from contextlib import contextmanager
-from typing import Callable, Iterator, List, NamedTuple, Optional
+from typing import Callable, Iterator, List, NamedTuple, Optional, Tuple
 
 from clip_tools.composite.leaf import (
     flag_on,
     image_material_transform,
     is_group,
     keyframe_pose,
+    leaf_hsl,
     leaf_mask,
 )
 from clip_tools.constants import LayerKind, LayerVisibilityBit
@@ -103,8 +104,13 @@ def _is_3d(layer) -> bool:
 
 
 def _is_adjustment(layer) -> bool:
-    """A colour-correction layer (トーンカーブ etc.)."""
-    return _layer_kind(getattr(layer, "metadata", None)) == LayerKind.FILTER
+    """A colour-correction layer (トーンカーブ etc.), but an HSL one clipped
+    onto the layer below (clip_tools.adjustment_layers): the compositor draws
+    that in a clipping chain, and warns itself when it cannot."""
+    return (
+        _layer_kind(getattr(layer, "metadata", None)) == LayerKind.FILTER
+        and leaf_hsl(layer) is None
+    )
 
 
 def _entry(layer):
@@ -178,14 +184,20 @@ class UnsupportedLayer(NamedTuple):
 UNSUPPORTED_LOG_KEY = "clip_tools_unsupported_layer"
 
 
-def warn_unsupported(layer) -> None:
-    """Log once per layer that ``layer``, which is being composited, uses features
-    clip-tools does not draw, so the result may differ from CSP."""
+def warn_unsupported(layer, also: Tuple[Feature, ...] = ()) -> None:
+    """Log that ``layer``, which is being composited, uses features clip-tools
+    does not draw, so the result may differ from CSP: once per layer, and again
+    when a feature not yet logged for it comes up. ``also``: the features the
+    compositor knows it could not draw here, beside those."""
     features = unsupported_features(layer)
-    if not features or getattr(layer, "unsupported_warned", False):
+    features += [f for f in also if f not in features]
+    warned = getattr(layer, "unsupported_warned", ())
+    if not features or set(features) <= set(warned):
         return
     try:
-        layer.unsupported_warned = True
+        layer.unsupported_warned = tuple(warned) + tuple(
+            f for f in features if f not in warned
+        )
     except AttributeError:  # an object that takes no attributes: warn each time
         pass
     found = UnsupportedLayer(
@@ -204,22 +216,25 @@ class _Collector(logging.Handler):
     def __init__(self, found: List[UnsupportedLayer]):
         super().__init__(logging.WARNING)
         self.found = found
-        self.seen: set = set()
+        self.seen: dict = {}
 
     def emit(self, record: logging.LogRecord) -> None:
         item = getattr(record, UNSUPPORTED_LOG_KEY, None)
         if item is None:
             return
         # the same layer composited again (another row, or the file opened
-        # again) is listed once
+        # again) is listed once, with every feature logged for it
         key = (
             item.layer_id
             if item.layer_id is not None
             else (item.name, tuple(item.features))
         )
-        if key not in self.seen:
-            self.seen.add(key)
+        listed = self.seen.get(key)
+        if listed is None:
+            self.seen[key] = item
             self.found.append(item)
+        else:
+            listed.features.extend(f for f in item.features if f not in listed.features)
 
 
 @contextmanager

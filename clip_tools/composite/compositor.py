@@ -31,6 +31,7 @@ from clip_tools.composite.leaf import (
     keyframe_matrix,
     keyframe_pose,
     leaf_drawn_box,
+    leaf_hsl,
     leaf_mask,
     leaf_raster,
 )
@@ -44,7 +45,12 @@ from clip_tools.composite.placement import (
     warp_composite,
     warp_raster_on_canvas,
 )
-from clip_tools.composite.unsupported import drawn_from_settings, warn_unsupported
+from clip_tools.composite.hsl import hsl
+from clip_tools.composite.unsupported import (
+    Feature,
+    drawn_from_settings,
+    warn_unsupported,
+)
 from clip_tools.constants import LayerComposite
 
 # Required Cython kernels, like ``clip_tools.rendering``'s: a missing or
@@ -381,9 +387,11 @@ class Compositor:
         Only what has been checked against CSP's export takes this path: a
         shown NORMAL base at full opacity (a leaf, or a folder by its
         composited colour and alpha, #107), and shown clipped layers that are
-        all NORMAL leaves. Otherwise (including a chain mixing NORMAL and
-        other blend modes) it returns False and draws nothing, and the caller
-        uses the masked over-blend.
+        all NORMAL leaves; a leaf base below full opacity too when every shown
+        clipped layer is an HSL correction (clip_tools.adjustment_layers).
+        Otherwise (including a chain mixing NORMAL and other blend modes) it
+        returns False and draws nothing, and the caller uses the masked
+        over-blend.
         """
         shown = [c for c in clipped if self.is_shown(c)]
         if (
@@ -391,7 +399,7 @@ class Compositor:
             or (is_group(base) and not _clips_by_folder_alpha(self, base))
             or not self.is_shown(base)
             or _blend_mode(base) != LayerComposite.NORMAL
-            or _stored_opacity(base) < 255
+            or (_stored_opacity(base) < 255 and any(leaf_hsl(c) is None for c in shown))
             or any(
                 is_group(c) or _blend_mode(c) != LayerComposite.NORMAL for c in shown
             )
@@ -408,6 +416,18 @@ class Compositor:
         # Only the base's box matters: the chain keeps the base's alpha, and
         # a clipped layer is transparent outside its own box.
         for layer in shown:
+            if (settings := leaf_hsl(layer)) is not None:
+                # A correction recolours what the chain has drawn so far,
+                # through its mask (clip_tools.adjustment_layers)
+                a = self._get_const(layer)[1]
+                if (mask := leaf_mask(layer)) is not None:
+                    top, left, bottom, right = box
+                    visible = crop_to_viewport(mask, self._viewport)
+                    visible = visible[top:bottom, left:right, None]
+                    a = a * (visible.astype(np.float32) / 255.0)
+                color = color * (1.0 - a) + hsl(color, *settings) * a
+                warn_unsupported(layer)
+                continue
             clipped_src = self._get_source(layer, boxed=True)
             if clipped_src is not None:
                 warn_unsupported(layer)
@@ -535,6 +555,9 @@ class Compositor:
                 # clips with (_own_alpha): nothing of it is drawn
                 if drawn_from_settings(layer) and self.is_shown(layer):
                     warn_unsupported(layer)
+                elif leaf_hsl(layer) is not None and self.is_shown(layer):
+                    # Drawn only in a clipping chain (apply_clipping_chain)
+                    warn_unsupported(layer, also=(Feature.ADJUSTMENT_LAYER,))
                 return None
         elif (matrix := keyframe_matrix(layer)) is not None:
             left, top, right, bottom = self._viewport
