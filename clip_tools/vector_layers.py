@@ -151,8 +151,10 @@ def _rasterize_vectors_worker_init(
     dfs,
     multiply_cascade_depths,
     layer_offsets,
+    boxes=None,
 ) -> None:
     _WORKER_CTX["canvas_shape"] = canvas_shape
+    _WORKER_CTX["boxes"] = boxes or {}
     _WORKER_CTX["brush_styles"] = brush_styles
     _WORKER_CTX["pattern_images"] = pattern_images
     _WORKER_CTX["dfs"] = dfs
@@ -173,10 +175,12 @@ def _rasterize_one(args):
     depth = multiply_cascade_depths.get(key, 0)
 
     offset = _WORKER_CTX.get("layer_offsets", {}).get(key)
+    box = _WORKER_CTX.get("boxes", {}).get(key)
+    offset = box_offset(offset, box)
     strokes = parse_layer_strokes(value, offset)
     rendered = render_vector_line_stamp(
         strokes,
-        canvas_shape,
+        box_shape(box, canvas_shape),
         brush_styles,
         pattern_images,
         dfs,
@@ -184,6 +188,49 @@ def _rasterize_one(args):
         layer_offset=offset,
     )
     return key, rendered
+
+
+def box_offset(
+    offset: Optional[Tuple[int, int]], box: Optional[Tuple[int, int, int, int]]
+) -> Optional[Tuple[int, int]]:
+    """The layer ``offset`` a vector is drawn with over its box: strokes and
+    paper grain alike moved by the box's top-left, so the canvas part is
+    drawn as on the canvas."""
+    if box is None:
+        return offset
+    ox, oy = offset or (0, 0)
+    return (ox - box[0], oy - box[1])
+
+
+def box_shape(
+    box: Optional[Tuple[int, int, int, int]], canvas_shape: Tuple[int, int]
+) -> Tuple[int, int]:
+    """(height, width) of a vector render: its box's, or the canvas's."""
+    if box is None:
+        return canvas_shape
+    x0, y0, x1, y1 = box
+    return (y1 - y0, x1 - x0)
+
+
+def vector_layer_boxes(
+    dfs: Dict[str, pd.DataFrame], reaches: Dict[int, Tuple[int, int, int, int]]
+) -> Dict[str, Tuple[int, int, int, int]]:
+    """``{vector_data_key: box}`` for the vectors of the layers in
+    ``reaches`` (see ``rasterize_vectors``)."""
+    vector_df = dfs.get("VectorObjectList")
+    if not reaches or vector_df is None or len(vector_df) == 0:
+        return {}
+    out: Dict[str, Tuple[int, int, int, int]] = {}
+    for key, lid in zip(vector_df["VectorData"], vector_df["LayerId"]):
+        if key is None or pd.isna(lid) or int(lid) not in reaches:
+            continue
+        try:
+            out[key.decode("ascii") if isinstance(key, bytes) else str(key)] = reaches[
+                int(lid)
+            ]
+        except UnicodeDecodeError:
+            continue
+    return out
 
 
 def vector_layer_offsets(dfs: Dict[str, pd.DataFrame]) -> Dict[str, Tuple[int, int]]:
@@ -329,9 +376,14 @@ def rasterize_vectors(
     clip_data: Dict[str, Union[Dict[int, bytes], bytes, np.ndarray]],
     dfs: Dict[str, pd.DataFrame],
     canvas_shape: Tuple[int, int],
+    reaches: Optional[Dict[int, Tuple[int, int, int, int]]] = None,
 ) -> None:
     """Mutate ``clip_data`` in place: each raw-bytes vector entry becomes an
     ``np.ndarray`` render.
+
+    A layer in ``reaches`` (layer id: box x0, y0, x1, y1 in canvas pixels,
+    ``layer_keyframes.layer_reaches``) is drawn over its box rather than the
+    canvas, its render's top-left at the box's (``vector_layer_boxes``).
 
     Vectors are independent (each raw-bytes entry maps to a single output
     ndarray on its own key), so when there are enough of them to amortize
@@ -348,6 +400,7 @@ def rasterize_vectors(
     pattern_images = extract_brush_pattern_images(clip_data, dfs)
     multiply_cascade_depths = _compute_multiply_cascade_depths(dfs)
     layer_offsets = vector_layer_offsets(dfs)
+    boxes = vector_layer_boxes(dfs, reaches or {})
 
     # Collect vector tasks up front so we know whether to parallelize.
     tasks = [
@@ -383,6 +436,7 @@ def rasterize_vectors(
         dfs,
         multiply_cascade_depths,
         layer_offsets,
+        boxes,
     )
 
     if use_parallel:
@@ -390,8 +444,10 @@ def rasterize_vectors(
         # free memory (``vector_layer_peak_bytes``).
         peaks = {
             key: vector_layer_peak_bytes(
-                parse_layer_strokes(value, layer_offsets.get(key)),
-                canvas_shape,
+                parse_layer_strokes(
+                    value, box_offset(layer_offsets.get(key), boxes.get(key))
+                ),
+                box_shape(boxes.get(key), canvas_shape),
                 brush_styles,
             )
             for key, value in tasks

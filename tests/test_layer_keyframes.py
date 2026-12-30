@@ -613,6 +613,18 @@ def test_a_folder_moved_up_shows_what_its_layers_hold_below_the_canvas():
     assert drawn(alpha) == [[2, 1], [2, 2]]
 
 
+def test_a_border_comes_in_from_below_the_canvas_with_its_layer():
+    # a line below the 4-row canvas, with a フチ, in a folder moved up 3 rows
+    tall = np.zeros((8, 6, 4), np.uint8)
+    tall[5, 1:5] = (255, 0, 0, 255)
+    leaf = make_layer(None, rgba=tall, effects=effect_blob(width=1.0))
+    leaf.bbox = (0, 0, 0, 0)
+    folder = make_folder([leaf], moved(0, -3))
+    _, _, alpha = composite(make_folder([folder], None))
+    assert alpha[2, 2, 0] > 0.99  # the line
+    assert alpha[1, 2, 0] > 0 and alpha[3, 2, 0] > 0  # its border round it
+
+
 def test_a_folder_moved_off_the_canvas_draws_nothing_under_its_clipped_layer():
     clipped = make_layer(None, layer_id=8)
     clipped.metadata.layer_clip = 1
