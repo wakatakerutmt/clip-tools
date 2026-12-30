@@ -70,8 +70,11 @@ def edge_coverage(
     return cover
 
 
-def edge_cover_on_canvas(raster: np.ndarray, layer, width: float) -> np.ndarray:
-    """フチ coverage of ``raster`` placed on the canvas as (H, W, 1).
+def edge_cover_on_canvas(
+    raster: np.ndarray, layer, width: float, viewport=None
+) -> np.ndarray:
+    """フチ coverage of ``raster`` placed on the canvas as (H, W, 1), or on
+    ``viewport`` (left, top, right, bottom) of it, which may reach past it.
 
     Computed on the whole raster, padded by the border's reach, before it is
     cropped: a border reaches into the canvas (and the viewport) from pixels
@@ -83,8 +86,12 @@ def edge_cover_on_canvas(raster: np.ndarray, layer, width: float) -> np.ndarray:
     pad = int(np.ceil(width + edge_reach(new_render))) + 1
     cover = edge_coverage(np.pad(alpha, pad), width, new_render)
     x, y = layer.bbox[:2]
+    shape, left, top = layer._canvas_size, 0, 0
+    if viewport is not None:
+        left, top, right, bottom = viewport
+        shape = (bottom - top, right - left)
     placed = place_raster_on_canvas(
-        np.repeat(cover[..., None], 4, axis=2), layer._canvas_size, (x - pad, y - pad)
+        np.repeat(cover[..., None], 4, axis=2), shape, (x - pad - left, y - pad - top)
     )
     return placed[..., :1]
 

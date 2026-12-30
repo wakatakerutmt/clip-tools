@@ -556,8 +556,9 @@ class Compositor:
         else:
             edge = edge_effect(layer)
             if edge is not None:
-                edge_cover = edge_cover_on_canvas(raster, layer, edge.width)
-                edge_cover = crop_to_viewport(edge_cover, self._viewport)
+                edge_cover = edge_cover_on_canvas(
+                    raster, layer, edge.width, self._viewport
+                )
             if self._beyond(layer):
                 left, top, right, bottom = self._viewport
                 at = (int(layer.bbox[0]) - left, int(layer.bbox[1]) - top)

@@ -224,6 +224,92 @@ def layer_poses(
     return poses
 
 
+Box = Tuple[int, int, int, int]  # x0, y0, x1, y1
+
+
+def layer_reaches(
+    dfs: Dict[str, pd.DataFrame],
+    motions: Dict[int, Motion],
+    timeline: Optional[Timeline],
+    canvas_size: Tuple[int, int],
+) -> Dict[int, Box]:
+    """The box, in canvas pixels, that each layer inside folders its keyframes
+    move must draw over for the canvas to show all of it at every frame of
+    the timeline: the canvas, and what the folders bring onto it from beyond.
+
+    Layers drawn from data rather than an image of their own (vectors) are
+    drawn the canvas's size otherwise, so what a folder moves in from
+    beyond the canvas would be missing. Every whole frame up to the end of
+    the folders' spans is tried. A box is at most one canvas beyond each
+    side. Layers inside no moved folder, or folders whose keyframes are not
+    read, are left out."""
+    h, w = canvas_size
+    layers = dfs.get("Layer")
+    if layers is None or timeline is None or not motions:
+        return {}
+    ids = [int(i) for i in layers["MainId"]]
+    nexts = dict(zip(ids, (int(n or 0) for n in layers["LayerNextIndex"])))
+    parent: Dict[int, int] = {}
+    for layer_id, first in zip(ids, layers["LayerFirstChildIndex"]):
+        child_id = int(first or 0)
+        while child_id and child_id not in parent:
+            parent[child_id] = layer_id
+            child_id = nexts.get(child_id, 0)
+    boxes: Dict[Tuple[int, ...], Optional[Box]] = {}
+    reaches: Dict[int, Box] = {}
+    for layer_id in parent:
+        chain = []  # moved folders, outermost first
+        up = parent.get(layer_id)
+        while up is not None:
+            motion = motions.get(up)
+            if motion is not None and motion.folder:
+                chain.insert(0, up)
+            up = parent.get(up)
+        if not chain:
+            continue
+        key = tuple(chain)
+        if key not in boxes:
+            boxes[key] = chain_reach([motions[i] for i in chain], timeline.fps, h, w)
+        if boxes[key] is not None:
+            reaches[layer_id] = boxes[key]
+    return reaches
+
+
+def chain_reach(chain: List[Motion], fps: float, h: int, w: int) -> Optional[Box]:
+    """``layer_reaches`` for one chain of moved folders; None when a pose is
+    not read, or nothing comes in from beyond the canvas."""
+    last = max(
+        child_value(c, "TimeClip", "End") * fps / child_value(c, "TimeInfo", "Rate")
+        for m in chain
+        for c in m.clips
+    )
+    corners = np.array([[0.0, w, 0.0, w], [0.0, 0.0, h, h], [1.0, 1.0, 1.0, 1.0]])
+    x0, y0, x1, y1 = 0.0, 0.0, float(w), float(h)
+    for frame in range(int(min(last, 100_000)) + 1):
+        matrix = np.eye(3)
+        try:
+            poses = [m.pose(frame, fps) for m in chain]
+        except Exception:
+            return None
+        if not all(p.shown for p in poses):
+            continue
+        for p in poses:
+            if p.matrix is not None:
+                matrix = matrix @ p.matrix
+        xs, ys, _ = np.linalg.inv(matrix) @ corners
+        x0, y0 = min(x0, xs.min()), min(y0, ys.min())
+        x1, y1 = max(x1, xs.max()), max(y1, ys.max())
+    if x0 >= 0 and y0 >= 0 and x1 <= w and y1 <= h:
+        return None  # nothing comes in from beyond the canvas
+    # A pixel beyond the corners for the warp's sampling
+    return (
+        max(-w, math.floor(x0) - 1),
+        max(-h, math.floor(y0) - 1),
+        min(2 * w, math.ceil(x1) + 1),
+        min(2 * h, math.ceil(y1) + 1),
+    )
+
+
 def moves_no_drawing(row) -> bool:
     """A 2D camera (#118) or an audio layer (#113)."""
     kind = int(row.get("LayerType") or 0) & ~2
