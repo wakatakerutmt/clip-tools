@@ -335,6 +335,94 @@ def test_a_camera_or_an_audio_layer_gets_no_pose(columns):
     assert poses(**columns) == {}
 
 
+def camera_tables(*docs):
+    """Camera folders 1, 3, 5... (one for each of ``docs``), each inside the
+    one before through a plain folder (2, 4...)."""
+    rows, tracks, data = [], [], {}
+    for i, doc in enumerate(docs):
+        uuid = bytes(range(16 * i, 16 * i + 16))
+        last = i == len(docs) - 1
+        rows += [
+            {
+                "MainId": 2 * i + 1,
+                "LayerType": 512,
+                "LayerFolder": 1,
+                "TimeLineLayerKeyFrameEnabled": 1,
+                "LayerUuid": uuid.hex(),
+                "LayerFirstChildIndex": 0 if last else 2 * i + 2,
+                "LayerNextIndex": 0,
+            },
+            *(
+                []
+                if last
+                else [
+                    {
+                        "MainId": 2 * i + 2,
+                        "LayerFolder": 1,
+                        "TimeLineLayerKeyFrameEnabled": 0,
+                        "LayerFirstChildIndex": 2 * i + 3,
+                        "LayerNextIndex": 0,
+                    }
+                ]
+            ),
+        ]
+        track = f"extrnlidCAMERA{i}"
+        tracks.append({"LayerUuidWithTrack": uuid, "TrackActionMixer2": track.encode()})
+        data[track] = doc
+    dfs = {
+        "Layer": pd.DataFrame(rows),
+        "TimeLine": pd.DataFrame([{"CurrentFrame": 0, "FrameRate": 24}]),
+        "Track": pd.DataFrame(tracks),
+    }
+    return dfs, data
+
+
+def camera_poses(*docs):
+    dfs, data = camera_tables(*docs)
+    return layer_poses(layer_motions(dfs, data, current_timeline(dfs)), 0, 24.0)
+
+
+def still(x, y, scale=100.0):
+    """A camera (centre (50, 20)) put at (x, y), ``scale`` %, all the time."""
+    return track_doc(position=((x, x), (y, y)), scale=scale)
+
+
+def test_a_camera_inside_a_camera_draws_its_frame_where_the_outer_one_frames():
+    # the inner camera frames half the size about (50, 20): what it holds is
+    # drawn twice as big, its position put at the outer camera's (60, 30)
+    poses = camera_poses(still(60.0, 30.0), still(50.0, 20.0, scale=50.0))
+    assert list(poses) == [3]  # a camera alone moves nothing
+    m = poses[3].matrix
+    # pixel (49, 19)'s centre, the inner position, lands on the outer's
+    assert (m @ [49.5, 19.5, 1.0]).tolist() == pytest.approx([59.5, 29.5, 1.0])
+    assert (m @ [51.5, 19.5, 1.0]).tolist() == pytest.approx([63.5, 29.5, 1.0])
+
+
+def test_cameras_that_frame_alike_move_nothing():
+    poses = camera_poses(still(60.0, 30.0), still(60.0, 30.0))
+    assert poses[3] == Pose() and poses[3].matrix is None
+
+
+def test_each_camera_is_viewed_through_the_nearest_camera_above_it():
+    # 5 frames as 3 does: through 3 it moves nothing, whatever 1 does
+    zoomed = still(60.0, 30.0, scale=50.0)
+    poses = camera_poses(still(50.0, 20.0), zoomed, zoomed)
+    assert poses[5].matrix is None and poses[3].matrix is not None
+
+
+def test_a_camera_inside_a_camera_whose_keys_are_not_read_is_reported():
+    dfs, data = camera_tables(still(60.0, 30.0), None)
+    assert 3 not in layer_motions(dfs, data, current_timeline(dfs))
+    outer = make_folder([], None)
+    outer.metadata.layer_type = 512
+    inner = make_folder([], None)
+    inner.metadata.layer_type = 512
+    inner.parent = outer
+    outer.parent = None
+    assert unsupported_features(inner) == ["layer keyframes"]
+    assert unsupported_features(outer) == []
+
+
 def test_data_never_seen_leaves_the_layer_as_stored_instead_of_failing():
     dfs, data = tables()
     dfs["Track"] = dfs["Track"].drop(columns=["LayerUuidWithTrack"])
