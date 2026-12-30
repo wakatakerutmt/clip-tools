@@ -105,7 +105,8 @@ def mipmap_offscreen_ids(dfs: Dict[str, pd.DataFrame], column: str) -> Set[int]:
     """The Offscreen of the first (full-scale) level of each layer's mipmap in
     ``column``: ``LayerRenderMipmap`` (the layer's own image),
     ``ResizableOriginalMipmap`` (an image material's image at its original
-    size, #115, #121) or ``LayerLayerMaskMipmap`` (a layer mask, #120)."""
+    size, #115, #121), ``LayerLayerMaskMipmap`` (a layer mask, #120) or
+    ``TimeLineOriginalMipmap`` (the image before the layer's keyframes, #104)."""
     layers, mipmaps, infos = dfs["Layer"], dfs.get("Mipmap"), dfs.get("MipmapInfo")
     if mipmaps is None or infos is None or column not in layers:
         return set()
@@ -117,6 +118,22 @@ def mipmap_offscreen_ids(dfs: Dict[str, pd.DataFrame], column: str) -> Set[int]:
         for m in render
         if m in base.index and base[m] in offscreen.index
     }
+
+
+def placed_before_keyframes(
+    layer_df: pd.DataFrame, layer_id: int
+) -> Optional[Tuple[int, int]]:
+    """Where the image a layer has before its keyframes (TimeLineOriginalMipmap)
+    lies on the canvas: ``LayerOffset + TimeLineRenderOriginalOffset``; None
+    when the offset is not in the file."""
+    row = layer_df[layer_df["MainId"] == layer_id].iloc[0]
+    at = []
+    for axis in "XY":
+        offset = row.get(f"TimeLineRenderOriginalOffset{axis}")
+        if offset is None or pd.isna(offset):
+            return None
+        at.append(int(row[f"LayerOffset{axis}"]) + int(offset))
+    return at[0], at[1]
 
 
 def drop_rulers(clip_data: Dict[str, Any], dfs: Dict[str, pd.DataFrame]) -> None:
@@ -206,6 +223,7 @@ def process_clip_data(
     processed: Dict[int, bool] = {}
     render_offscreens = mipmap_offscreen_ids(dfs, "LayerRenderMipmap")
     original_offscreens = mipmap_offscreen_ids(dfs, "ResizableOriginalMipmap")
+    before_keyframes = mipmap_offscreen_ids(dfs, "TimeLineOriginalMipmap")
     # A layer mask is not the layer's image; clip-tools does not draw it (#120)
     mask_offscreens = mipmap_offscreen_ids(dfs, "LayerLayerMaskMipmap")
 
@@ -340,6 +358,11 @@ def process_clip_data(
                 image=processed_layer_arr,
                 original=int(offscreen["MainId"]) in original_offscreens,
                 stored=stored,
+                placed_at=(
+                    placed_before_keyframes(layer_df, layer_id)
+                    if int(offscreen["MainId"]) in before_keyframes
+                    else None
+                ),
             )
             # (``blocks`` already deleted above right after process_layer_blocks)
 

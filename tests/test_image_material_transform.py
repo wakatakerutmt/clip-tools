@@ -19,6 +19,7 @@ from clip_tools.composite.compositor import Compositor
 from clip_tools.composite.placement import warp_raster_on_canvas
 from clip_tools.composite.leaf import image_material_transform
 from clip_tools.composite.unsupported import unsupported_features
+from clip_tools.layer_keyframes import Pose
 
 
 def info_blob(width, height, corners):
@@ -105,16 +106,19 @@ def test_info_that_cannot_be_used_places_the_image_as_before(blob):
     assert image_material_transform(layer) is None
 
 
+MOVED = Pose(matrix=np.array([[1.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]))
+
+
 def test_a_moved_material_with_keyframes_or_a_border_is_reported():
     """Neither is drawn on a moved or resized image material yet."""
     moved = [(3, 1), (5, 1), (3, 3), (5, 3)]
     layer = material(dot(), moved)
     layer.metadata.timeline_layer_keyframe_enabled = 1.0
-    layer._raster[3].offset = (1.0, 0.0)
+    layer._pose = MOVED
     assert unsupported_features(layer) == ["layer keyframes"]
     in_place = material(dot(), [(0, 0), (2, 0), (0, 2), (2, 2)])
     in_place.metadata.timeline_layer_keyframe_enabled = 1.0
-    in_place._raster[3].offset = (1.0, 0.0)
+    in_place._pose = MOVED
     assert unsupported_features(in_place) == []
     bordered = material(dot(), moved)
     bordered.metadata.layer_effect_attached = 1.0

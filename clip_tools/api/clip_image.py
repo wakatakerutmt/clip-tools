@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 from typing import Iterable, Optional
 
@@ -6,7 +7,14 @@ from clip_tools.api.clip_layer import ClipLayer
 from clip_tools.constants import DEBUG
 from clip_tools.gradient_render import add_gradient_layers
 from clip_tools.io import load_sqlite, split_clip_binary
-from clip_tools.layer_keyframes import attach_offsets, layer_keyframe_offsets
+from clip_tools.layer_keyframes import (
+    cel_tracks,
+    current_timeline,
+    frame_showing,
+    layer_motions,
+    layer_reaches,
+    layer_poses,
+)
 from clip_tools.layer_masks import attach_masks, layer_masks
 from clip_tools.processing import (
     augment_layer_df,
@@ -25,6 +33,11 @@ logger = logging.getLogger(__name__)
 
 
 class ClipImage(ClipLayer):
+    # Read by ``open`` (clip_tools.layer_keyframes); none without rasters.
+    _motions: dict = {}
+    _cel_tracks: dict = {}
+    _timeline = None
+
     @classmethod
     def open(
         cls,
@@ -77,14 +90,32 @@ class ClipImage(ClipLayer):
                     f"External ID: {key} not found in {value.table_name} {value.column_name}"
                 )
 
+        # Read before process_clip_data, which consumes clip_data.
+        # A timeline not read is drawn as stored, as layers whose keyframes
+        # are not read are (any data not seen before, not only Unsupported).
+        try:
+            timeline = current_timeline(dfs)
+            motions = layer_motions(dfs, clip_data, timeline)
+            tracks = cel_tracks(dfs, clip_data, timeline)
+        except Exception as e:
+            logger.debug("Timeline not read: %r", e)
+            timeline, motions, tracks = None, {}, {}
+        try:
+            reaches = layer_reaches(dfs, motions, timeline, canvas_size)
+            if touched_layer_ids is not None:  # the rest is not drawn
+                touched = set(touched_layer_ids)
+                reaches = {k: v for k, v in reaches.items() if k in touched}
+        except Exception as e:  # drawn the canvas's size, as before
+            logger.debug("Reaches beyond the canvas not read: %r", e)
+            reaches = {}
+
         # Vectors are now stored as raw bytes in clip_data; rasterize them now
-        # that brush patterns (also in clip_data) are available.
-        rasterize_vectors(clip_data, dfs, canvas_size)
+        # that brush patterns (also in clip_data) are available. Those inside
+        # moved folders are drawn as far beyond the canvas as the folders
+        # bring onto it.
+        rasterize_vectors(clip_data, dfs, canvas_size, reaches)
 
         logger.debug("Processed CLIP binary data")
-
-        # Read before process_clip_data, which consumes clip_data.
-        keyframe_offsets = layer_keyframe_offsets(dfs, clip_data)
 
         # Before process_clip_data, which would drop the masks' blocks.
         masks = layer_masks(clip_data, dfs, touched_layer_ids, canvas_size)
@@ -98,6 +129,7 @@ class ClipImage(ClipLayer):
             external_id_map,
             touched_layer_ids=touched_layer_ids,
         )
+        place_beyond_canvas(raster, reaches, masks, canvas_size)
         add_text_layers(
             raster,
             dfs["Layer"],
@@ -106,10 +138,41 @@ class ClipImage(ClipLayer):
             canvas.canvas_resolution,
         )
         add_gradient_layers(raster, dfs["Layer"], canvas_size, touched_layer_ids)
-        attach_offsets(raster, keyframe_offsets)
         attach_masks(raster, masks, dfs["Layer"], canvas_size)
 
-        return cls(record, 0, raster, canvas_size)
+        image = cls(record, 0, raster, canvas_size)
+        image._motions, image._timeline, image._cel_tracks = motions, timeline, tracks
+        image.set_frame()
+        return image
+
+    def frame_showing(self, layer) -> Optional[float]:
+        """The frame of the timeline at which CSP shows ``layer``, a cel
+        (clip_tools.layer_keyframes.frame_showing); None without a timeline."""
+        if self._timeline is None:
+            return None
+        path = []
+        while layer is not None and layer is not self:
+            path.append(layer.layer_id)
+            layer = layer.parent
+        animation = {
+            i
+            for i, item in self._instance_map.items()
+            if item.metadata.animation_folder
+            and not math.isnan(item.metadata.animation_folder)
+        }
+        return frame_showing(path[::-1], animation, self._cel_tracks, self._timeline)
+
+    def set_frame(self, frame: Optional[float] = None) -> None:
+        """Draw the layers as the timeline's keyframes make them at ``frame``
+        (clip_tools.layer_keyframes); None: the timeline's current frame, as
+        ``open`` draws them."""
+        if self._timeline is None:
+            return
+        if frame is None:
+            frame = self._timeline.frame
+        poses = layer_poses(self._motions, frame, self._timeline.fps)
+        for layer_id, layer in self._instance_map.items():
+            layer._pose = poses.get(layer_id)
 
     @classmethod
     def open_metadata(cls, path: str) -> ClipLayer:
@@ -150,3 +213,18 @@ class ClipImage(ClipLayer):
 
         record = augment_layer_df(dfs["Layer"])
         return cls(record, 0, {}, canvas_size)
+
+
+def place_beyond_canvas(raster: dict, reaches: dict, masks: dict, canvas_size) -> None:
+    """Place each vector render drawn over its box (``rasterize_vectors``) at
+    the box's top-left. A layer with a mask, which is the canvas's size, is
+    cut back to the canvas (not compared with CSP beyond it)."""
+    h, w = canvas_size
+    for layer_id, (x0, y0, _, _) in reaches.items():
+        entry = raster.get(layer_id)
+        if entry is None or entry.type != "vector":
+            continue
+        if layer_id in masks:
+            entry.image = entry.image[-y0 : h - y0, -x0 : w - x0]
+        else:
+            entry.placed_at = (x0, y0)

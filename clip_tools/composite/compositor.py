@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Callable, NamedTuple, Optional, Tuple
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -27,7 +28,8 @@ from clip_tools.composite.leaf import (
     flag_on,
     image_material_transform,
     is_group,
-    keyframe_offset,
+    keyframe_matrix,
+    keyframe_pose,
     leaf_drawn_box,
     leaf_mask,
     leaf_raster,
@@ -37,6 +39,9 @@ from clip_tools.composite.placement import (
     crop_to_viewport,
     move_raster_on_canvas,
     place_raster_on_canvas,
+    place_raster_through,
+    translate,
+    warp_composite,
     warp_raster_on_canvas,
 )
 from clip_tools.composite.unsupported import drawn_from_settings, warn_unsupported
@@ -427,6 +432,11 @@ class Compositor:
         # Nor a layer whose output attribute (出力属性) has bit 0 set (#189).
         if flag_on(meta, "output_attribute") and int(meta.output_attribute) & 1:
             return False
+        # Nor, at the frame drawn, a layer whose keyframes keep it off the
+        # timeline (clip_tools.layer_keyframes).
+        pose = keyframe_pose(layer)
+        if pose is not None and not pose.shown:
+            return False
         return bool(getattr(layer, "visible", True) or self._force)
 
     # ---- Source extraction --------------------------------------------
@@ -465,7 +475,7 @@ class Compositor:
         a plain raster, not moved by keyframes, warped or given a フチ."""
         if (
             leaf_raster(layer) is None
-            or keyframe_offset(layer) is not None
+            or keyframe_matrix(layer) is not None
             or image_material_transform(layer) is not None
             or edge_effect(layer) is not None
         ):
@@ -483,7 +493,7 @@ class Compositor:
             if (
                 blend_mode not in _BOXED_BLENDS
                 and blend_mode != LayerComposite.PASS_THROUGH
-            ):
+            ) or keyframe_matrix(layer) is not None:
                 return None
             return self._children_reach(layer)
         if blend_mode not in _BOXED_BLENDS:
@@ -515,19 +525,21 @@ class Compositor:
             # exposed via draw_color_enable / draw_color_main_* fields).
             # Only the viewport's part of the canvas (#213): the size that
             # crop_to_viewport would leave of a canvas-sized fill.
-            height, width = layer._canvas_size
             left, top, right, bottom = self._viewport
-            size = (len(range(height)[top:bottom]), len(range(width)[left:right]))
-            rgba = solid_fill_rgba(layer, size)
+            rgba = solid_fill_rgba(layer, (bottom - top, right - left))
+            if rgba is not None and self._beyond(layer):
+                inside = np.ones(layer._canvas_size, dtype=np.float32)
+                rgba = rgba * crop_to_viewport(inside, self._viewport)[..., None]
             if rgba is None:
                 # Not when a hidden layer is read only for the shape it
                 # clips with (_own_alpha): nothing of it is drawn
                 if drawn_from_settings(layer) and self.is_shown(layer):
                     warn_unsupported(layer)
                 return None
-        elif (offset := keyframe_offset(layer)) is not None:
-            rgba = move_raster_on_canvas(raster, layer._canvas_size, offset)
-            rgba = crop_to_viewport(rgba, self._viewport)
+        elif (matrix := keyframe_matrix(layer)) is not None:
+            left, top, right, bottom = self._viewport
+            to_view = translate(-left, -top) @ matrix
+            rgba = place_raster_through(raster, (bottom - top, right - left), to_view)
         elif (matrix := image_material_transform(layer)) is not None:
             rgba = warp_raster_on_canvas(raster, layer._canvas_size, matrix)
             rgba = crop_to_viewport(rgba, self._viewport)
@@ -543,11 +555,19 @@ class Compositor:
             )
         else:
             edge = edge_effect(layer)
-            rgba = place_raster_on_canvas(raster, layer._canvas_size, layer.bbox[:2])
             if edge is not None:
-                edge_cover = edge_cover_on_canvas(raster, layer, edge.width)
-                edge_cover = crop_to_viewport(edge_cover, self._viewport)
-            rgba = crop_to_viewport(rgba, self._viewport)
+                edge_cover = edge_cover_on_canvas(
+                    raster, layer, edge.width, self._viewport
+                )
+            if self._beyond(layer):
+                left, top, right, bottom = self._viewport
+                at = (int(layer.bbox[0]) - left, int(layer.bbox[1]) - top)
+                rgba = place_raster_on_canvas(raster, (bottom - top, right - left), at)
+            else:
+                rgba = place_raster_on_canvas(
+                    raster, layer._canvas_size, layer.bbox[:2]
+                )
+                rgba = crop_to_viewport(rgba, self._viewport)
         color = rgba[..., :3].astype(np.float32, copy=False)
         alpha = rgba[..., 3:4].astype(np.float32, copy=False)
         if raster is not None:
@@ -588,6 +608,8 @@ class Compositor:
         allocations. Composite semantics are unchanged — the bit-exact
         regression stays green.
         """
+        if (matrix := keyframe_matrix(group)) is not None:
+            return self._get_moved_group(group, matrix)
         if knockout:
             backdrop_color = self._color_0
             backdrop_alpha = self._alpha_0
@@ -631,6 +653,51 @@ class Compositor:
             # is left alone (no sample yet).
             color = apply_layer_color(group, color)
         return Source(color, shape, alpha, box)
+
+    def _get_moved_group(self, group, matrix: np.ndarray) -> Source:
+        """A folder its keyframes move (clip_tools.layer_keyframes): its
+        layers composited, then moved as one image, as CSP moves the folder's
+        drawing. They are composited over the part of the folder's own canvas
+        that lands on the viewport, which may lie past the canvas: a folder
+        moved up shows what its layers hold below the canvas."""
+        left, top, right, bottom = self._viewport
+        corners = np.float32(
+            [[left, top], [right, top], [right, bottom], [left, bottom]]
+        ).reshape(-1, 1, 2)
+        seen = cv2.perspectiveTransform(corners, np.linalg.inv(matrix)).reshape(-1, 2)
+        # One pixel of margin: bilinear reads the neighbours of each edge pixel.
+        x0, y0 = np.floor(seen.min(0)).astype(int) - 1
+        x1, y1 = np.ceil(seen.max(0)).astype(int) + 2
+        # Nothing is drawn past the folder's layers and the canvas.
+        h, w = group._canvas_size
+        reach = _drawn_reach(group, (0, 0, int(w), int(h)))
+        x0, y0 = max(x0, reach[0]), max(y0, reach[1])
+        x1, y1 = min(x1, reach[2]), min(y1, reach[3])
+        size = (bottom - top, right - left)
+        if x0 >= x1 or y0 >= y1:
+            empty = np.zeros((*size, 1), dtype=np.float32)
+            return Source(
+                np.zeros((*size, 3), np.float32), empty, empty.copy(), self._full_box()
+            )
+        color, shape, alpha = _run(
+            group,
+            None,
+            None,
+            (int(x0), int(y0), int(x1), int(y1)),
+            self._layer_filter,
+            self._force,
+            as_layer=False,
+        ).finish()
+        to_view = translate(-left, -top) @ matrix @ translate(x0, y0)
+        color, shape, alpha = warp_composite(color, shape, alpha, to_view, size)
+        color = apply_layer_color(group, color)
+        return Source(color, shape, alpha, self._full_box())
+
+    def _beyond(self, layer) -> bool:
+        """Whether the viewport reaches past the canvas (``_get_moved_group``)."""
+        h, w = layer._canvas_size
+        left, top, right, bottom = self._viewport
+        return left < 0 or top < 0 or right > w or bottom > h
 
     def _own_alpha(self, layer) -> Optional[Plane]:
         """Return the layer's own source alpha (pre-composite) within the
@@ -858,12 +925,58 @@ def _layer_clip_flag(layer) -> int:
 
 
 def _stored_opacity(layer) -> int:
-    """``LayerOpacity`` (0..256); 255 and up count as fully opaque."""
+    """``LayerOpacity`` (0..256); 255 and up count as fully opaque. At the
+    frame drawn, the opacity the layer's keyframes give it."""
+    pose = keyframe_pose(layer)
+    if pose is not None and pose.opacity is not None:
+        return int(round(pose.opacity))
     raw = getattr(layer.metadata, "layer_opacity", 256)
     try:
         return int(raw) if raw is not None else 256
     except (TypeError, ValueError):
         return 256
+
+
+def _drawn_reach(layer, box: Viewport) -> Viewport:
+    """``box`` grown to where the leaves' rasters under ``layer`` are drawn,
+    on or off the canvas: placed at ``bbox[:2]``, or through their own
+    keyframes and those of the folders between (as ``_get_source`` and
+    ``_get_moved_group`` draw them)."""
+    for child in getattr(layer, "_children", None) or []:
+        reach = _child_reach(child)
+        if reach is not None:
+            box = _union_viewport(box, reach)
+    return box
+
+
+def _child_reach(layer) -> Optional[Viewport]:
+    """Where ``layer`` draws in its folder's coordinates; None: nothing."""
+    matrix = keyframe_matrix(layer)
+    if is_group(layer):
+        reach = None
+        for child in layer._children or []:
+            inner = _child_reach(child)
+            if inner is not None:
+                reach = inner if reach is None else _union_viewport(reach, inner)
+        if reach is None or matrix is None:
+            return reach
+    else:
+        raster = leaf_raster(layer)
+        if raster is None:
+            return None
+        if matrix is None:
+            x0, y0 = int(layer.bbox[0]), int(layer.bbox[1])
+            return (x0, y0, x0 + raster.shape[1], y0 + raster.shape[0])
+        reach = (0, 0, raster.shape[1], raster.shape[0])
+    x0, y0, x1, y1 = reach
+    corners = np.float32([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]).reshape(-1, 1, 2)
+    moved = cv2.perspectiveTransform(corners, matrix).reshape(-1, 2)
+    (x0, y0), (x1, y1) = np.floor(moved.min(0)), np.ceil(moved.max(0)) + 1
+    return (int(x0), int(y0), int(x1), int(y1))
+
+
+def _union_viewport(a: Viewport, b: Viewport) -> Viewport:
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
 
 
 def _blend_mode(layer) -> LayerComposite:

@@ -48,7 +48,7 @@ def leaf_mask(layer) -> Optional[np.ndarray]:
     entry = raster.get(layer.layer_id) if raster is not None else None
     mask = getattr(entry, "mask", None)
     if mask is None or (
-        entry.offset is not None
+        keyframe_matrix(layer) is not None
         or entry.original
         or image_material_transform(layer) is not None
     ):
@@ -74,20 +74,33 @@ def edge_effect(layer) -> Optional[EdgeEffect]:
     return None if effects is None else effects.edge
 
 
-def keyframe_offset(layer) -> Optional[Tuple[float, float]]:
-    """Where the layer's keyframes put its image (clip_tools.layer_keyframes);
-    None when they do not move it, or it also has a フチ or is a moved or
-    resized image material (#115), which are not drawn on a moved layer yet."""
-    raster = getattr(layer, "_raster", None)
-    entry = raster.get(layer.layer_id) if raster is not None else None
-    offset = getattr(entry, "offset", None)
+def keyframe_pose(layer):
+    """The layer's pose at the frame drawn (``clip_tools.layer_keyframes``);
+    None when its keyframes are not drawn: it has none that change how it is
+    drawn, they were not read, or they move a leaf that is not a raster
+    image, has a フチ, or is a moved or resized image material (#115). A
+    folder is moved as one image, a pass-through folder too (its layers
+    composited on their own, then put over the backdrop)."""
+    pose = getattr(layer, "_pose", None)
+    if pose is None or pose.matrix is None or is_group(layer):
+        return pose
+    entry = layer._raster.get(layer.layer_id)
     if (
-        offset is None
+        entry is None
+        or entry.type != "raster"
+        or entry.image.dtype != np.uint8
+        or entry.image.shape[2:] != (4,)
         or edge_effect(layer) is not None
         or image_material_transform(layer) is not None
     ):
         return None
-    return offset
+    return pose
+
+
+def keyframe_matrix(layer) -> Optional[np.ndarray]:
+    """``keyframe_pose(layer).matrix``: how the keyframes move the layer."""
+    pose = keyframe_pose(layer)
+    return None if pose is None else pose.matrix
 
 
 def image_material_transform(layer) -> Optional[np.ndarray]:
