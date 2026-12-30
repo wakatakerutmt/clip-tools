@@ -39,6 +39,7 @@ from clip_tools.stamp import (
     SHAPED_FLOW_EXPONENT,
     SHAPED_OPACITY_CEILING_GAIN,
     PLAIN_TIP_INTERVAL_TYPE,
+    plain_tip_scale,
     plain_tip_size,
     SHAPED_STAMP_INTERVAL,
     SHAPED_TYPE1_STAMP_INTERVAL,
@@ -47,10 +48,14 @@ from clip_tools.stamp import (
     paper_texture,
     SOFT_DISC_MIN_STEP_PX,
     TEXTURE_DENSITY_GAIN,
+    COMPOSITE4_TIP_SCALE,
+    STAMP_SUBTRACT_GAIN,
+    TEXTURE_PER_STAMP,
     accumulating_soft_disc_tip,
     alias_off_edges,
     built_up,
     composite_alpha_onto,
+    composite4_texture,
     compute_stamp_alpha,
     compute_stamp_dimensions,
     compute_stamp_size,
@@ -602,6 +607,40 @@ def render_vector_line_stamp(
         # Soft discs, thin shaped tips and type-2 and type-3 shaped tips are
         # laid at their own spacing along the path, between path samples too.
         interpolate = dense_soft or dense_shaped or size_build_up or plain_tip
+        # Plain tips are drawn smaller than their painted stripe
+        # (``PLAIN_TIP_SCALE``), and so are composite-4 grained tips
+        # (``COMPOSITE4_TIP_SCALE``); the floor ``plain_tip_size`` keeps
+        # the size before ``tip_scale``.
+        tip_texture = paper_texture(brush, pattern_images)
+        composite4 = (
+            shaped
+            and not plain_tip
+            and brush.texture_composite == 4
+            and not brush.texture_flag & TEXTURE_PER_STAMP
+            and tip_texture is not None
+        )
+        tip_scale = plain_tip_scale(effective_size / ss) if plain_tip else 1.0
+        stamp_scale = shaped_scale * tip_scale
+        if composite4:
+            stamp_scale *= COMPOSITE4_TIP_SCALE
+        # Composite-2 plain tips take the grain off every stamp before it
+        # builds up (``STAMP_SUBTRACT_GAIN``), not off the finished stroke.
+        stamp_cut: Optional[np.ndarray] = None
+        if plain_tip and brush.texture_composite == 2 and tip_texture is not None:
+            stamp_cut = 1.0 - sample_paper_grain_patch(
+                tip_texture,
+                sy1 - sy0,
+                sx1 - sx0,
+                sx0,
+                sy0,
+                brush.texture_scale,
+                ss,
+                brightness=getattr(brush, "texture_brightness", 0.0),
+                contrast=getattr(brush, "texture_contrast", 1.0),
+                block_average=True,
+                origin=layer_offset or (0, 0),
+                rotate_deg=brush.texture_rotate,
+            ).astype(np.float32)
 
         def stamp_step(stamp_size: float) -> float:
             if dense_shaped:
@@ -642,7 +681,7 @@ def render_vector_line_stamp(
                 flow_mult = s.flow
             flow_mult *= sample_flow_factor(s)
             size = compute_stamp_size(
-                brush, effective_size, size_mult, sample_size_factor(s), shaped_scale
+                brush, effective_size, size_mult, sample_size_factor(s), stamp_scale
             )
             if size <= 0.0:
                 # A zero-size stamp (pressure 0 on a size curve from 0)
@@ -806,12 +845,13 @@ def render_vector_line_stamp(
                 # Play-once order (OrderType 4) has run out of images.
                 return size
             flip_h, flip_v = pattern_flips(reverse2, counter, rng.random)
-            stroke_stats["density"] += apply_effector(
+            stamp_density = apply_effector(
                 brush.texture_density_effector,
                 brush.texture_density_base,
                 cp,
                 effector_curves,
             )
+            stroke_stats["density"] += stamp_density
             stroke_stats["n"] += 1
             cap = min(
                 1.0,
@@ -844,10 +884,17 @@ def render_vector_line_stamp(
             cx = (s.x + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[0]
             cy = (s.y + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[1]
             # A plain image tip is drawn at least ``plain_tip_size`` (see
-            # ``PLAIN_TIP_FULL_WIDTH_PX``); the spacing keeps ``size``.
+            # ``PLAIN_TIP_FULL_WIDTH_PX``), taken from the size before
+            # ``tip_scale``; the spacing follows the scaled ``size`` (as
+            # ``PLAIN_TIP_SCALE`` was measured) and not the floor.
             tip_min_width, tip_min_size = 1.5 * ss, 0.0
-            if brush.auto_interval_type == PLAIN_TIP_INTERVAL_TYPE and not dense_shaped:
-                tip_min_width, tip_min_size = 0.0, plain_tip_size(size, ss)
+            if plain_tip:
+                tip_min_width, tip_min_size = 0.0, plain_tip_size(size / tip_scale, ss)
+            cut_k = (
+                0.0
+                if stamp_cut is None
+                else min(1.0, stamp_density) * STAMP_SUBTRACT_GAIN
+            )
             if _stamp_patterns_fast is not None:
                 size_x, size_y = pattern_footprint(
                     tex_masks[pattern_idx % n_tex],
@@ -858,7 +905,9 @@ def render_vector_line_stamp(
                 )
                 fast_patterns.append(pattern_idx % n_tex)
                 fast_pattern_params.append(
-                    (cx, cy, size_x, size_y, rate, cap, rot) + (line or (0.0, 0.0, 0.0))
+                    (cx, cy, size_x, size_y, rate, cap, rot)
+                    + (line or (0.0, 0.0, 0.0))
+                    + (cut_k,)
                 )
                 fast_pattern_flips.append((flip_h, flip_v))
                 return size
@@ -877,6 +926,7 @@ def render_vector_line_stamp(
                 line,
                 tip_min_width,
                 tip_min_size,
+                cut=None if stamp_cut is None else (stamp_cut, cut_k),
             )
             return size
 
@@ -971,6 +1021,7 @@ def render_vector_line_stamp(
                 np.asarray(fast_patterns, dtype=np.int64),
                 np.asarray(fast_pattern_params, dtype=np.float64),
                 np.asarray(fast_pattern_flips, dtype=np.uint8),
+                stamp_cut,
             )
 
         # Texture the finished stroke alpha and composite it onto the main
@@ -1007,7 +1058,9 @@ def render_vector_line_stamp(
         # Texture and composite only the parts of the bbox that carry ink: a
         # long diagonal line's bbox is mostly empty, and the grain lookup
         # and the compositing cost as much per empty pixel as per inked one.
-        tex = paper_texture(brush, pattern_images)
+        # A stroke whose stamps took the grain off already has no texture
+        # pass (``stamp_cut``).
+        tex = tip_texture if stamp_cut is None else None
         if tex is not None:
             bright = (
                 brush.texture_brightness
@@ -1080,6 +1133,12 @@ def render_vector_line_stamp(
                         stroke_stats["flow"],
                         min(1.0, stroke_stats["cap"]),
                         subtract_k_ref,
+                    )
+                elif composite4:
+                    composite4_texture(
+                        stroke_alpha,
+                        grain,
+                        min(1.0, stroke_stats["cap"]),
                     )
                 elif shaped:
                     # Shaped strokes lose ``density × (1 - grain)`` of their

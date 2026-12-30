@@ -564,7 +564,9 @@ class Compositor:
             to_view = translate(-left, -top) @ matrix
             rgba = place_raster_through(raster, (bottom - top, right - left), to_view)
         elif (matrix := image_material_transform(layer)) is not None:
-            rgba = warp_raster_on_canvas(raster, layer._canvas_size, matrix)
+            rgba = warp_raster_on_canvas(
+                raster, layer._canvas_size, matrix, mipmap=True
+            )
             rgba = crop_to_viewport(rgba, self._viewport)
         elif boxed and (raster_box := self._boxed_raster_box(layer)) is not None:
             box = raster_box

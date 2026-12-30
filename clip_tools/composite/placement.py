@@ -11,10 +11,30 @@ import numpy as np
 Viewport = Tuple[int, int, int, int]  # (left, top, right, bottom)
 
 
-def warp_raster_on_canvas(arr: np.ndarray, canvas_size, matrix) -> np.ndarray:
+def mip_levels(matrix) -> int:
+    """How many times ``warp_raster_on_canvas`` halves the image (2 x 2 box
+    average) before placing it bilinearly, as from a mipmap:
+    ``floor(log2(1 / scale))``, ``scale`` that of the axis shrunk least
+    (the larger singular value), so no axis is averaged below the size it
+    is drawn at. A photo material placed at about 0.24x drew
+    blurrier and lighter in its dark detail than CSP's export when placed
+    bilinearly from full size; halving it first put its mean difference
+    from CSP at 0.18 against 0.26 (an area average to the final size: 0.20,
+    bicubic: 0.29, blending the two nearest levels: 0.22)."""
+    scale = float(np.linalg.svd(np.asarray(matrix, dtype=np.float64)[:2, :2])[1][0])
+    if scale <= 0.0 or scale > 0.5:
+        return 0
+    return int(np.floor(np.log2(1.0 / scale)))
+
+
+def warp_raster_on_canvas(
+    arr: np.ndarray, canvas_size, matrix, mipmap: bool = False
+) -> np.ndarray:
     """Like ``move_raster_on_canvas`` for any 3 x 3 ``matrix`` (scale,
-    rotation, perspective): bilinear, on premultiplied colour. Only the part
-    of the image that lands on the canvas is converted to float."""
+    rotation, perspective): bilinear, on premultiplied colour. With
+    ``mipmap`` (image material layers, the only place it was measured), from
+    a halved image when it shrinks to half or less (``mip_levels``). Only
+    the part of the image that lands on the canvas is converted to float."""
     h_c, w_c = canvas_size
     canvas = np.float32([[0, 0], [w_c, 0], [w_c, h_c], [0, h_c]]).reshape(-1, 1, 2)
     seen = cv2.perspectiveTransform(canvas, np.linalg.inv(matrix)).reshape(-1, 2)
@@ -24,9 +44,27 @@ def warp_raster_on_canvas(arr: np.ndarray, canvas_size, matrix) -> np.ndarray:
     y1 = min(int(np.ceil(seen[:, 1].max())) + 2, arr.shape[0])
     if x0 >= x1 or y0 >= y1:
         return np.zeros((h_c, w_c, 4), dtype=np.float32)
+    levels = mip_levels(matrix) if mipmap else 0
+    # The halved texels keep the image's own 2^n grid.
+    x0 -= x0 % (1 << levels)
+    y0 -= y0 % (1 << levels)
     src = arr[y0:y1, x0:x1].astype(np.float32) / 255.0
     src[..., :3] *= src[..., 3:]
     shift = np.array([[1, 0, x0], [0, 1, y0], [0, 0, 1]], dtype=np.float64)
+    if levels:
+        h, w = src.shape[:2]
+        for _ in range(levels):
+            src = cv2.resize(
+                src,
+                (max(1, src.shape[1] // 2), max(1, src.shape[0] // 2)),
+                interpolation=cv2.INTER_AREA,
+            )
+        fx, fy = w / src.shape[1], h / src.shape[0]
+        # Texel centres: full-size x = (halved x + 0.5) × f − 0.5.
+        shift = shift @ np.array(
+            [[fx, 0, 0.5 * fx - 0.5], [0, fy, 0.5 * fy - 0.5], [0, 0, 1]],
+            dtype=np.float64,
+        )
     out = cv2.warpPerspective(
         src,
         matrix @ shift,
