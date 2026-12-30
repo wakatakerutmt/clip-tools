@@ -3,6 +3,7 @@ import math
 import os
 from typing import Iterable, Optional
 
+from clip_tools.adjustment_layers import add_adjustment_layers
 from clip_tools.api.clip_layer import ClipLayer
 from clip_tools.constants import DEBUG
 from clip_tools.gradient_render import add_gradient_layers
@@ -138,6 +139,7 @@ class ClipImage(ClipLayer):
             canvas.canvas_resolution,
         )
         add_gradient_layers(raster, dfs["Layer"], canvas_size, touched_layer_ids)
+        add_adjustment_layers(raster, dfs["Layer"], touched_layer_ids)
         attach_masks(raster, masks, dfs["Layer"], canvas_size)
 
         image = cls(record, 0, raster, canvas_size)

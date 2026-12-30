@@ -37,7 +37,7 @@ from clip_tools.text_render import cell
 logger = logging.getLogger(__name__)
 
 # the kinds of LayerEntry the compositor draws as a leaf (leaf_raster)
-_LEAF_TYPES = ("raster", "vector", "text", "gradient")
+_LEAF_TYPES = ("raster", "vector", "text", "gradient", "adjustment")
 
 
 def _placed(row) -> bool:
