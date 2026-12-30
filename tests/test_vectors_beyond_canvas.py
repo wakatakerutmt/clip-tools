@@ -83,14 +83,31 @@ def test_a_folder_that_moves_nothing_onto_the_canvas_gives_no_reach():
     assert reach == {}
 
 
-def test_a_folder_whose_keys_are_not_read_gives_no_reach():
-    reach = layer_reaches(
-        {"Layer": layers((1, 2, 0), (2, 0, 0))},
-        {1: folder_motion(position=((50.0, 60.0), (20.0, -10.0)), interp="Hermite")},
-        Timeline(0.0, 24.0),
-        REACH_CANVAS,
-    )
-    assert reach == {}
+class ReadUntil:
+    """``folder_motion(**UP)`` whose pose is not read from ``frame`` on."""
+
+    def __init__(self, frame):
+        self.motion, self.frame, self.folder = folder_motion(**UP), frame, True
+        self.clips = self.motion.clips
+
+    def pose(self, frame, fps):
+        if frame >= self.frame:
+            raise ValueError("not read")
+        return self.motion.pose(frame, fps)
+
+
+def test_frames_whose_poses_are_not_read_are_left_out_of_the_reach():
+    def reach(motion):
+        return layer_reaches(
+            {"Layer": layers((1, 2, 0), (2, 0, 0))},
+            {1: motion},
+            Timeline(0.0, 24.0),
+            REACH_CANVAS,
+        )
+
+    # up to frame 9: up 30 * 9 / 24 = 11.25 px
+    assert reach(ReadUntil(10)) == {2: (-1, -1, 201, 113)}
+    assert reach(ReadUntil(0)) == {}
 
 
 def test_a_reach_is_at_most_a_canvas_beyond_each_side():

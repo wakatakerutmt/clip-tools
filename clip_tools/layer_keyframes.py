@@ -42,7 +42,7 @@ import bisect
 import dataclasses
 import logging
 import math
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -133,6 +133,38 @@ class Motion:
         return Pose(shown=True, opacity=opacity, matrix=matrix)
 
 
+@dataclasses.dataclass(frozen=True)
+class CameraView:
+    """A 2D camera folder inside another one's (``nested_cameras``): CSP draws
+    what it holds as the inner camera frames it, put where the outer camera
+    frames: through ``outer · inner⁻¹``, each camera's transform being its
+    keyframes' (``canvas_matrix``). One camera alone moves nothing (its frame
+    only), and through each camera's view the transforms of folders nested
+    deeper add up to the outermost's times the innermost's inverse."""
+
+    outer: Motion
+    inner: Motion
+    folder: bool = True
+
+    @property
+    def clips(self) -> Tuple[BincNode, ...]:
+        return self.outer.clips + self.inner.clips
+
+    def pose(self, frame: float, fps: float) -> Pose:
+        outer, inner = self.outer.pose(frame, fps), self.inner.pose(frame, fps)
+        if not (outer.shown and inner.shown):
+            raise Unsupported("a camera outside its span or scaled to nothing")
+        to_canvas = np.eye(3) if outer.matrix is None else outer.matrix
+        to_frame = np.eye(3) if inner.matrix is None else np.linalg.inv(inner.matrix)
+        matrix = to_canvas @ to_frame
+        if np.allclose(matrix, np.eye(3)):
+            return Pose()
+        return Pose(matrix=matrix)
+
+
+Moves = Union[Motion, CameraView]
+
+
 def translate(x: float, y: float) -> np.ndarray:
     # As composite.placement.translate (same import layer, so not shared).
     return np.array([[1.0, 0.0, x], [0.0, 1.0, y], [0.0, 0.0, 1.0]])
@@ -189,7 +221,7 @@ def current_timeline(dfs: Dict[str, pd.DataFrame]) -> Timeline:
 
 def layer_motions(
     dfs: Dict[str, pd.DataFrame], clip_data: dict, timeline: Timeline
-) -> Dict[int, Motion]:
+) -> Dict[int, Moves]:
     """The motion of each layer whose keyframes may change how it is drawn.
     Layers whose keyframes cannot be read are left out (see the module
     docstring)."""
@@ -197,7 +229,7 @@ def layer_motions(
     if layers is None or "TimeLineLayerKeyFrameEnabled" not in layers:
         return {}
     keyed = layers[layers["TimeLineLayerKeyFrameEnabled"].fillna(0) != 0]
-    motions: Dict[int, Motion] = {}
+    motions: Dict[int, Moves] = {}
     for _, row in keyed.iterrows():
         try:
             if moves_no_drawing(row):
@@ -207,12 +239,65 @@ def layer_motions(
         # drawn as stored and warned about at composite, as before.
         except Exception as e:
             logger.debug("Layer %s: keyframes not read: %r", row["MainId"], e)
+    try:
+        motions.update(nested_cameras(dfs, clip_data, timeline))
+    except Exception as e:  # the cameras drawn unmoved, and reported
+        logger.debug("Camera views not read: %r", e)
     return motions
 
 
-def layer_poses(
-    motions: Dict[int, Motion], frame: float, fps: float
-) -> Dict[int, Pose]:
+def nested_cameras(
+    dfs: Dict[str, pd.DataFrame], clip_data: dict, timeline: Timeline
+) -> Dict[int, CameraView]:
+    """The view of each 2D camera folder inside another one's, through the
+    nearest camera folder above it (``CameraView``)."""
+    layers = dfs["Layer"]
+    rows = {
+        int(row["MainId"]): row
+        for _, row in layers.iterrows()
+        if pd.notna(row.get("LayerType"))
+        and int(row["LayerType"]) & ~2 == LayerKind.CAMERA_2D
+        and pd.notna(row.get("TimeLineLayerKeyFrameEnabled"))
+        and row["TimeLineLayerKeyFrameEnabled"] != 0
+    }
+    if len(rows) < 2:
+        return {}
+    parent = layer_parents(layers)
+    views: Dict[int, CameraView] = {}
+    for camera in rows:
+        outer = parent.get(camera)
+        while outer is not None and outer not in rows:
+            outer = parent.get(outer)
+        if outer is None:
+            continue
+        try:
+            views[camera] = CameraView(
+                read_motion(rows[outer], dfs, clip_data, timeline),
+                read_motion(rows[camera], dfs, clip_data, timeline),
+            )
+        except Exception as e:  # drawn unmoved, and reported
+            logger.debug("Camera %s: view not read: %r", camera, e)
+    return views
+
+
+def layer_parents(layers: pd.DataFrame) -> Dict[int, int]:
+    """Each layer's folder, from ``LayerFirstChildIndex`` / ``LayerNextIndex``."""
+
+    def index(value) -> int:
+        return int(value) if pd.notna(value) else 0
+
+    ids = [int(i) for i in layers["MainId"]]
+    nexts = dict(zip(ids, map(index, layers["LayerNextIndex"])))
+    parent: Dict[int, int] = {}
+    for layer_id, first in zip(ids, layers["LayerFirstChildIndex"]):
+        child_id = index(first)
+        while child_id and child_id not in parent:
+            parent[child_id] = layer_id
+            child_id = nexts.get(child_id, 0)
+    return parent
+
+
+def layer_poses(motions: Dict[int, Moves], frame: float, fps: float) -> Dict[int, Pose]:
     """Each motion's pose at ``frame``; layers whose pose cannot be read are
     left out (drawn as stored, and reported)."""
     poses: Dict[int, Pose] = {}
@@ -229,7 +314,7 @@ Box = Tuple[int, int, int, int]  # x0, y0, x1, y1
 
 def layer_reaches(
     dfs: Dict[str, pd.DataFrame],
-    motions: Dict[int, Motion],
+    motions: Dict[int, Moves],
     timeline: Optional[Timeline],
     canvas_size: Tuple[int, int],
 ) -> Dict[int, Box]:
@@ -240,21 +325,14 @@ def layer_reaches(
     Layers drawn from data rather than an image of their own (vectors) are
     drawn the canvas's size otherwise, so what a folder moves in from
     beyond the canvas would be missing. Every whole frame up to the end of
-    the folders' spans is tried. A box is at most one canvas beyond each
-    side. Layers inside no moved folder, or folders whose keyframes are not
-    read, are left out."""
+    the folders' spans is tried, but those whose poses are not read (drawn
+    unmoved). A box is at most one canvas beyond each side. Layers inside no
+    moved folder, or folders that bring nothing in, are left out."""
     h, w = canvas_size
     layers = dfs.get("Layer")
     if layers is None or timeline is None or not motions:
         return {}
-    ids = [int(i) for i in layers["MainId"]]
-    nexts = dict(zip(ids, (int(n or 0) for n in layers["LayerNextIndex"])))
-    parent: Dict[int, int] = {}
-    for layer_id, first in zip(ids, layers["LayerFirstChildIndex"]):
-        child_id = int(first or 0)
-        while child_id and child_id not in parent:
-            parent[child_id] = layer_id
-            child_id = nexts.get(child_id, 0)
+    parent = layer_parents(layers)
     boxes: Dict[Tuple[int, ...], Optional[Box]] = {}
     reaches: Dict[int, Box] = {}
     for layer_id in parent:
@@ -275,9 +353,9 @@ def layer_reaches(
     return reaches
 
 
-def chain_reach(chain: List[Motion], fps: float, h: int, w: int) -> Optional[Box]:
-    """``layer_reaches`` for one chain of moved folders; None when a pose is
-    not read, or nothing comes in from beyond the canvas."""
+def chain_reach(chain: List[Moves], fps: float, h: int, w: int) -> Optional[Box]:
+    """``layer_reaches`` for one chain of moved folders, over the frames whose
+    poses are read; None when nothing comes in from beyond the canvas."""
     last = max(
         child_value(c, "TimeClip", "End") * fps / child_value(c, "TimeInfo", "Rate")
         for m in chain
@@ -290,7 +368,7 @@ def chain_reach(chain: List[Motion], fps: float, h: int, w: int) -> Optional[Box
         try:
             poses = [m.pose(frame, fps) for m in chain]
         except Exception:
-            return None
+            continue  # drawn unmoved at this frame (layer_poses)
         if not all(p.shown for p in poses):
             continue
         for p in poses:
