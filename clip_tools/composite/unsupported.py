@@ -24,6 +24,7 @@ from clip_tools.composite.leaf import (
     leaf_hsl,
     leaf_mask,
 )
+from clip_tools.composite.edge import folder_edge
 from clip_tools.constants import LayerKind, LayerVisibilityBit
 from clip_tools.structs.blob_parsers import parse_layer_effect_info
 
@@ -76,8 +77,9 @@ def _in_a_camera(layer) -> bool:
 
 
 def _uses_effects(layer) -> bool:
-    """Layer effects other than a leaf's フチ, which is drawn (#105) but not
-    on a moved or resized image material (#115)."""
+    """Layer effects other than a フチ, which is drawn on a leaf (#105) and on
+    a folder merged as one image (#262), but not on a moved or resized image
+    material (#115) nor on a pass-through folder or one its keyframes move."""
     meta = getattr(layer, "metadata", None)
     if not flag_on(meta, "layer_effect_attached"):
         return False
@@ -87,7 +89,11 @@ def _uses_effects(layer) -> bool:
         or bool(effects.others)
         or (
             effects.edge is not None
-            and (is_group(layer) or image_material_transform(layer) is not None)
+            and (
+                folder_edge(layer) is None
+                if is_group(layer)
+                else image_material_transform(layer) is not None
+            )
         )
     )
 

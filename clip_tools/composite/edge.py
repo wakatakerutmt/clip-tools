@@ -6,7 +6,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from clip_tools.composite.leaf import flag_on
+from clip_tools.composite.leaf import edge_effect, flag_on, keyframe_matrix
+from clip_tools.constants import LayerComposite
 from clip_tools.composite.placement import place_raster_on_canvas
 
 
@@ -34,6 +35,12 @@ EDGE_NEW_HARD_STEEPEN = 2.0
 def edge_reach(new_render: bool) -> float:
     """How far past its width a フチ can reach."""
     return EDGE_NEW_REACH + EDGE_NEW_ALPHA_REACH if new_render else _EDGE_REACH
+
+
+def edge_pad(layer, width: float) -> int:
+    """Pixels a フチ of ``width`` on ``layer`` can reach past its drawn pixels."""
+    new_render = flag_on(layer.metadata, "layer_effect_edge_new_render")
+    return int(np.ceil(width + edge_reach(new_render))) + 1
 
 
 def edge_coverage(
@@ -83,7 +90,7 @@ def edge_cover_on_canvas(
     if raster.dtype == np.uint8:
         alpha /= 255.0
     new_render = flag_on(layer.metadata, "layer_effect_edge_new_render")
-    pad = int(np.ceil(width + edge_reach(new_render))) + 1
+    pad = edge_pad(layer, width)
     cover = edge_coverage(np.pad(alpha, pad), width, new_render)
     x, y = layer.bbox[:2]
     shape, left, top = layer._canvas_size, 0, 0
@@ -105,3 +112,22 @@ def under_edge(color, alpha, cover, edge_color):
     safe = np.where(out_alpha > 0, out_alpha, 1.0)
     out_color = (color * alpha + rgb * edge_alpha) / safe
     return out_color.astype(np.float32), out_alpha.astype(np.float32)
+
+
+def edge_folder(layer, edge, color, shape, alpha):
+    """A folder's composited ``color``/``shape``/``alpha`` (H, W, 1) drawn
+    over its フチ, measured from the folder's drawn pixels as a leaf's is from
+    its own (#262): the border goes under everything drawn in the folder."""
+    new_render = flag_on(layer.metadata, "layer_effect_edge_new_render")
+    cover = edge_coverage(alpha[..., 0], edge.width, new_render)[..., None]
+    color, out_alpha = under_edge(color, alpha, cover, edge.color)
+    return color, shape + cover * (1.0 - shape), out_alpha
+
+
+def folder_edge(folder):
+    """The フチ drawn on ``folder`` (#262): only on a folder merged as one
+    image (not pass-through) that its keyframes do not move."""
+    blend = int(getattr(folder.metadata, "layer_composite", 0) or 0)
+    if blend == LayerComposite.PASS_THROUGH or keyframe_matrix(folder) is not None:
+        return None
+    return edge_effect(folder)

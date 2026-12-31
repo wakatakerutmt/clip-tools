@@ -17,7 +17,13 @@ from PIL import Image
 from clip_tools._extensions import missing_extension_message
 from clip_tools.composite import utils as cu
 from clip_tools.composite.blend import BLEND_FUNC, normal
-from clip_tools.composite.edge import edge_cover_on_canvas, under_edge
+from clip_tools.composite.edge import (
+    edge_cover_on_canvas,
+    edge_folder,
+    folder_edge,
+    edge_pad,
+    under_edge,
+)
 from clip_tools.composite.layer_color import (
     apply_layer_color,
     paper_color_rgb,
@@ -515,6 +521,9 @@ class Compositor:
                 and blend_mode != LayerComposite.PASS_THROUGH
             ) or keyframe_matrix(layer) is not None:
                 return None
+            if folder_edge(layer) is not None:
+                # its border reaches in from what its layers draw anywhere
+                return None
             return self._children_reach(layer)
         if blend_mode not in _BOXED_BLENDS:
             return None
@@ -657,6 +666,8 @@ class Compositor:
         reach = self._children_reach(group) if nested else None
         if reach is None or reach[0] >= reach[2] or reach[1] >= reach[3]:
             reach = self._full_box()
+        if child_isolated and (edge := folder_edge(group)) is not None:
+            return self._get_edged_group(group, edge)
         top, left, bottom, right = reach
         at = np.s_[top:bottom, left:right]
         v_left, v_top = self._viewport[:2]
@@ -678,6 +689,28 @@ class Compositor:
             # is left alone (no sample yet).
             color = apply_layer_color(group, color)
         return Source(color, shape, alpha, box)
+
+    def _get_edged_group(self, group, edge) -> Source:
+        """A folder with a フチ (#262): its layers composited, then the border
+        drawn under the result, over the whole viewport. The layers are
+        composited a border's reach past it, so a border reaches into the
+        viewport from what they draw outside it."""
+        pad = edge_pad(group, edge.width)
+        left, top, right, bottom = self._viewport
+        color, shape, alpha = _run(
+            group,
+            None,
+            None,
+            (left - pad, top - pad, right + pad, bottom + pad),
+            self._layer_filter,
+            self._force,
+            as_layer=False,
+        ).finish()
+        # recoloured before the border goes under it, as a leaf's pixels are
+        color = apply_layer_color(group, color)
+        color, shape, alpha = edge_folder(group, edge, color, shape, alpha)
+        at = np.s_[pad:-pad, pad:-pad]
+        return Source(color[at], shape[at], alpha[at], self._full_box())
 
     def _get_moved_group(self, group, matrix: np.ndarray) -> Source:
         """A folder its keyframes move (clip_tools.layer_keyframes): its
