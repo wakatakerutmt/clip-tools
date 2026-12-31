@@ -19,6 +19,7 @@ from typing import Callable, Iterator, List, NamedTuple, Optional, Tuple
 
 from clip_tools.composite.leaf import (
     flag_on,
+    folder_mask,
     image_material_transform,
     is_group,
     keyframe_pose,
@@ -134,16 +135,16 @@ def _is_gradient(layer) -> bool:
 
 
 def _has_mask(layer) -> bool:
-    """A layer mask that is on and not drawn: a folder's, one that could not
-    be read or placed (clip_tools.layer_masks), or one the compositor leaves
-    out (leaf_mask)."""
+    """A layer mask that is on and not drawn: one that could not be read or
+    placed (clip_tools.layer_masks), or one the compositor leaves out
+    (leaf_mask, folder_mask)."""
     meta = getattr(layer, "metadata", None)
     return (
         bool(getattr(meta, "layer_layer_mask_mipmap", None))
         and bool(
             int(getattr(meta, "layer_visibility", 0) or 0) & LayerVisibilityBit.MASK_ON
         )
-        and leaf_mask(layer) is None
+        and (folder_mask(layer) if is_group(layer) else leaf_mask(layer)) is None
     )
 
 

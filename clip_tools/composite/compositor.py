@@ -38,6 +38,7 @@ from clip_tools.composite.leaf import (
     keyframe_pose,
     leaf_drawn_box,
     leaf_hsl,
+    folder_mask,
     leaf_mask,
     leaf_raster,
 )
@@ -689,6 +690,13 @@ class Compositor:
             # A pass-through folder's colour also holds its backdrop, so it
             # is left alone (no sample yet).
             color = apply_layer_color(group, color)
+        if (mask := folder_mask(group)) is not None:
+            # It hides what the folder drew, as a leaf's mask its pixels
+            b_top, b_left, b_bottom, b_right = box
+            visible = crop_to_viewport(mask, self._viewport)
+            visible = visible[b_top:b_bottom, b_left:b_right, None]
+            visible = visible.astype(np.float32) / 255.0
+            shape, alpha = shape * visible, alpha * visible
         return Source(color, shape, alpha, box)
 
     def _get_edged_group(self, group, edge) -> Source:

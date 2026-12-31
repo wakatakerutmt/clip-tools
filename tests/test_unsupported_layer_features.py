@@ -282,6 +282,24 @@ def test_a_mask_on_a_moved_image_is_left_out_and_reported(entry, pose):
     assert unsupported_features(layer) == [Feature.LAYER_MASK]
 
 
+def masked_folder_layer(blend=0):
+    layer = make_layer(mask=1168)
+    layer.metadata.layer_folder = 1
+    layer.metadata.layer_composite = blend
+    layer._children = []
+    plane = np.full((1, 1), 255, np.uint8)
+    layer._raster[7] = LayerEntry(type="group", image=None, mask=plane)
+    return layer
+
+
+def test_a_drawn_folder_mask_is_not_reported():
+    assert unsupported_features(masked_folder_layer()) == []
+
+
+def test_a_pass_through_folders_mask_is_reported():
+    assert unsupported_features(masked_folder_layer(blend=30)) == [Feature.LAYER_MASK]
+
+
 def test_a_mask_on_a_layer_with_no_images_is_reported():
     layer = make_layer(mask=1168)
     del layer._raster

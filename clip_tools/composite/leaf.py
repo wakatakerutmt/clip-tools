@@ -14,7 +14,7 @@ from typing import Iterator, Optional, Tuple
 import cv2
 import numpy as np
 
-from clip_tools.constants import LayerFolderBit, LayerVisibilityBit
+from clip_tools.constants import LayerComposite, LayerFolderBit, LayerVisibilityBit
 from clip_tools.structs.blob_parsers import EdgeEffect, parse_layer_effect_info
 from clip_tools.structs.resizable_image_attributes import (
     process_resizable_image_attributes,
@@ -64,16 +64,39 @@ def leaf_mask(layer) -> Optional[np.ndarray]:
     """The leaf's layer mask on the canvas (uint8, 255 shows) while it is on
     (clip_tools.layer_masks, #221). It hides the layer's フチ too, the フチ
     drawn around the unmasked shape (compared with CSP's export, #241). None
-    when it has none, and when the layer's image is moved: by keyframes, or as
-    an image material. These were not compared with CSP: the mask stays where
-    it is while the image moves."""
+    when it has none, for a folder (``folder_mask``), and when the layer's
+    image is moved: by keyframes, or as an image material. These were not
+    compared with CSP: the mask stays where it is while the image moves."""
     raster = getattr(layer, "_raster", None)
     entry = raster.get(layer.layer_id) if raster is not None else None
     mask = getattr(entry, "mask", None)
-    if mask is None or (
-        keyframe_matrix(layer) is not None
-        or entry.original
-        or image_material_transform(layer) is not None
+    if (
+        mask is None
+        or is_group(layer)
+        or (
+            keyframe_matrix(layer) is not None
+            or entry.original
+            or image_material_transform(layer) is not None
+        )
+    ):
+        return None
+    return mask
+
+
+def folder_mask(folder) -> Optional[np.ndarray]:
+    """The folder's layer mask on the canvas (uint8, 255 shows) while it is
+    on (#273): it hides what the folder's layers drew. Only on a folder
+    merged as one image (not pass-through), with no フチ and not moved by
+    keyframes, the form compared with CSP; None otherwise, and without one."""
+    raster = getattr(folder, "_raster", None)
+    entry = raster.get(folder.layer_id) if raster is not None else None
+    mask = getattr(entry, "mask", None)
+    meta = folder.metadata
+    if (
+        mask is None
+        or int(getattr(meta, "layer_composite", 0) or 0) == LayerComposite.PASS_THROUGH
+        or keyframe_matrix(folder) is not None
+        or edge_effect(folder) is not None
     ):
         return None
     return mask
