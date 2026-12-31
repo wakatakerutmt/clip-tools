@@ -5,10 +5,10 @@ Replaces the hottest numpy expression in
 ``clip_tools.composite.compositor.Compositor._apply_source`` with a
 single native pass. Scope is deliberately narrow:
 
-* NORMAL blend mode (``LayerComposite.NORMAL``)
+* NORMAL and MULTIPLY blend modes
 * non-knockout (``knockout=False``) — all CSP leaf layers currently
 
-Everything else (MULTIPLY/SCREEN/… blends, knockout) stays on the numpy
+Everything else (SCREEN/DARKEN/… blends, knockout) stays on the numpy
 expression, which ``_apply_source`` dispatches to. ``merge_transparent``
 merges the transparent rest of any source outside its box. The paths remain
 byte-equivalent because the kernel transcribes numpy's per-element
@@ -146,7 +146,7 @@ def merge_transparent(
     return (p_top, p_left, p_bottom, p_right)
 
 
-def apply_source_normal(
+cdef _apply_source_box(
     cnp.ndarray[f32_t, ndim=3] color_state,
     cnp.ndarray[f32_t, ndim=3] shape_g,
     cnp.ndarray[f32_t, ndim=3] alpha_g,
@@ -157,16 +157,9 @@ def apply_source_normal(
     cnp.ndarray[f32_t, ndim=3] src_alpha,
     Py_ssize_t top,
     Py_ssize_t left,
+    bint multiply,
 ):
-    """Inner kernel for NORMAL + non-knockout path of ``_apply_source``.
-
-    Caller guarantees ``blend_mode == NORMAL``, ``knockout == False``. The
-    source covers the box of its own size at ``(top, left)`` of the state,
-    and only that box is merged (``merge_transparent`` does the rest). On
-    return, ``color_state``, ``shape_g``, ``alpha_g`` and ``alpha_state``
-    reflect the post-apply state there. Returns the box of the pixels it
-    left with alpha strictly between 0 and 1 (``(0, 0, 0, 0)`` when none).
-    """
+    """The pass of ``apply_source_normal`` and ``apply_source_multiply``."""
     cdef Py_ssize_t h = color_state.shape[0]
     cdef Py_ssize_t w = color_state.shape[1]
     cdef Py_ssize_t bh = src_shape.shape[0]
@@ -185,7 +178,7 @@ def apply_source_normal(
         raise ValueError("source box does not fit the state")
 
     cdef f32_t s, a_src, a_prev, a0, sg, ag
-    cdef f32_t cr, cg, cb
+    cdef f32_t cr, cg, cb, br, bg, bb
     cdef f32_t cr_state, cg_state, cb_state
     cdef f32_t sg_new, ag_new, a_new
     cdef f32_t one_minus_s, s_minus_a, one_minus_a_prev
@@ -250,23 +243,33 @@ def apply_source_normal(
                 t_sma_ap = s_minus_a * a_prev   # f32 ("shape - alpha" * alpha_prev)
                 t_oms_ap = one_minus_s * a_prev   # f32 ("(1 - shape)" * alpha_prev)
 
-                # For NORMAL + non-knockout:
-                #   inner  = (1 - alpha_prev) * color + alpha_prev * color
+                # The blend function's value: the source, times the state for
+                # MULTIPLY (blend.multiply(Cb, Cs) = Cb * Cs).
+                br = cr
+                bg = cg
+                bb = cb
+                if multiply:
+                    br = cr_state * cr
+                    bg = cg_state * cg
+                    bb = cb_state * cb
+
+                # For NORMAL and MULTIPLY, non-knockout:
+                #   inner  = (1 - alpha_prev) * color + alpha_prev * blend
                 #   color_t = (shape - alpha) * alpha_prev * color_state
                 #           + alpha * inner
                 #   num = (1 - shape) * alpha_prev * color_state + color_t
                 # Each * and + is an independent f32 statement, stored into a
                 # typed local, matching numpy's per-op precision exactly.
                 t_inner_a_r = one_minus_a_prev * cr
-                t_inner_b_r = a_prev * cr
+                t_inner_b_r = a_prev * br
                 inner_r = t_inner_a_r + t_inner_b_r
 
                 t_inner_a_g = one_minus_a_prev * cg
-                t_inner_b_g = a_prev * cg
+                t_inner_b_g = a_prev * bg
                 inner_g = t_inner_a_g + t_inner_b_g
 
                 t_inner_a_b = one_minus_a_prev * cb
-                t_inner_b_b = a_prev * cb
+                t_inner_b_b = a_prev * bb
                 inner_b = t_inner_a_b + t_inner_b_b
 
                 t_ct_a_r = t_sma_ap * cr_state
@@ -335,6 +338,71 @@ def apply_source_normal(
     if p_bottom == 0:
         return (0, 0, 0, 0)
     return (p_top, p_left, p_bottom, p_right)
+
+
+def apply_source_normal(
+    cnp.ndarray[f32_t, ndim=3] color_state,
+    cnp.ndarray[f32_t, ndim=3] shape_g,
+    cnp.ndarray[f32_t, ndim=3] alpha_g,
+    cnp.ndarray[f32_t, ndim=3] alpha_state,
+    cnp.ndarray[f32_t, ndim=3] alpha_0,
+    cnp.ndarray[f32_t, ndim=3] src_color,
+    cnp.ndarray[f32_t, ndim=3] src_shape,
+    cnp.ndarray[f32_t, ndim=3] src_alpha,
+    Py_ssize_t top,
+    Py_ssize_t left,
+):
+    """Inner kernel for NORMAL + non-knockout path of ``_apply_source``.
+
+    Caller guarantees ``blend_mode == NORMAL``, ``knockout == False``. The
+    source covers the box of its own size at ``(top, left)`` of the state,
+    and only that box is merged (``merge_transparent`` does the rest). On
+    return, ``color_state``, ``shape_g``, ``alpha_g`` and ``alpha_state``
+    reflect the post-apply state there. Returns the box of the pixels it
+    left with alpha strictly between 0 and 1 (``(0, 0, 0, 0)`` when none).
+    """
+    return _apply_source_box(
+        color_state,
+        shape_g,
+        alpha_g,
+        alpha_state,
+        alpha_0,
+        src_color,
+        src_shape,
+        src_alpha,
+        top,
+        left,
+        False,
+    )
+
+
+def apply_source_multiply(
+    cnp.ndarray[f32_t, ndim=3] color_state,
+    cnp.ndarray[f32_t, ndim=3] shape_g,
+    cnp.ndarray[f32_t, ndim=3] alpha_g,
+    cnp.ndarray[f32_t, ndim=3] alpha_state,
+    cnp.ndarray[f32_t, ndim=3] alpha_0,
+    cnp.ndarray[f32_t, ndim=3] src_color,
+    cnp.ndarray[f32_t, ndim=3] src_shape,
+    cnp.ndarray[f32_t, ndim=3] src_alpha,
+    Py_ssize_t top,
+    Py_ssize_t left,
+):
+    """``apply_source_normal`` for a MULTIPLY source (non-knockout): the same
+    pass, blending ``color_state * color`` where there is a backdrop."""
+    return _apply_source_box(
+        color_state,
+        shape_g,
+        alpha_g,
+        alpha_state,
+        alpha_0,
+        src_color,
+        src_shape,
+        src_alpha,
+        top,
+        left,
+        True,
+    )
 
 
 def finalize_color(

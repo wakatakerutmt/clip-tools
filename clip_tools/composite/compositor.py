@@ -64,6 +64,7 @@ from clip_tools.constants import LayerComposite
 # (which stay for the tests that compare both).
 try:
     from clip_tools.composite._composite_fast import (
+        apply_source_multiply as _apply_source_multiply_fast,
         apply_source_normal as _apply_source_normal_fast,
         finalize_color as _finalize_color_fast,
         merge_transparent as _merge_transparent_fast,
@@ -820,17 +821,18 @@ class Compositor:
             *_union_box(self._partial, box),
             *box,
         )
-        # Fast path: NORMAL + non-knockout handled by a single Cython kernel
+        # Fast path: NORMAL and MULTIPLY, non-knockout, handled by a Cython kernel
         # that fuses shape/alpha/color accumulation into one pass over the
         # box, avoiding ~15 numpy temporary arrays per call. The numpy
         # expression below handles the other blend modes and knockout (and
-        # NORMAL when the kernel is monkeypatched away in the tests).
-        if (
-            _apply_source_normal_fast is not None
-            and blend_mode == LayerComposite.NORMAL
-            and not knockout
-        ):
-            in_box = _apply_source_normal_fast(
+        # these two when their kernel is monkeypatched away in the tests).
+        kernel = None
+        if not knockout and blend_mode == LayerComposite.NORMAL:
+            kernel = _apply_source_normal_fast
+        elif not knockout and blend_mode == LayerComposite.MULTIPLY:
+            kernel = _apply_source_multiply_fast
+        if kernel is not None:
+            in_box = kernel(
                 self._color,
                 self._shape_g,
                 self._alpha_g,
