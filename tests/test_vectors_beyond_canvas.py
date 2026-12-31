@@ -265,7 +265,7 @@ def test_the_memory_a_vector_drawn_over_its_reach_takes_counts_its_strokes_beyon
             [{"VectorData": k, "LayerId": 7} for k in (b"a", b"b", b"c", b"d")]
         )
     }
-    clip_data = {k: b"blob" for k in "abcd"}
+    clip_data = {k: k.encode() for k in "abcd"}  # no two equal: each is drawn
     monkeypatch.setattr(vector_layers, "_rasterize_one", lambda t: (t[0], 0))
     vector_layers.rasterize_vectors(clip_data, dfs, CANVAS, {7: (-30, -10, 110, 60)})
     # The stroke from x -20 lies at 10 in the box, as it is drawn
