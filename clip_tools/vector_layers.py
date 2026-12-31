@@ -110,8 +110,11 @@ def vector_layer_peak_bytes(
 def fast_cpus() -> int:
     """CPUs worth a worker each: on a Mac with two kinds of cores the fast
     ones. Workers beyond them made a page of many layers slower (10 fast + 4
-    slow cores: 13 workers took 1.1 times as long as 10). All CPUs elsewhere."""
+    slow cores: 13 workers took 1.1 times as long as 10). All CPUs elsewhere,
+    but on Windows no more than ``ProcessPoolExecutor`` takes there (61)."""
     cpus = os.cpu_count() or 1
+    if sys.platform == "win32":
+        return min(cpus, 61)
     if sys.platform != "darwin":
         return cpus
     try:

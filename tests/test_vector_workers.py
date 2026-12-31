@@ -60,6 +60,13 @@ def test_only_the_fast_cores_of_a_mac_count(platform, out, want, monkeypatch):
     assert vector_layers.fast_cpus() == want
 
 
+@pytest.mark.parametrize("platform, want", [("win32", 61), ("linux", 128)])
+def test_windows_gets_no_more_workers_than_a_pool_takes(platform, want, monkeypatch):
+    monkeypatch.setattr(vector_layers.sys, "platform", platform)
+    monkeypatch.setattr(vector_layers.os, "cpu_count", lambda: 128)
+    assert vector_layers.fast_cpus() == want
+
+
 def test_the_pool_is_sized_by_the_layers_of_the_file(four_layers, monkeypatch):
     seen = []
     monkeypatch.setattr(vector_layers, "vector_layer_peak_bytes", lambda *a: 4000)
