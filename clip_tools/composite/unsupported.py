@@ -20,12 +20,12 @@ from clip_tools.composite.leaf import (
     flag_on,
     image_material_transform,
     is_group,
-    keyframe_matrix,
     keyframe_pose,
     leaf_hsl,
     leaf_mask,
 )
-from clip_tools.constants import LayerComposite, LayerKind, LayerVisibilityBit
+from clip_tools.composite.edge import folder_edge
+from clip_tools.constants import LayerKind, LayerVisibilityBit
 from clip_tools.structs.blob_parsers import parse_layer_effect_info
 
 logger = logging.getLogger(__name__)
@@ -90,20 +90,12 @@ def _uses_effects(layer) -> bool:
         or (
             effects.edge is not None
             and (
-                _edge_not_drawn_on_folder(layer)
+                folder_edge(layer) is None
                 if is_group(layer)
                 else image_material_transform(layer) is not None
             )
         )
     )
-
-
-def _edge_not_drawn_on_folder(folder) -> bool:
-    meta = getattr(folder, "metadata", None)
-    pass_through = (
-        int(getattr(meta, "layer_composite", 0) or 0) == LayerComposite.PASS_THROUGH
-    )
-    return pass_through or keyframe_matrix(folder) is not None
 
 
 def _uses_preview_color(layer) -> bool:

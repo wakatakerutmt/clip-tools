@@ -6,7 +6,8 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-from clip_tools.composite.leaf import flag_on
+from clip_tools.composite.leaf import edge_effect, flag_on, keyframe_matrix
+from clip_tools.constants import LayerComposite
 from clip_tools.composite.placement import place_raster_on_canvas
 
 
@@ -121,3 +122,12 @@ def edge_folder(layer, edge, color, shape, alpha):
     cover = edge_coverage(alpha[..., 0], edge.width, new_render)[..., None]
     color, out_alpha = under_edge(color, alpha, cover, edge.color)
     return color, shape + cover * (1.0 - shape), out_alpha
+
+
+def folder_edge(folder):
+    """The フチ drawn on ``folder`` (#262): only on a folder merged as one
+    image (not pass-through) that its keyframes do not move."""
+    blend = int(getattr(folder.metadata, "layer_composite", 0) or 0)
+    if blend == LayerComposite.PASS_THROUGH or keyframe_matrix(folder) is not None:
+        return None
+    return edge_effect(folder)

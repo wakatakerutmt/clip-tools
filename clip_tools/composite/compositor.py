@@ -20,6 +20,7 @@ from clip_tools.composite.blend import BLEND_FUNC, normal
 from clip_tools.composite.edge import (
     edge_cover_on_canvas,
     edge_folder,
+    folder_edge,
     edge_pad,
     under_edge,
 )
@@ -520,7 +521,7 @@ class Compositor:
                 and blend_mode != LayerComposite.PASS_THROUGH
             ) or keyframe_matrix(layer) is not None:
                 return None
-            if _folder_edge(layer) is not None:
+            if folder_edge(layer) is not None:
                 # its border reaches in from what its layers draw anywhere
                 return None
             return self._children_reach(layer)
@@ -665,7 +666,7 @@ class Compositor:
         reach = self._children_reach(group) if nested else None
         if reach is None or reach[0] >= reach[2] or reach[1] >= reach[3]:
             reach = self._full_box()
-        if child_isolated and (edge := _folder_edge(group)) is not None:
+        if child_isolated and (edge := folder_edge(group)) is not None:
             return self._get_edged_group(group, edge)
         top, left, bottom, right = reach
         at = np.s_[top:bottom, left:right]
@@ -1034,17 +1035,6 @@ def _child_reach(layer) -> Optional[Viewport]:
 
 def _union_viewport(a: Viewport, b: Viewport) -> Viewport:
     return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
-
-
-def _folder_edge(group):
-    """The フチ of a folder that is drawn (#262): on a folder merged as one
-    image (not pass-through) that its keyframes do not move."""
-    if (
-        _blend_mode(group) == LayerComposite.PASS_THROUGH
-        or keyframe_matrix(group) is not None
-    ):
-        return None
-    return edge_effect(group)
 
 
 def _blend_mode(layer) -> LayerComposite:
