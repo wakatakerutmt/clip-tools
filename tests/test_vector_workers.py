@@ -30,6 +30,48 @@ def test_workers_are_the_smallest_limit():
     assert vector_layers.vector_worker_budget(8, GIB // 2, cpus=16)[0] == 1  # never 0
 
 
+def test_small_layers_get_more_workers_and_large_ones_no_fewer():
+    base = vector_layers._WORKER_BASE_BYTES
+    share = int(10 * GIB * vector_layers._WORKER_MEMORY_SHARE)
+
+    def workers(mean_peak):
+        return vector_layers.vector_worker_budget(100, 10 * GIB, 64, mean_peak)[0]
+
+    assert workers(GIB) == share // (base + GIB) == 6
+    assert workers(GIB / 4) == share // (base + GIB // 4) == 16
+    assert workers(3 * GIB) == 6
+
+
+@pytest.mark.parametrize(
+    "platform, out, want",
+    [
+        ("darwin", "10\n", 10),
+        ("darwin", "", 14),  # an Intel Mac: the name is unknown
+        ("darwin", "99\n", 14),
+        ("win32", "10\n", 14),
+    ],
+)
+def test_only_the_fast_cores_of_a_mac_count(platform, out, want, monkeypatch):
+    monkeypatch.setattr(vector_layers.sys, "platform", platform)
+    monkeypatch.setattr(vector_layers.os, "cpu_count", lambda: 14)
+    monkeypatch.setattr(
+        vector_layers.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=out)
+    )
+    assert vector_layers.fast_cpus() == want
+
+
+def test_the_pool_is_sized_by_the_layers_of_the_file(four_layers, monkeypatch):
+    seen = []
+    monkeypatch.setattr(vector_layers, "vector_layer_peak_bytes", lambda *a: 4000)
+    monkeypatch.setattr(vector_layers, "fast_cpus", lambda: 3)
+    monkeypatch.setattr(
+        vector_layers, "vector_worker_budget", lambda *a: seen.append(a) or (1, 0)
+    )
+    fake_memory(monkeypatch, 100 * GIB)
+    vector_layers.rasterize_vectors(four_layers(), offset_tables((0, 0)), CANVAS)
+    assert seen == [(4, 100 * GIB, 3, 4000)]
+
+
 def strokes_at(x0, x1, y0, y1):
     return [line(x0=x0, x1=x1, y=y0, bsize=6.0), line(x0=x0, x1=x1, y=y1, bsize=6.0)]
 
