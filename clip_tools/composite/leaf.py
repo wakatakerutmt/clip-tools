@@ -7,7 +7,9 @@ Shared by the compositor, which draws the layer, and by
 from __future__ import annotations
 
 import struct
-from typing import Optional, Tuple
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Iterator, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -95,6 +97,23 @@ def edge_effect(layer) -> Optional[EdgeEffect]:
     return None if effects is None else effects.edge
 
 
+# {layer_id: Pose} of the frame ``drawn_with_poses`` draws at, in this thread
+# (a new thread starts without one); None: the layers' own ``_pose``.
+_DRAWN_POSES: ContextVar[Optional[dict]] = ContextVar("drawn_poses", default=None)
+
+
+@contextmanager
+def drawn_with_poses(poses: dict) -> Iterator[None]:
+    """Composite with ``poses`` in the block, in this thread only: the layers
+    are not touched, so other threads may draw the same image at another
+    frame (#266)."""
+    token = _DRAWN_POSES.set(poses)
+    try:
+        yield
+    finally:
+        _DRAWN_POSES.reset(token)
+
+
 def keyframe_pose(layer):
     """The layer's pose at the frame drawn (``clip_tools.layer_keyframes``);
     None when its keyframes are not drawn: it has none that change how it is
@@ -102,7 +121,8 @@ def keyframe_pose(layer):
     image, has a フチ, or is a moved or resized image material (#115). A
     folder is moved as one image, a pass-through folder too (its layers
     composited on their own, then put over the backdrop)."""
-    pose = getattr(layer, "_pose", None)
+    poses = _DRAWN_POSES.get()
+    pose = getattr(layer, "_pose", None) if poses is None else poses.get(layer.layer_id)
     if pose is None or pose.matrix is None or is_group(layer):
         return pose
     entry = layer._raster.get(layer.layer_id)

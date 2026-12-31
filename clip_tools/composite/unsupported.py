@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import enum
 import logging
+import threading
 from contextlib import contextmanager
 from typing import Callable, Iterator, List, NamedTuple, Optional, Tuple
 
@@ -190,6 +191,9 @@ class UnsupportedLayer(NamedTuple):
 UNSUPPORTED_LOG_KEY = "clip_tools_unsupported_layer"
 
 
+_WARNED_LOCK = threading.Lock()
+
+
 def warn_unsupported(layer, also: Tuple[Feature, ...] = ()) -> None:
     """Log that ``layer``, which is being composited, uses features clip-tools
     does not draw, so the result may differ from CSP: once per layer, and again
@@ -197,15 +201,19 @@ def warn_unsupported(layer, also: Tuple[Feature, ...] = ()) -> None:
     compositor knows it could not draw here, beside those."""
     features = unsupported_features(layer)
     features += [f for f in also if f not in features]
-    warned = getattr(layer, "unsupported_warned", ())
-    if not features or set(features) <= set(warned):
+    if not features:
         return
-    try:
-        layer.unsupported_warned = tuple(warned) + tuple(
-            f for f in features if f not in warned
-        )
-    except AttributeError:  # an object that takes no attributes: warn each time
-        pass
+    # Several threads may be drawing the layer: one of them warns
+    with _WARNED_LOCK:
+        warned = getattr(layer, "unsupported_warned", ())
+        if set(features) <= set(warned):
+            return
+        try:
+            layer.unsupported_warned = tuple(warned) + tuple(
+                f for f in features if f not in warned
+            )
+        except AttributeError:  # an object that takes no attributes: warn each time
+            pass
     found = UnsupportedLayer(
         getattr(layer, "layer_id", None), getattr(layer, "name", None), features
     )
