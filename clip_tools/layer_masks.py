@@ -12,12 +12,12 @@ the sum of the layer's offset (``LayerOffset*``), the mask's
 and CSP hides the layer where the plane does not reach (compared with CSP's
 export of a mask left where it was when its image moved, of one moved on the
 canvas, and of one moved only in its offscreen, #241). That is drawn on a
-layer whose image is placed by its offsets (``DrawToRenderOffscreenType``
-empty, ClipLayer.bbox), and on any layer with no offset but the mask
-offscreen's. A folder's mask, a mask with offsets on an image with its
-offsets baked in, and a mask that shows the layer where no block is stored
-(white init colour) that does not cover the canvas stay unsupported (not
-compared with CSP).
+layer whose offscreen is not refreshed (``DrawToRenderOffscreenType``
+empty), and on any layer with no offset but the mask offscreen's. A folder's
+mask, a mask with offsets on a refreshed layer (its image is placed by its
+offsets as well, ClipLayer.bbox #264, but no such mask has been compared with
+CSP), and a mask that shows the layer where no block is stored (white init
+colour) that does not cover the canvas stay unsupported.
 """
 
 from __future__ import annotations
@@ -42,8 +42,8 @@ _LEAF_TYPES = ("raster", "vector", "text", "gradient", "adjustment")
 
 def _placed(row) -> bool:
     """Whether the mask of the Layer ``row`` is placed as compared with CSP
-    (#241): on an image placed by its offsets, or with no offset but the mask
-    offscreen's."""
+    (#241): on a layer whose offscreen is not refreshed, or with no offset but
+    the mask offscreen's."""
     columns = ("LayerOffset", "LayerRenderOffscrOffset", "LayerMaskOffset")
     return cell(row, "DrawToRenderOffscreenType") is None or not any(
         int(cell(row, f"{c}{a}", 0)) for c in columns for a in "XY"

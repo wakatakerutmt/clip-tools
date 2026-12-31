@@ -361,23 +361,12 @@ class ClipLayer:
                 layer_offset_x = meta.layer_offset_x
                 layer_offset_y = meta.layer_offset_y
         else:
-            # Non-text raster. Issue #56: when the offscreen has been
-            # refreshed (draw_to_render_offscreen_type != None), BOTH
-            # layer_render_offscr_offset_x/y AND layer_offset_x/y are
-            # already baked into the raster at canvas coordinates — adding
-            # either one here shifts the raster off-position. For one
-            # downstream file's background raster layer the stored offsets are symmetric (-7, +7) and
-            # (-56, +56), so the "cancellation" only works if both are
-            # treated the same way; otherwise a net -7 / -56 shift leaks
-            # out. When the offscreen is still "dirty" (type is None),
-            # apply both offsets so the untouched raster lands at the
-            # correct position.
-            #
-            # (Issue #51 handles the text-layer flavour of the same bug
-            # via the raster_is_offscreen early return in the branch above
-            # — this guard is just the non-text cousin.)
-            layer_offset_x = 0
-            layer_offset_y = 0
+            # Non-text raster: its offscreen is stored from canvas position
+            # ``LayerOffset + LayerRenderOffscrOffset``, whether or not
+            # ``DrawToRenderOffscreenType`` is set (#264, checked against
+            # CSP's export). The two often cancel (Issue #56's layer:
+            # (-7, +7) and (-56, +56)), but not always: -193 and -63 put a
+            # layer 256 px left, as CSP draws it.
             entry = self._raster.get(self.layer_id)
             placed_at = getattr(entry, "placed_at", None)
             if placed_at is not None:
@@ -386,12 +375,12 @@ class ClipLayer:
                 # Rendered from its strokes, which ``rasterize_vectors``
                 # already moved by the layer offset: canvas-placed as is.
                 return (0, 0, 0, 0)
-            if meta.draw_to_render_offscreen_type is None:
-                layer_offset_x += meta.layer_render_offscr_offset_x
-                layer_offset_y += meta.layer_render_offscr_offset_y
-                layer_offset_x += meta.layer_offset_x
-                layer_offset_y += meta.layer_offset_y
-            return (layer_offset_x, layer_offset_y, 0, 0)
+            return (
+                meta.layer_offset_x + meta.layer_render_offscr_offset_x,
+                meta.layer_offset_y + meta.layer_render_offscr_offset_y,
+                0,
+                0,
+            )
 
         # Text layer path (unchanged). Once the layer's offscreen has
         # been refreshed, render-offscreen offsets are already baked into

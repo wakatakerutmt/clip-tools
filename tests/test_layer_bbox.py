@@ -153,17 +153,16 @@ def _mk_non_text_shim(
 # Issue #56: non-text raster bbox when the offscreen has been refreshed
 # ---------------------------------------------------------------------------
 #
-# When ``LayerRecord.draw_to_render_offscreen_type != None`` the raster has
-# already been refreshed and both ``layer_offset_x/y`` AND
-# ``layer_render_offscr_offset_x/y`` live inside it at canvas coordinates.
-# The pre-fix code added ``layer_offset_x`` a second time, producing a net
-# non-zero shift (e.g. -7, -56 for a background layer) that leaked a double
-# version of the text and flare band through the background composite.
+# The pre-fix code added ``layer_offset_x`` alone, producing a net non-zero
+# shift (e.g. -7, -56 for a background layer) that leaked a double version of
+# the text and flare band through the background composite. The raster is
+# stored from ``layer_offset + layer_render_offscr_offset``, which is (0, 0)
+# for that layer because the two cancel (#264).
 
 
 def test_bbox_non_text_refreshed_offscreen_returns_zero_offset():
-    """Issue #56: a non-text raster with ``draw_to_render_offscreen_type``
-    set has the offsets already baked into its pixels — bbox must be (0,0).
+    """Issue #56: a non-text raster whose two offsets cancel lands at the
+    canvas origin — bbox must be (0,0).
 
     Mirrors a downstream background raster layer.
     """
@@ -190,6 +189,18 @@ def test_bbox_non_text_dirty_offscreen_still_applies_offsets():
     )
     bbox = ClipLayer.bbox.fget(shim)
     assert bbox == (-256, -256, 0, 0), bbox
+
+
+def test_bbox_non_text_refreshed_offscreen_lands_at_both_offsets():
+    """#264: a refreshed raster whose two offsets do not cancel (-193 and
+    -63) is stored from canvas x = -256, and CSP's export draws it there. The
+    #56 layer above is the case where they cancel."""
+    shim = _mk_non_text_shim(
+        layer_offset_xy=(-193, -550),
+        render_offscr_xy=(-63, 550),
+        draw_to_render_offscreen_type=0.0,
+    )
+    assert ClipLayer.bbox.fget(shim) == (-256, 0, 0, 0)
 
 
 def test_bbox_non_text_refreshed_but_offsets_zero_is_noop():
