@@ -270,3 +270,12 @@ def test_a_feature_found_later_for_a_layer_already_reported_is_added():
         warn_unsupported(layer, also=(Feature.ADJUSTMENT_LAYER,))
     assert len(found) == 1
     assert found[0].features == [Feature.LAYER_MASK, Feature.ADJUSTMENT_LAYER]
+
+
+def test_a_layer_clipped_onto_a_correction_not_clipped_is_reported():
+    # how CSP clips onto a correction is not checked: not drawn, reported
+    clipped = leaf(3, np.zeros((*CANVAS, 4), np.uint8))
+    clipped.metadata.layer_clip = 1
+    with collect_unsupported() as found:
+        composite(folder(red_square(), correction(2, (120, 0, 0), clip=0), clipped))
+    assert [f.layer_id for f in found] == [3]

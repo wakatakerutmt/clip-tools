@@ -221,6 +221,9 @@ def _run(
     # the clipped layer rather than paint it unmasked (which leaks its full
     # source across the canvas; see Issue #54).
     clip_mask_source: Optional[Plane] = None
+    # A layer clipped onto an HSL correction is not drawn: how CSP clips onto
+    # a correction is not checked. Reported, not dropped silently.
+    clips_onto_correction = False
     i = 0
     while i < len(target):
         layer = target[i]
@@ -234,12 +237,15 @@ def _run(
                 continue
         i += 1
         if is_clipped and clip_mask_source is None:
+            if clips_onto_correction and compositor.is_shown(layer):
+                warn_unsupported(layer, also=(Feature.ADJUSTMENT_LAYER,))
             continue
         drawn = compositor.apply(
             layer,
             extra_shape_mask=clip_mask_source if is_clipped else None,
         )
         if not is_clipped:
+            clips_onto_correction = leaf_hsl(layer) is not None
             if is_group(layer) and not _clips_by_folder_alpha(compositor, layer):
                 clip_mask_source = None
             else:
