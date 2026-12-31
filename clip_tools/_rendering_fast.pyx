@@ -260,12 +260,14 @@ def stamp_patterns(
     cnp.ndarray[cnp.int64_t, ndim=1] pattern_idx,
     cnp.ndarray[cnp.float64_t, ndim=2] params,
     cnp.ndarray[cnp.uint8_t, ndim=2] flips,
+    cnp.ndarray[f32_t, ndim=2] cut=None,
 ):
     """Apply a batch of shaped-brush stamps in order (the numpy
     ``pattern_alpha_into``). Row ``i`` of ``params`` is ``(cx, cy,
-    size_x, size_y, rate, cap, rotation, k_line, gap, tangent)``; a
-    ``k_line`` of 0 means no line normalization. ``flips[i]`` is
-    ``(flip_h, flip_v)``."""
+    size_x, size_y, rate, cap, rotation, k_line, gap, tangent[, k_cut])``;
+    a ``k_line`` of 0 means no line normalization. With ``cut`` (aligned
+    with ``stroke_alpha``), each stamp's coverage loses ``k_cut × cut``
+    first. ``flips[i]`` is ``(flip_h, flip_v)``."""
     cdef Py_ssize_t n = params.shape[0]
     cdef Py_ssize_t buf_h = stroke_alpha.shape[0]
     cdef Py_ssize_t buf_w = stroke_alpha.shape[1]
@@ -277,6 +279,8 @@ def stamp_patterns(
     cdef bint flip_h, flip_v
     cdef const u8_t[:, ::1] pat
     cdef int v
+    cdef bint has_cut = cut is not None and params.shape[1] > 10
+    cdef f32_t k_cut = 0
 
     for i in range(n):
         cx = params[i, 0]
@@ -293,6 +297,8 @@ def stamp_patterns(
         gap = params[i, 8]
         flip_h = flips[i, 0] != 0
         flip_v = flips[i, 1] != 0
+        if has_cut:
+            k_cut = <f32_t>params[i, 10]
         pat = patterns[pattern_idx[i]]
         scale_x = pat.shape[1] / size_x
         scale_y = pat.shape[0] / size_y
@@ -328,7 +334,12 @@ def stamp_patterns(
                         pat, xx, yy, cos_r, sin_r, scale_x, scale_y, flip_h, flip_v
                     )
                     if v:
-                        through += <double>(<f32_t>v / <f32_t>255.0) * off
+                        cover = <f32_t>v / <f32_t>255.0
+                        if has_cut:
+                            cover = cover - k_cut * cut[py, px]
+                            if cover <= 0:
+                                continue
+                        through += <double>cover * off
             if through <= 0.0:
                 continue
             rate = 1.0 - exp(-rate * k_line * gap / through)
@@ -346,6 +357,10 @@ def stamp_patterns(
                 old = stroke_alpha[py, px]
                 if old < cap:
                     cover = <f32_t>v / <f32_t>255.0
+                    if has_cut:
+                        cover = cover - k_cut * cut[py, px]
+                        if cover <= 0:
+                            continue
                     stroke_alpha[py, px] = old + (cover * rate_f) * (cap - old)
 
 def composite_alpha_onto(

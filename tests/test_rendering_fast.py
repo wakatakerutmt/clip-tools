@@ -14,11 +14,13 @@ def random_patterns(rng):
     return [rng.integers(0, 256, size=s, dtype=np.uint8) for s in shapes]
 
 
+@pytest.mark.parametrize("with_cut", [False, True])
 @pytest.mark.parametrize("seed", [0, 1, 2])
-def test_stamp_patterns_matches_pattern_alpha_into(seed):
+def test_stamp_patterns_matches_pattern_alpha_into(seed, with_cut):
     rng = np.random.default_rng(seed)
     patterns = random_patterns(rng)
     ref = np.zeros((60, 70), dtype=np.float32)
+    plane = rng.uniform(0, 1, ref.shape).astype(np.float32) if with_cut else None
     idx, rows, flips = [], [], []
     for i in range(40):
         k = int(rng.integers(len(patterns)))
@@ -30,13 +32,29 @@ def test_stamp_patterns_matches_pattern_alpha_into(seed):
         fh, fv = bool(rng.integers(2)), bool(rng.integers(2))
         line = (rng.uniform(0.5, 3.4), rng.uniform(1, 4), rng.uniform(-np.pi, np.pi))
         line = line if i % 2 else None
+        k_cut = rng.uniform(0, 1.5)
         stamp.pattern_alpha_into(
-            ref, patterns[k], cx, cy, size, rate, cap, rot, fh, fv, thickness, line, 3.0
+            ref,
+            patterns[k],
+            cx,
+            cy,
+            size,
+            rate,
+            cap,
+            rot,
+            fh,
+            fv,
+            thickness,
+            line,
+            3.0,
+            cut=None if plane is None else (plane, k_cut),
         )
         size_x, size_y = stamp.pattern_footprint(patterns[k], size, thickness, 3.0)
         idx.append(k)
         rows.append(
-            (cx, cy, size_x, size_y, rate, cap, rot) + (line or (0.0, 0.0, 0.0))
+            (cx, cy, size_x, size_y, rate, cap, rot)
+            + (line or (0.0, 0.0, 0.0))
+            + (k_cut,)
         )
         flips.append((fh, fv))
     out = np.zeros_like(ref)
@@ -46,6 +64,7 @@ def test_stamp_patterns_matches_pattern_alpha_into(seed):
         np.asarray(idx, dtype=np.int64),
         np.asarray(rows, dtype=np.float64),
         np.asarray(flips, dtype=np.uint8),
+        plane,
     )
     assert ref.max() > 0.1
     np.testing.assert_allclose(out, ref, atol=1e-5)

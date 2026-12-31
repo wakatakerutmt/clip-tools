@@ -16,7 +16,7 @@ import pytest
 from test_layer_effect_edge import effect_blob
 
 from clip_tools.composite.compositor import Compositor
-from clip_tools.composite.placement import warp_raster_on_canvas
+from clip_tools.composite.placement import mip_levels, warp_raster_on_canvas
 from clip_tools.composite.leaf import image_material_transform
 from clip_tools.composite.unsupported import unsupported_features
 from clip_tools.layer_keyframes import Pose
@@ -152,3 +152,30 @@ def test_scaling_maps_the_corners_not_the_pixel_centres():
     assert out[0, 0, 0] == pytest.approx(1.0)
     assert out[3, 3, 0] == pytest.approx(0.0)
     assert out[1, 1, 0] == pytest.approx(0.75 * 0.75)
+
+
+@pytest.mark.parametrize(
+    "scale, levels", [(1.0, 0), (0.6, 0), (0.5, 1), (0.24, 2), (0.1, 3)]
+)
+def test_mip_levels_halve_down_to_the_level_above_the_scale(scale, levels):
+    assert mip_levels(np.diag([scale, scale, 1.0])) == levels
+
+
+def test_a_shrunk_image_averages_its_fine_detail():
+    """At a quarter size, 1 px stripes average to grey as from a mipmap;
+    placed bilinearly from full size they would come out as a pattern."""
+    rgba = np.full((64, 64, 4), 255, dtype=np.uint8)
+    rgba[:, ::2, :3] = 0
+    out = warp_raster_on_canvas(rgba, (16, 16), np.diag([0.25, 0.25, 1.0]), mipmap=True)
+    inner = out[2:-2, 2:-2, 0]
+    assert inner.mean() == pytest.approx(0.5, abs=0.02)
+    assert inner.std() < 0.02
+
+
+def test_an_axis_kept_at_full_size_is_not_averaged():
+    """Squashed to a quarter across only, rows of 1 px stripes stay sharp."""
+    assert mip_levels(np.diag([0.25, 1.0, 1.0])) == 0
+    rgba = np.full((64, 64, 4), 255, dtype=np.uint8)
+    rgba[::2, :, :3] = 0
+    out = warp_raster_on_canvas(rgba, (64, 16), np.diag([0.25, 1.0, 1.0]), mipmap=True)
+    assert out[2:-2, 2:-2, 0].std() > 0.4

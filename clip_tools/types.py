@@ -259,13 +259,15 @@ class BrushStyle:
 
     # How the paper texture combines with the stroke (``TextureComposite``).
     # 0 = density-weighted multiply; 2 = subtract (see
-    # ``TEXTURE_SUBTRACT_GAIN``); other modes are kept as a plain grain
-    # multiply until they are measured.
+    # ``TEXTURE_SUBTRACT_GAIN`` and ``STAMP_SUBTRACT_GAIN``); 4 without
+    # ``TEXTURE_PER_STAMP``: ``COMPOSITE4_GAIN``; other modes are kept as a
+    # plain grain multiply until they are measured.
     texture_composite: int = 0
 
     # ``TextureFlag`` bits: bit 0 turns the paper texture on
-    # (``stamp.TEXTURE_ON``). 0x100 lays it on every stamp instead of on the
-    # finished stroke and 0x10 deepens it; neither is modeled yet.
+    # (``stamp.TEXTURE_ON``). 0x100 (``stamp.TEXTURE_PER_STAMP``) is read as
+    # laying it on every stamp and 0x10 as deepening it; neither is modeled
+    # as such (``COMPOSITE4_GAIN`` is for brushes without 0x100).
     texture_flag: int = 1
 
     # Per-stamp rotation inside spray. Bit 7 of ``rotation_effector_in_spray``

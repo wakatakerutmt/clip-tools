@@ -551,6 +551,32 @@ def plain_tip_size(size: float, ss: int) -> float:
     )
 
 
+PLAIN_TIP_SCALE = 0.62
+PLAIN_TIP_THIN_SCALE = 0.75
+PLAIN_TIP_THIN_MAX_PX = 8.0
+"""A plain image tip (``AutoIntervalType`` 3) is drawn at
+``PLAIN_TIP_SCALE`` of the size its painted stripe would give, and at
+``PLAIN_TIP_THIN_SCALE`` for brushes of ``PLAIN_TIP_THIN_MAX_PX`` px and
+less (see ``plain_tip_scale``). The floor ``plain_tip_size`` is taken from
+the size before this scale.
+
+Measured against the layer images CSP stores next to the vector data, on
+three pencils of three files (8-100 px): drawn at full size their lines
+were about 1.4x CSP's width, and the mean difference from CSP's pixels was
+smallest at 0.6-0.65 (0.00123 / 0.00069 / 0.0090 per pixel at 1.0, 0.00044
+/ 0.00046 / 0.0040 at 0.65). On layers of 6 px pencils of two files, 0.75
+was nearer than 0.62 on all three sets (and 0.9 on two of them), and 1.0
+farthest."""
+
+
+def plain_tip_scale(brush_size: float) -> float:
+    """Scale on a plain image tip of a ``brush_size`` px brush (see
+    ``PLAIN_TIP_SCALE``)."""
+    if brush_size <= PLAIN_TIP_THIN_MAX_PX:
+        return PLAIN_TIP_THIN_SCALE
+    return PLAIN_TIP_SCALE
+
+
 ROTATION_PEN_AZIMUTH = 0x10
 """``BrushStyle.RotationEffector`` bit that turns each stamp by the pen
 azimuth stored on the sample (``angle_deg``), on top of ``RotationBase``.
@@ -602,6 +628,18 @@ soft edges vanish first: in CSP a flow-0.1 stroke disappears at density
 0.26 while a flow-1.0 stroke barely changes. 1.8 matches the peak, width
 and ink CSP kept on 3 px and 12 px pencil lines at density 0.26 and 1.0
 (ink within 0.82-1.04×)."""
+
+STAMP_SUBTRACT_GAIN = 1.5
+"""Texture composite 2 on a plain image tip (``AutoIntervalType`` 3):
+every stamp's coverage loses ``min(1, density) × GAIN × (1 - grain)``
+before it builds up (see ``pattern_alpha_into``), so stamps laid over each
+other do not fill the grain's dips. Taking the grain off the finished
+stroke (the shaped-tip loss) left pencil lines darker and smoother than
+the layer images CSP stores; against those, the gain was best at 1.5 (1.25
+and 2.0 farther). Measured on brushes without ``TEXTURE_PER_STAMP``; on a
+file's key-animation cells, drawn mostly with brushes that have it, the
+per-stamp cut also came nearer CSP's export than leaving those brushes'
+grain on the finished stroke."""
 
 SOFT_DISC_MIN_STEP_PX = 0.4
 """Maximum stamp interval (canvas px) for soft (hardness < 0.9) discs.
@@ -1049,6 +1087,12 @@ matched the render with the texture density at 0). Every textured brush
 in the files seen has the bit set."""
 
 
+TEXTURE_PER_STAMP = 0x100
+"""``TextureFlag`` bit read as laying the grain on every stamp. Only
+brushes without it were measured for ``COMPOSITE4_GAIN``; composite-4
+brushes with it keep the shaped-tip grain on the finished stroke."""
+
+
 def paper_texture(brush: BrushStyle, pattern_images) -> Optional[np.ndarray]:
     """The brush's paper-texture tile, or ``None`` when it has none or its
     ``TextureFlag`` turns it off (``TEXTURE_ON``)."""
@@ -1118,6 +1162,7 @@ def pattern_alpha_into(
     line: Optional[Tuple[float, float, float]] = None,
     min_width: float = 1.0,
     min_size: float = 0.0,
+    cut: Optional[Tuple[np.ndarray, float]] = None,
 ) -> None:
     """Build a shaped-brush stamp up toward ``cap`` in a stroke alpha plane.
 
@@ -1131,6 +1176,9 @@ def pattern_alpha_into(
     through its center along the line sets how much each stamp adds, so
     the line's center reaches ``K = rate × k_line`` (see
     ``SOFT_DISC_LINE_DENSITY``) however thin or turned the stamp is.
+
+    ``cut = (plane, k)`` takes ``k × plane`` (aligned with ``alpha_buf``)
+    off the stamp's coverage first (see ``STAMP_SUBTRACT_GAIN``).
     """
     size_x, size_y = pattern_footprint(pattern, size, thickness, min_width, min_size)
     sampled = sample_pattern_stamp(
@@ -1148,6 +1196,9 @@ def pattern_alpha_into(
         return
     (dy0, dy1, dx0, dx1), pat_u8 = sampled
     cover = pat_u8.astype(np.float32) / 255.0
+    if cut is not None:
+        plane, k = cut
+        cover = np.maximum(cover - k * plane[dy0:dy1, dx0:dx1], 0.0)
     if line is not None:
         k_line, gap, tangent = line
         yy = (np.arange(dy0, dy1) + 0.5 - cy)[:, None]
@@ -1307,6 +1358,34 @@ def subtract_texture(
         k_ref = float(built.max())
     cut = k_ref * density * TEXTURE_SUBTRACT_GAIN * (1.0 - grain) / flow
     stroke_alpha[...] = cap * -np.expm1(-np.maximum(built - cut, 0.0))
+
+
+COMPOSITE4_TIP_SCALE = 0.65
+COMPOSITE4_GAIN = 1.3
+COMPOSITE4_DEPTH = 0.3
+"""Texture composite 4 on a shaped tip that is not a plain image tip,
+without ``TEXTURE_PER_STAMP``: the tip is drawn at ``COMPOSITE4_TIP_SCALE``
+of its size and the finished stroke becomes
+``clip(alpha × GAIN − DEPTH × (1 − grain) × √alpha, 0, cap)`` (see
+``composite4_texture``). The brushes it was fitted on have a texture
+density below 1 and the fit takes it as it is: scaling gain and depth by
+the density put the measured layers farther from CSP. Fitted on one family of round-tip brushes
+(``AutoIntervalType`` 2) against the layer images CSP stores: CSP's grain
+lies where clip-tools' does (correlation 0.48) but cuts deeper, and its
+lines are narrower and their cores denser. Depth / gain 0.25 / 1.25,
+0.3 / 1.2, 0.3 / 1.4 and 0.35 / 1.45 were all farther."""
+
+
+def composite4_texture(stroke_alpha: np.ndarray, grain: np.ndarray, cap: float) -> None:
+    """Texture composite 4 on a finished stroke, in place (see
+    ``COMPOSITE4_GAIN``), at most the stroke's opacity ceiling ``cap``."""
+    np.clip(
+        stroke_alpha * COMPOSITE4_GAIN
+        - COMPOSITE4_DEPTH * (1.0 - grain) * np.sqrt(np.maximum(stroke_alpha, 0.0)),
+        0.0,
+        cap,
+        out=stroke_alpha,
+    )
 
 
 def stamp_rotation(
