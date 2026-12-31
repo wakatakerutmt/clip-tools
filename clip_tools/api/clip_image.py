@@ -1,10 +1,12 @@
 import logging
 import math
 import os
-from typing import Iterable, Optional
+from contextlib import nullcontext
+from typing import ContextManager, Iterable, Optional
 
 from clip_tools.adjustment_layers import add_adjustment_layers
 from clip_tools.api.clip_layer import ClipLayer
+from clip_tools.composite.leaf import drawn_with_poses
 from clip_tools.constants import DEBUG
 from clip_tools.gradient_render import add_gradient_layers
 from clip_tools.io import load_sqlite, split_clip_binary
@@ -114,7 +116,7 @@ class ClipImage(ClipLayer):
         # that brush patterns (also in clip_data) are available. Those inside
         # moved folders are drawn as far beyond the canvas as the folders
         # bring onto it.
-        rasterize_vectors(clip_data, dfs, canvas_size, reaches)
+        rasterize_vectors(clip_data, dfs, canvas_size, reaches, touched_layer_ids)
 
         logger.debug("Processed CLIP binary data")
 
@@ -175,6 +177,14 @@ class ClipImage(ClipLayer):
         poses = layer_poses(self._motions, frame, self._timeline.fps)
         for layer_id, layer in self._instance_map.items():
             layer._pose = poses.get(layer_id)
+
+    def at_frame(self, frame: float) -> ContextManager[None]:
+        """Draw the layers at ``frame`` in the block, as ``set_frame`` makes
+        them, but in this thread only: the image is not changed, and other
+        threads may composite it at other frames meanwhile."""
+        if self._timeline is None:
+            return nullcontext()
+        return drawn_with_poses(layer_poses(self._motions, frame, self._timeline.fps))
 
     @classmethod
     def open_metadata(cls, path: str) -> ClipLayer:

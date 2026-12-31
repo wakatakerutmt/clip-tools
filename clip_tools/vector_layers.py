@@ -14,9 +14,11 @@ from __future__ import annotations
 import logging
 import multiprocessing
 import os
+import subprocess
+import sys
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -105,18 +107,41 @@ def vector_layer_peak_bytes(
     return out + tiles + plane * _STROKE_PLANES + spray_planes
 
 
+def fast_cpus() -> int:
+    """CPUs worth a worker each: on a Mac with two kinds of cores the fast
+    ones. Workers beyond them made a page of many layers slower (10 fast + 4
+    slow cores: 13 workers took 1.1 times as long as 10). All CPUs elsewhere,
+    but on Windows no more than ``ProcessPoolExecutor`` takes there (61)."""
+    cpus = os.cpu_count() or 1
+    if sys.platform == "win32":
+        return min(cpus, 61)
+    if sys.platform != "darwin":
+        return cpus
+    try:
+        out = subprocess.run(
+            ["/usr/sbin/sysctl", "-n", "hw.perflevel0.logicalcpu"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        ).stdout
+        return min(cpus, max(1, int(out)))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return cpus  # an Intel Mac has no such levels
+
+
 def vector_worker_budget(
-    n_tasks: int, available_bytes: int, cpus: int
+    n_tasks: int, available_bytes: int, cpus: int, mean_peak: float = GIB
 ) -> Tuple[int, int]:
     """Worker processes for ``n_tasks`` vector layers, and the bytes their
     layers may take at once.
 
     No more workers than CPUs, nor than leave room for each one's own
-    memory and a 1 GiB layer in ``_WORKER_MEMORY_SHARE`` of the free memory.
+    memory and a layer of ``mean_peak`` bytes (1 GiB at most: the budget
+    holds larger ones back) in ``_WORKER_MEMORY_SHARE`` of the free memory.
     The budget is that share less the workers' own memory.
     """
     share = int(available_bytes * _WORKER_MEMORY_SHARE)
-    by_memory = share // (_WORKER_BASE_BYTES + GIB)
+    by_memory = share // (_WORKER_BASE_BYTES + min(GIB, int(mean_peak)))
     workers = max(1, min(n_tasks, cpus, by_memory))
     return workers, share - workers * _WORKER_BASE_BYTES
 
@@ -270,6 +295,47 @@ def vector_layer_offsets(dfs: Dict[str, pd.DataFrame]) -> Dict[str, Tuple[int, i
     return out
 
 
+def drop_untouched_vectors(
+    clip_data: Dict[str, Any],
+    dfs: Dict[str, pd.DataFrame],
+    touched_layer_ids: Iterable[int],
+) -> None:
+    """Remove the vector blobs of the layers not in ``touched_layer_ids``:
+    ``process_clip_data`` would throw their renders away (ADR 0016 of the
+    downstream project). A blob that no layer row names is kept."""
+    vector_df = dfs.get("VectorObjectList")
+    if vector_df is None:
+        return
+    touched = set(touched_layer_ids)
+    for key, lid in zip(vector_df["VectorData"], vector_df["LayerId"]):
+        if not isinstance(key, bytes) or pd.isna(lid) or int(lid) in touched:
+            continue
+        name = key.decode("ascii", "replace")
+        if isinstance(clip_data.get(name), bytes):
+            del clip_data[name]
+
+
+def equal_vectors(
+    tasks: List[Tuple[str, bytes]],
+    depths: Dict[str, int],
+    offsets: Dict[str, Tuple[int, int]],
+    boxes: Dict[str, Tuple[int, int, int, int]],
+) -> Dict[str, List[str]]:
+    """``{key: the later keys drawn exactly as it}``, for the first of each
+    set of equal tasks: the same blob and everything else ``_rasterize_one``
+    looks up by the key. Copied cels hold the same strokes."""
+    first: Dict[Tuple, str] = {}
+    same: Dict[str, List[str]] = {}
+    for key, value in tasks:
+        drawn_by = (value, depths.get(key, 0), offsets.get(key), boxes.get(key))
+        original = first.setdefault(drawn_by, key)
+        if original == key:
+            same[key] = []
+        else:
+            same[original].append(key)
+    return same
+
+
 def parse_layer_strokes(
     blob: bytes, offset: Optional[Tuple[int, int]] = None
 ) -> List[VectorStroke]:
@@ -377,9 +443,14 @@ def rasterize_vectors(
     dfs: Dict[str, pd.DataFrame],
     canvas_shape: Tuple[int, int],
     reaches: Optional[Dict[int, Tuple[int, int, int, int]]] = None,
+    touched_layer_ids: Optional[Iterable[int]] = None,
 ) -> None:
     """Mutate ``clip_data`` in place: each raw-bytes vector entry becomes an
     ``np.ndarray`` render.
+
+    With ``touched_layer_ids`` the vectors of other layers are removed
+    undrawn. Vectors that would be drawn alike are drawn once and share one
+    array (``equal_vectors``): it must not be written to.
 
     A layer in ``reaches`` (layer id: box x0, y0, x1, y1 in canvas pixels,
     ``layer_keyframes.layer_reaches``) is drawn over its box rather than the
@@ -396,6 +467,8 @@ def rasterize_vectors(
     Every stroke goes through ``render_vector_line_stamp``, which hands
     spray brushes (``SprayFlag != 0``) to ``spray.render_spray_stroke``.
     """
+    if touched_layer_ids is not None:
+        drop_untouched_vectors(clip_data, dfs, touched_layer_ids)
     brush_styles = dfs.get("BrushStyle")
     pattern_images = extract_brush_pattern_images(clip_data, dfs)
     multiply_cascade_depths = _compute_multiply_cascade_depths(dfs)
@@ -410,6 +483,12 @@ def rasterize_vectors(
     ]
     if not tasks:
         return
+    same = equal_vectors(tasks, multiply_cascade_depths, layer_offsets, boxes)
+    tasks = [(key, value) for key, value in tasks if key in same]
+
+    def drawn(key: str, rendered: np.ndarray) -> None:
+        for k in (key, *same[key]):
+            clip_data[k] = rendered
 
     # Serial path for small vector counts: process spawn + dfs pickling
     # dominates that bench once vector count drops below ~4.
@@ -453,8 +532,10 @@ def rasterize_vectors(
             for key, value in tasks
         }
         available = psutil.virtual_memory().available
-        cpus = os.cpu_count() or 1
-        workers, budget = vector_worker_budget(len(tasks), available, cpus)
+        cpus = fast_cpus()
+        workers, budget = vector_worker_budget(
+            len(tasks), available, cpus, sum(peaks.values()) / len(peaks)
+        )
         logger.info(
             "vector layers: %d, workers: %d (cpus %d, available %.1f GiB, "
             "about %.2f-%.2f GiB per layer, %.1f GiB in all)",
@@ -480,7 +561,7 @@ def rasterize_vectors(
                         for key, rendered in _run_within_budget(
                             pool, tasks, peaks, workers, budget
                         ):
-                            clip_data[key] = rendered
+                            drawn(key, rendered)
                     except BaseException:
                         # Leaving the ``with`` would otherwise wait for every
                         # queued layer, still short of memory.
@@ -501,7 +582,6 @@ def rasterize_vectors(
     _rasterize_vectors_worker_init(*ctx_args)
     try:
         for task in tasks:
-            key, rendered = _rasterize_one(task)
-            clip_data[key] = rendered
+            drawn(*_rasterize_one(task))
     finally:
         _WORKER_CTX.clear()

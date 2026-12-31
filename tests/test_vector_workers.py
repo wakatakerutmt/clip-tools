@@ -30,6 +30,55 @@ def test_workers_are_the_smallest_limit():
     assert vector_layers.vector_worker_budget(8, GIB // 2, cpus=16)[0] == 1  # never 0
 
 
+def test_small_layers_get_more_workers_and_large_ones_no_fewer():
+    base = vector_layers._WORKER_BASE_BYTES
+    share = int(10 * GIB * vector_layers._WORKER_MEMORY_SHARE)
+
+    def workers(mean_peak):
+        return vector_layers.vector_worker_budget(100, 10 * GIB, 64, mean_peak)[0]
+
+    assert workers(GIB) == share // (base + GIB) == 6
+    assert workers(GIB / 4) == share // (base + GIB // 4) == 16
+    assert workers(3 * GIB) == 6
+
+
+@pytest.mark.parametrize(
+    "platform, out, want",
+    [
+        ("darwin", "10\n", 10),
+        ("darwin", "", 14),  # an Intel Mac: the name is unknown
+        ("darwin", "99\n", 14),
+        ("win32", "10\n", 14),
+    ],
+)
+def test_only_the_fast_cores_of_a_mac_count(platform, out, want, monkeypatch):
+    monkeypatch.setattr(vector_layers.sys, "platform", platform)
+    monkeypatch.setattr(vector_layers.os, "cpu_count", lambda: 14)
+    monkeypatch.setattr(
+        vector_layers.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=out)
+    )
+    assert vector_layers.fast_cpus() == want
+
+
+@pytest.mark.parametrize("platform, want", [("win32", 61), ("linux", 128)])
+def test_windows_gets_no_more_workers_than_a_pool_takes(platform, want, monkeypatch):
+    monkeypatch.setattr(vector_layers.sys, "platform", platform)
+    monkeypatch.setattr(vector_layers.os, "cpu_count", lambda: 128)
+    assert vector_layers.fast_cpus() == want
+
+
+def test_the_pool_is_sized_by_the_layers_of_the_file(four_layers, monkeypatch):
+    seen = []
+    monkeypatch.setattr(vector_layers, "vector_layer_peak_bytes", lambda *a: 4000)
+    monkeypatch.setattr(vector_layers, "fast_cpus", lambda: 3)
+    monkeypatch.setattr(
+        vector_layers, "vector_worker_budget", lambda *a: seen.append(a) or (1, 0)
+    )
+    fake_memory(monkeypatch, 100 * GIB)
+    vector_layers.rasterize_vectors(four_layers(), offset_tables((0, 0)), CANVAS)
+    assert seen == [(4, 100 * GIB, 3, 4000)]
+
+
 def strokes_at(x0, x1, y0, y1):
     return [line(x0=x0, x1=x1, y=y0, bsize=6.0), line(x0=x0, x1=x1, y=y1, bsize=6.0)]
 
@@ -116,7 +165,7 @@ def four_layers(monkeypatch):
         lambda blob: [line(x0=10, x1=150, y=30.0, bsize=6.0)],
     )
     monkeypatch.delenv("CLIP_TOOLS_NO_PARALLEL_VECTORS", raising=False)
-    return lambda: {f"v{i}": b"" for i in range(4)}
+    return lambda: {f"v{i}": bytes([i]) for i in range(4)}  # no two equal
 
 
 def serial(make, monkeypatch):
@@ -214,3 +263,84 @@ def test_memory_error_in_the_pool_retries_the_rest_in_one_process(
     assert want["v0"][..., 3].max() > 0
     for key in want:
         np.testing.assert_array_equal(clip_data[key], want[key])
+
+
+def vector_tables(rows, **layer):
+    """Tables of the layers in ``rows``: (VectorData key, layer id)."""
+    ids = [lid for _, lid in rows]
+    n = len(ids)
+    columns = dict(
+        LayerFolder=[0] * n,
+        LayerFirstChildIndex=[0] * n,
+        LayerNextIndex=[0] * n,
+        LayerComposite=[0] * n,
+        LayerOffsetX=[0] * n,
+        LayerOffsetY=[0] * n,
+    )
+    columns.update(layer)
+    return {
+        "Layer": pd.DataFrame({"MainId": ids, **columns}),
+        "VectorObjectList": pd.DataFrame(
+            {"VectorData": [k.encode() for k, _ in rows], "LayerId": ids}
+        ),
+    }
+
+
+@pytest.fixture
+def drawn_keys(monkeypatch):
+    """The keys rendered, each to an array of its own."""
+    keys = []
+
+    def one(task):
+        keys.append(task[0])
+        return task[0], np.full((2, 2, 4), len(keys), np.uint8)
+
+    monkeypatch.setattr(vector_layers, "_rasterize_one", one)
+    monkeypatch.setenv("CLIP_TOOLS_NO_PARALLEL_VECTORS", "1")
+    return keys
+
+
+ROWS = [("a", 1), ("b", 2), ("c", 3), ("d", 4)]
+
+
+def test_equal_vectors_are_drawn_once(drawn_keys):
+    clip_data = {"a": b"x", "b": b"y", "c": b"x", "d": b"x"}
+    vector_layers.rasterize_vectors(clip_data, vector_tables(ROWS), CANVAS)
+    assert drawn_keys == ["a", "b"]
+    assert clip_data["c"] is clip_data["a"] and clip_data["d"] is clip_data["a"]
+    assert clip_data["b"][0, 0, 0] == 2
+
+
+@pytest.mark.parametrize(
+    "layer, reaches",
+    [
+        ({"LayerOffsetX": [0, 5, 0, 0]}, None),  # moved
+        ({"LayerComposite": [0, 2, 0, 0]}, None),  # under MULTIPLY
+        ({}, {2: (-10, 0, 170, 60)}),  # drawn over another box
+    ],
+)
+def test_the_same_strokes_drawn_otherwise_are_drawn_again(drawn_keys, layer, reaches):
+    clip_data = dict.fromkeys("abcd", b"x")
+    vector_layers.rasterize_vectors(
+        clip_data, vector_tables(ROWS, **layer), CANVAS, reaches
+    )
+    assert drawn_keys == ["a", "b"]
+    assert clip_data["c"] is clip_data["a"] and clip_data["b"] is not clip_data["a"]
+
+
+def test_vectors_of_layers_not_used_are_not_drawn(drawn_keys):
+    clip_data = {"a": b"x", "b": b"y", "c": b"x", "loose": b"z", "raster": {0: b""}}
+    tables = vector_tables(ROWS)
+    vector_layers.rasterize_vectors(clip_data, tables, CANVAS, touched_layer_ids={3})
+    assert drawn_keys == ["c", "loose"]  # not "a", though it is equal to "c"
+    assert set(clip_data) == {"c", "loose", "raster"}
+
+
+def test_equal_vectors_share_the_render_of_a_worker(four_layers, monkeypatch):
+    use_pool(monkeypatch, fail_after=None)
+    fake_memory(monkeypatch, 100 * GIB)
+    clip_data = {f"v{i}": bytes([i % 5]) for i in range(7)}
+    vector_layers.rasterize_vectors(clip_data, offset_tables((0, 0)), CANVAS)
+    assert InProcessPool.created == 1
+    assert clip_data["v5"] is clip_data["v0"] and clip_data["v6"] is clip_data["v1"]
+    assert all(isinstance(v, np.ndarray) for v in clip_data.values())

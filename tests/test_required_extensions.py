@@ -44,3 +44,4 @@ def test_kernels_load():
 
     assert r._stamp_discs_fast is not None
     assert c._apply_source_normal_fast is not None
+    assert c._apply_source_multiply_fast is not None
