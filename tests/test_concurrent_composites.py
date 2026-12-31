@@ -34,6 +34,10 @@ KERNELS = {
         fast.apply_source_normal,
         (plane(3), *(plane(1) for _ in range(4)), plane(3), plane(1), plane(1), 0, 0),
     ),
+    "apply_source_multiply": lambda: (
+        fast.apply_source_multiply,
+        (plane(3), *(plane(1) for _ in range(4)), plane(3), plane(1), plane(1), 0, 0),
+    ),
     "finalize_color": lambda: (
         fast.finalize_color,
         (plane(3), plane(3), plane(1), plane(1)),
