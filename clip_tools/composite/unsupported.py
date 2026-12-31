@@ -20,11 +20,12 @@ from clip_tools.composite.leaf import (
     flag_on,
     image_material_transform,
     is_group,
+    keyframe_matrix,
     keyframe_pose,
     leaf_hsl,
     leaf_mask,
 )
-from clip_tools.constants import LayerKind, LayerVisibilityBit
+from clip_tools.constants import LayerComposite, LayerKind, LayerVisibilityBit
 from clip_tools.structs.blob_parsers import parse_layer_effect_info
 
 logger = logging.getLogger(__name__)
@@ -76,8 +77,9 @@ def _in_a_camera(layer) -> bool:
 
 
 def _uses_effects(layer) -> bool:
-    """Layer effects other than a leaf's フチ, which is drawn (#105) but not
-    on a moved or resized image material (#115)."""
+    """Layer effects other than a フチ, which is drawn on a leaf (#105) and on
+    a folder merged as one image (#262), but not on a moved or resized image
+    material (#115) nor on a pass-through folder or one its keyframes move."""
     meta = getattr(layer, "metadata", None)
     if not flag_on(meta, "layer_effect_attached"):
         return False
@@ -87,9 +89,21 @@ def _uses_effects(layer) -> bool:
         or bool(effects.others)
         or (
             effects.edge is not None
-            and (is_group(layer) or image_material_transform(layer) is not None)
+            and (
+                _edge_not_drawn_on_folder(layer)
+                if is_group(layer)
+                else image_material_transform(layer) is not None
+            )
         )
     )
+
+
+def _edge_not_drawn_on_folder(folder) -> bool:
+    meta = getattr(folder, "metadata", None)
+    pass_through = (
+        int(getattr(meta, "layer_composite", 0) or 0) == LayerComposite.PASS_THROUGH
+    )
+    return pass_through or keyframe_matrix(folder) is not None
 
 
 def _uses_preview_color(layer) -> bool:

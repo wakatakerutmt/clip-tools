@@ -187,8 +187,10 @@ def test_only_effects_not_drawn_are_reported():
     assert unsupported_features(make_layer(effect_blob(edge_on=0), dot)) == []
     for blob in (effect_blob(tone_on=1), effect_blob(version=3), None):
         assert unsupported_features(make_layer(blob, dot)) == ["layer effects"]
-    # a folder's border has not been checked against CSP: still reported
+    # a folder's border is drawn (#262), but not on a pass-through folder
     folder = make_layer(effect_blob(), dot, folder=1)
+    assert unsupported_features(folder) == []
+    folder.metadata.layer_composite = 30
     assert unsupported_features(folder) == ["layer effects"]
 
 
@@ -240,3 +242,65 @@ def test_a_new_render_border_fades_faster_next_to_an_opaque_pixel():
     cover = edge_coverage(alpha, 2.0, new_render=True)
     assert cover[0, 8] == pytest.approx(0.5 + 2 * (0.6 * (3.8 - 3) - 0.5))
     assert cover[0, 22] == pytest.approx(0.6 * (2.9 + 0.9 * 0.999 - 3), abs=1e-5)
+
+
+def edged_folder(blend=0, x=5, w=20):
+    """A folder with a border holding two layers that each draw one pixel."""
+    from clip_tools.types import LayerEntry
+
+    def leaf(layer_id, at):
+        rgba = np.zeros((1, w, 4), np.uint8)
+        rgba[0, at] = (255, 0, 0, 255)
+        return types.SimpleNamespace(
+            layer_id=layer_id,
+            name=f"L{layer_id}",
+            metadata=types.SimpleNamespace(
+                layer_folder=0, layer_clip=0, layer_composite=0, layer_opacity=256
+            ),
+            visible=True,
+            bbox=(0, 0, w, 1),
+            _raster={layer_id: LayerEntry(type="raster", image=rgba)},
+            _canvas_size=(1, w),
+        )
+
+    folder = make_layer(effect_blob(), np.zeros((1, w, 4), np.uint8), folder=1)
+    folder.layer_id = 3
+    folder.metadata.layer_clip = 0
+    folder.metadata.layer_opacity = 256
+    folder.metadata.layer_composite = blend
+    folder._children = [leaf(1, x), leaf(2, x + 10)]
+    root = types.SimpleNamespace(
+        layer_id=0,
+        name="root",
+        metadata=types.SimpleNamespace(
+            layer_folder=1, layer_clip=0, layer_composite=0, layer_opacity=256
+        ),
+        visible=True,
+        _children=[folder],
+        _canvas_size=(1, w),
+    )
+    return root
+
+
+def test_a_folders_border_goes_around_everything_drawn_in_it():
+    from clip_tools.composite.compositor import composite
+
+    _, _, alpha = composite(edged_folder())
+    # 3 px full and a 4th at half around both pixels (x = 5, 15), as on a leaf
+    around = [0.5] + [1.0] * 7 + [0.5]
+    assert alpha[0, :, 0].tolist() == [0.0] + around + [0.0] + around
+
+
+def test_a_pass_through_folder_draws_no_border():
+    from clip_tools.composite.compositor import composite
+
+    _, _, alpha = composite(edged_folder(blend=30))
+    assert alpha[0, :, 0].sum() == 2.0
+
+
+def test_a_folders_border_reaches_a_viewport_from_pixels_past_it():
+    from clip_tools.composite.compositor import composite
+
+    # the folder's only pixels are left of the viewport x = 8..20
+    _, _, alpha = composite(edged_folder(x=5, w=20), viewport=(8, 0, 20, 1))
+    assert alpha[0, :2, 0].tolist() == [1.0, 0.5]  # x = 8, 9: 5's border
