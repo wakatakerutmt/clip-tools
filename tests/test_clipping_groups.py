@@ -461,8 +461,9 @@ def test_a_base_at_255_draws_at_254_with_or_without_layers_clipped_on_it():
 
 
 def test_clipping_chain_takes_only_the_form_checked_against_csp():
-    """Source-atop applies only to a NORMAL opaque leaf base with shown NORMAL
-    leaves clipped on it; anything else keeps the masked over-blend."""
+    """Source-atop applies only to a NORMAL opaque leaf base with shown
+    leaves clipped on it, in any blend mode with a blend function; anything
+    else keeps the masked over-blend."""
     from clip_tools.composite.compositor import Compositor
 
     def chain_taken(edit):
@@ -475,7 +476,7 @@ def test_clipping_chain_takes_only_the_form_checked_against_csp():
         return compositor.apply_clipping_chain(base, [clipped])
 
     assert chain_taken(lambda b, c: None)
-    assert not chain_taken(lambda b, c: setattr(c.metadata, "layer_composite", 2))
+    assert chain_taken(lambda b, c: setattr(c.metadata, "layer_composite", 2))
     assert not chain_taken(lambda b, c: setattr(b.metadata, "layer_composite", 2))
     assert not chain_taken(lambda b, c: setattr(b.metadata, "layer_opacity", 128))
     # 255 still counts as an opaque base, though it draws at 254/255 (#227).
@@ -503,3 +504,34 @@ def test_a_hidden_clipped_layer_does_not_change_how_the_others_draw():
     color, _shape, alpha = composite(group)
     assert alpha[10, 10, 0] == pytest.approx(153 / 255, abs=1e-6)
     assert color[10, 10, 0] == pytest.approx(1.0, abs=1e-6)
+
+
+def test_a_clipped_overlay_blends_with_the_base_and_keeps_its_alpha():
+    """A clipped layer in another blend mode also covers the base
+    source-atop: the base's colour becomes blend(base, clipped) by the
+    clipped alpha, and the base's alpha stays. The masked over-blend mixed
+    the clipped colour itself in where the base is semi-transparent, so a
+    dark overlay darkened a semi-transparent sky more than CSP's export."""
+    from clip_tools.composite.compositor import composite
+
+    canvas = (20, 20)
+    base = _mk_leaf_shim(
+        image=_mk_rect(canvas, 5, 5, 15, 15, (100, 100, 100, 153)),
+        bbox_xy=(0, 0),
+        canvas_hw=canvas,
+        layer_id=1,
+    )
+    clipped = _mk_leaf_shim(
+        image=_mk_rect(canvas, 0, 0, 20, 20, (64, 64, 64, 255)),
+        bbox_xy=(0, 0),
+        canvas_hw=canvas,
+        layer_id=2,
+        layer_clip=1,
+    )
+    clipped.metadata.layer_composite = 14  # OVERLAY
+    color, _shape, alpha = composite(
+        _mk_group_shim(children=[base, clipped], canvas_hw=canvas, layer_id=10)
+    )
+    assert alpha[10, 10, 0] == pytest.approx(153 / 255, abs=1e-6)
+    # overlay of base 100/255 (dark half) with 64/255: 2 * b * c
+    assert color[10, 10, 0] == pytest.approx(2 * (100 / 255) * (64 / 255), abs=1e-6)
