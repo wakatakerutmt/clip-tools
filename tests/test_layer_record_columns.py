@@ -40,6 +40,35 @@ def test_a_linked_layer_with_a_link_time_loads(test000_clip):
     assert LayerRecord.from_row(row).layer_name == row["LayerName"]
 
 
+def test_a_linked_layer_with_a_timeline_link_time_loads(test000_clip):
+    """A linked layer can carry a second link time (#259): bookkeeping too."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    row["LinkLayerTime"] = 2.0416833333333333
+    row["LinkLayerTimeForTimeLine"] = 0.8333499999999998
+    assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
+def test_a_masked_layer_with_keyframes_loads(test000_clip):
+    """A masked layer with keyframes keeps the mask it had before them, with
+    its box and offset, and how CSP refreshed the mask (#260)."""
+    row = list(test000_clip)[0]._record.iloc[0].copy()
+    values = {
+        "DrawToMaskOffscreenType": 30,
+        "DrawToMaskMipmapType": 20,
+        "SetMaskThumbnailInfoType": 10,
+        "TimeLineOriginalMaskMipmap": 1723,
+        "TimeLineMaskOriginalLeft": 1472,
+        "TimeLineMaskOriginalTop": 1322,
+        "TimeLineMaskOriginalRight": 3812,
+        "TimeLineMaskOriginalBottom": 2976,
+        "TimeLineMaskOriginalOffsetX": 0,
+        "TimeLineMaskOriginalOffsetY": 0,
+    }
+    for column, value in values.items():
+        row[column] = value
+    assert LayerRecord.from_row(row).layer_name == row["LayerName"]
+
+
 def test_unknown_column_still_raises(test000_clip):
     """The ignore list stays narrow: a column nobody has seen still stops the load."""
     row = list(test000_clip)[0]._record.iloc[0].copy()

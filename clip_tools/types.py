@@ -428,6 +428,9 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         # A small number some linked layers also carry (#248): bookkeeping of
         # the link like the columns above, not a render input.
         "LinkLayerTime",
+        # A second link time (#259, 0.83 seen beside LinkLayerTime 2.04): more
+        # bookkeeping of the link, not a render input.
+        "LinkLayerTimeForTimeLine",
         "CropFrame",
         "LightTableReferCell",
         # Comic-story metadata type: workflow metadata, not a render input.
@@ -457,6 +460,20 @@ LAYER_RECORD_IGNORED_COLUMNS = frozenset(
         "TimeLineMaskExtentBottom",
         # Set (1) beside the box on some masked layers (#218).
         "TimeLineMaskFixAspectRatio",
+        # A masked layer with keyframes (#260): the mask before the keyframes
+        # (TimeLineOriginalMaskMipmap) and its box and offset, and how CSP last
+        # refreshed the mask. The mask drawn is LayerLayerMaskMipmap, as on a
+        # layer with no keyframes; the keyframes themselves warn (#104).
+        "DrawToMaskOffscreenType",
+        "DrawToMaskMipmapType",
+        "SetMaskThumbnailInfoType",
+        "TimeLineOriginalMaskMipmap",
+        "TimeLineMaskOriginalLeft",
+        "TimeLineMaskOriginalTop",
+        "TimeLineMaskOriginalRight",
+        "TimeLineMaskOriginalBottom",
+        "TimeLineMaskOriginalOffsetX",
+        "TimeLineMaskOriginalOffsetY",
         # Layer effects (#105): how CSP renders them. `LayerEffectAttached` and
         # `LayerEffectInfo` (the settings) are LayerRecord fields.
         "EffectLayerRenderType",

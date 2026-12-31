@@ -49,6 +49,10 @@ def tables(test000_clip, render_mipmap=6976):
 
 def read(test000_clip, monkeypatch, order, render_mipmap=6976):
     dfs, layer_df = tables(test000_clip, render_mipmap)
+    return read_tables(dfs, layer_df, monkeypatch, order)
+
+
+def read_tables(dfs, layer_df, monkeypatch, order):
     # each image decodes to an array filled with its Offscreen id's low byte
     monkeypatch.setattr(
         processing,
@@ -101,3 +105,12 @@ def test_a_layer_mask_is_never_the_layers_image(test000_clip, monkeypatch):
     id_map = {"original": ExternalIdEntry("Offscreen", "BlockData", True)}
     raster, _ = process_clip_data("t", {"original": {0: b""}}, dfs, layer_df, id_map)
     assert LAYER not in raster
+
+
+def test_the_mask_before_keyframes_is_never_the_layers_image(test000_clip, monkeypatch):
+    """A masked layer with keyframes keeps the mask it had before them
+    (TimeLineOriginalMaskMipmap, #260): a mask, not the layer's image."""
+    dfs, layer_df = tables(test000_clip, render_mipmap=0)
+    dfs["Layer"]["ResizableOriginalMipmap"] = 0
+    dfs["Layer"]["TimeLineOriginalMaskMipmap"] = 6977
+    assert LAYER not in read_tables(dfs, layer_df, monkeypatch, ["original"])
