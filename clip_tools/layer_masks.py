@@ -9,19 +9,22 @@ with it cleared, CSP draws the layer whole.
 A leaf's mask is drawn, and a folder's that is merged as one image (not
 pass-through), has no フチ and is not moved by keyframes: it hides what the
 folder's layers drew, as a leaf's hides its pixels (compared with CSP's
-export, #273; ``clip_tools.composite.leaf.folder_mask``). The mask plane's top-left is on the canvas at
-the sum of the layer's offset (``LayerOffset*``), the mask's
-(``LayerMaskOffset*``) and the mask offscreen's (``LayerMaskOffscrOffset*``),
-and CSP hides the layer where the plane does not reach (compared with CSP's
-export of a mask left where it was when its image moved, of one moved on the
-canvas, and of one moved only in its offscreen, #241). That is drawn on a
-layer whose offscreen is not refreshed (``DrawToRenderOffscreenType``
-empty), and on any layer with no offset but the mask offscreen's. A folder's
-mask, a mask with offsets on a refreshed layer (its image is placed by its
-offsets as well, ClipLayer.bbox #264, but no such mask has been compared with
-CSP), a pass-through, bordered or moved folder's mask, and a mask that
-shows the layer where no block is stored (white init colour) that does not
-cover the canvas stay unsupported.
+export, #273; ``clip_tools.composite.leaf.folder_mask``).
+
+The mask plane's top-left is on the canvas at the sum of the layer's offset
+(``LayerOffset*``), the mask's (``LayerMaskOffset*``) and the mask
+offscreen's (``LayerMaskOffscrOffset*``), and CSP hides the layer where the
+plane does not reach (compared with CSP's export of a mask left where it was
+when its image moved, of one moved on the canvas, and of one moved only in
+its offscreen, #241). That is drawn on a layer whose offscreen is not
+refreshed (``DrawToRenderOffscreenType`` empty), and on any layer with no
+offset but the mask offscreen's.
+
+Unsupported: a mask with offsets on a refreshed layer (its image is placed
+by its offsets as well, ClipLayer.bbox #264, but no such mask has been
+compared with CSP), a pass-through, bordered or moved folder's mask, and a
+mask that shows the layer where no block is stored (white init colour) that
+does not cover the canvas.
 """
 
 from __future__ import annotations
