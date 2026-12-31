@@ -11,6 +11,9 @@ from typing import Optional, Tuple
 import numpy as np
 
 
+_LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+
+
 def layer_color_rgb(
     layer,
 ) -> Optional[Tuple[Tuple[float, float, float], Tuple[float, float, float]]]:
@@ -49,9 +52,12 @@ def apply_layer_color(layer, color: np.ndarray) -> np.ndarray:
     """Remap a leaf's RGB (0..1), or a folder's composited RGB, to its CSP
     layer color, if one is set.
 
-    Each pixel's luminance (RGB mean) picks a point between the layer
-    color's main (luminance 0) and sub (luminance 1) colors, so black ink
-    becomes the main color and white stays the sub color.
+    Each pixel's luminance picks a point between the layer color's main
+    (luminance 0) and sub (luminance 1) colors, so black ink becomes the
+    main color and white stays the sub color. The luminance weighs the
+    channels as Rec. 601 does (0.299 R + 0.587 G + 0.114 B): a coloured
+    paper under a layer color came out lighter in CSP's export than the
+    RGB mean makes it (#276). Gray ink is the same either way.
 
     A monochrome layer (expression color ``LayerColorTypeIndex`` 1) that
     does not draw white (``LayerColorTypeWhiteChecked`` 0) has only black
@@ -68,7 +74,7 @@ def apply_layer_color(layer, color: np.ndarray) -> np.ndarray:
         and getattr(meta, "layer_color_type_white_checked", None) == 0.0
     ):
         return np.broadcast_to(np.asarray(main, dtype=np.float32), color.shape).copy()
-    lum = color.mean(axis=-1, keepdims=True)
+    lum = color @ _LUMA[:, None]
     main_a = np.asarray(main, dtype=np.float32)
     sub_a = np.asarray(sub, dtype=np.float32)
     return (main_a * (1.0 - lum) + sub_a * lum).astype(np.float32)

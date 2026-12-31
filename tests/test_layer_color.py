@@ -77,6 +77,16 @@ def test_apply_layer_color_maps_black_to_main_white_to_sub():
     np.testing.assert_allclose(out[0, 2], [1.0, 0.5, 0.5])
 
 
+def test_a_coloured_pixel_takes_its_luminance_weighted_as_rec_601():
+    # CSP's export of a colour paper (208, 255, 244) under a blue layer
+    # color matched 0.299 R + 0.587 G + 0.114 B (0.940), not the mean (0.924)
+    layer = types.SimpleNamespace(metadata=meta())
+    color = np.array([[[208 / 255, 255 / 255, 244 / 255]]], np.float32)
+    lum = (0.299 * 208 + 0.587 * 255 + 0.114 * 244) / 255
+    out = apply_layer_color(layer, color)
+    np.testing.assert_allclose(out[0, 0], [1.0, lum, lum], rtol=1e-6)
+
+
 def test_a_monochrome_layer_without_white_paints_everything_main():
     # Expression color monochrome (type 1) with white off: CSP draws every
     # pixel in the main color, a light gray stroke too.
