@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 from skimage.draw import line
 
-from clip_tools.constants import DEBUG, VectorType
+from clip_tools.constants import DEBUG, ERASE_COMPOSITE_MODES, VectorType
 from clip_tools.types import VectorPoint, VectorStroke
 from clip_tools.utils import read_binary_spec
 
@@ -218,7 +218,7 @@ def rasterize_polylines(
         stroke_op = st.stroke_opacity
         if brush_styles is not None and len(brush_styles) > 0:
             match = brush_styles[brush_styles["MainId"] == st.brush_id]
-            if len(match) and match.iloc[0]["CompositeMode"] in [27]:
+            if len(match) and match.iloc[0]["CompositeMode"] in ERASE_COMPOSITE_MODES:
                 stroke_op = 0
 
         flat: List[Tuple[float, float]] = []

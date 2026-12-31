@@ -152,3 +152,10 @@ class BlockMarker:
     BLOCK_DATA_END = "BlockDataEndChunk".encode("utf-16be")
     BLOCK_STATUS = "BlockStatus".encode("utf-16be")
     BLOCK_CHECK_SUM = "BlockCheckSum".encode("utf-16be")
+
+
+# CSP's "Erase" brush (CompositeMode 27): destination-out. A stroke
+# lays down no color and takes its alpha out of what the layer's
+# earlier strokes painted (#89). CompositeMode 35 erases too: compared
+# with CSP's export of vector strokes in that mode (#261).
+ERASE_COMPOSITE_MODES = (27, 35)
