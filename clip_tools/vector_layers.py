@@ -14,6 +14,8 @@ from __future__ import annotations
 import logging
 import multiprocessing
 import os
+import subprocess
+import sys
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -105,18 +107,38 @@ def vector_layer_peak_bytes(
     return out + tiles + plane * _STROKE_PLANES + spray_planes
 
 
+def fast_cpus() -> int:
+    """CPUs worth a worker each: on a Mac with two kinds of cores the fast
+    ones. Workers beyond them made a page of many layers slower (10 fast + 4
+    slow cores: 13 workers took 1.1 times as long as 10). All CPUs elsewhere."""
+    cpus = os.cpu_count() or 1
+    if sys.platform != "darwin":
+        return cpus
+    try:
+        out = subprocess.run(
+            ["/usr/sbin/sysctl", "-n", "hw.perflevel0.logicalcpu"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        ).stdout
+        return min(cpus, max(1, int(out)))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return cpus  # an Intel Mac has no such levels
+
+
 def vector_worker_budget(
-    n_tasks: int, available_bytes: int, cpus: int
+    n_tasks: int, available_bytes: int, cpus: int, mean_peak: float = GIB
 ) -> Tuple[int, int]:
     """Worker processes for ``n_tasks`` vector layers, and the bytes their
     layers may take at once.
 
     No more workers than CPUs, nor than leave room for each one's own
-    memory and a 1 GiB layer in ``_WORKER_MEMORY_SHARE`` of the free memory.
+    memory and a layer of ``mean_peak`` bytes (1 GiB at most: the budget
+    holds larger ones back) in ``_WORKER_MEMORY_SHARE`` of the free memory.
     The budget is that share less the workers' own memory.
     """
     share = int(available_bytes * _WORKER_MEMORY_SHARE)
-    by_memory = share // (_WORKER_BASE_BYTES + GIB)
+    by_memory = share // (_WORKER_BASE_BYTES + min(GIB, int(mean_peak)))
     workers = max(1, min(n_tasks, cpus, by_memory))
     return workers, share - workers * _WORKER_BASE_BYTES
 
@@ -453,8 +475,10 @@ def rasterize_vectors(
             for key, value in tasks
         }
         available = psutil.virtual_memory().available
-        cpus = os.cpu_count() or 1
-        workers, budget = vector_worker_budget(len(tasks), available, cpus)
+        cpus = fast_cpus()
+        workers, budget = vector_worker_budget(
+            len(tasks), available, cpus, sum(peaks.values()) / len(peaks)
+        )
         logger.info(
             "vector layers: %d, workers: %d (cpus %d, available %.1f GiB, "
             "about %.2f-%.2f GiB per layer, %.1f GiB in all)",
