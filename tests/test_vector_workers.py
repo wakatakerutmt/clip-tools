@@ -116,7 +116,7 @@ def four_layers(monkeypatch):
         lambda blob: [line(x0=10, x1=150, y=30.0, bsize=6.0)],
     )
     monkeypatch.delenv("CLIP_TOOLS_NO_PARALLEL_VECTORS", raising=False)
-    return lambda: {f"v{i}": b"" for i in range(4)}
+    return lambda: {f"v{i}": bytes([i]) for i in range(4)}  # no two equal
 
 
 def serial(make, monkeypatch):
@@ -214,3 +214,84 @@ def test_memory_error_in_the_pool_retries_the_rest_in_one_process(
     assert want["v0"][..., 3].max() > 0
     for key in want:
         np.testing.assert_array_equal(clip_data[key], want[key])
+
+
+def vector_tables(rows, **layer):
+    """Tables of the layers in ``rows``: (VectorData key, layer id)."""
+    ids = [lid for _, lid in rows]
+    n = len(ids)
+    columns = dict(
+        LayerFolder=[0] * n,
+        LayerFirstChildIndex=[0] * n,
+        LayerNextIndex=[0] * n,
+        LayerComposite=[0] * n,
+        LayerOffsetX=[0] * n,
+        LayerOffsetY=[0] * n,
+    )
+    columns.update(layer)
+    return {
+        "Layer": pd.DataFrame({"MainId": ids, **columns}),
+        "VectorObjectList": pd.DataFrame(
+            {"VectorData": [k.encode() for k, _ in rows], "LayerId": ids}
+        ),
+    }
+
+
+@pytest.fixture
+def drawn_keys(monkeypatch):
+    """The keys rendered, each to an array of its own."""
+    keys = []
+
+    def one(task):
+        keys.append(task[0])
+        return task[0], np.full((2, 2, 4), len(keys), np.uint8)
+
+    monkeypatch.setattr(vector_layers, "_rasterize_one", one)
+    monkeypatch.setenv("CLIP_TOOLS_NO_PARALLEL_VECTORS", "1")
+    return keys
+
+
+ROWS = [("a", 1), ("b", 2), ("c", 3), ("d", 4)]
+
+
+def test_equal_vectors_are_drawn_once(drawn_keys):
+    clip_data = {"a": b"x", "b": b"y", "c": b"x", "d": b"x"}
+    vector_layers.rasterize_vectors(clip_data, vector_tables(ROWS), CANVAS)
+    assert drawn_keys == ["a", "b"]
+    assert clip_data["c"] is clip_data["a"] and clip_data["d"] is clip_data["a"]
+    assert clip_data["b"][0, 0, 0] == 2
+
+
+@pytest.mark.parametrize(
+    "layer, reaches",
+    [
+        ({"LayerOffsetX": [0, 5, 0, 0]}, None),  # moved
+        ({"LayerComposite": [0, 2, 0, 0]}, None),  # under MULTIPLY
+        ({}, {2: (-10, 0, 170, 60)}),  # drawn over another box
+    ],
+)
+def test_the_same_strokes_drawn_otherwise_are_drawn_again(drawn_keys, layer, reaches):
+    clip_data = dict.fromkeys("abcd", b"x")
+    vector_layers.rasterize_vectors(
+        clip_data, vector_tables(ROWS, **layer), CANVAS, reaches
+    )
+    assert drawn_keys == ["a", "b"]
+    assert clip_data["c"] is clip_data["a"] and clip_data["b"] is not clip_data["a"]
+
+
+def test_vectors_of_layers_not_used_are_not_drawn(drawn_keys):
+    clip_data = {"a": b"x", "b": b"y", "c": b"x", "loose": b"z", "raster": {0: b""}}
+    tables = vector_tables(ROWS)
+    vector_layers.rasterize_vectors(clip_data, tables, CANVAS, touched_layer_ids={3})
+    assert drawn_keys == ["c", "loose"]  # not "a", though it is equal to "c"
+    assert set(clip_data) == {"c", "loose", "raster"}
+
+
+def test_equal_vectors_share_the_render_of_a_worker(four_layers, monkeypatch):
+    use_pool(monkeypatch, fail_after=None)
+    fake_memory(monkeypatch, 100 * GIB)
+    clip_data = {f"v{i}": bytes([i % 5]) for i in range(7)}
+    vector_layers.rasterize_vectors(clip_data, offset_tables((0, 0)), CANVAS)
+    assert InProcessPool.created == 1
+    assert clip_data["v5"] is clip_data["v0"] and clip_data["v6"] is clip_data["v1"]
+    assert all(isinstance(v, np.ndarray) for v in clip_data.values())

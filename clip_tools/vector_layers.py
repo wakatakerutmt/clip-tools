@@ -16,7 +16,7 @@ import multiprocessing
 import os
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -270,6 +270,47 @@ def vector_layer_offsets(dfs: Dict[str, pd.DataFrame]) -> Dict[str, Tuple[int, i
     return out
 
 
+def drop_untouched_vectors(
+    clip_data: Dict[str, Any],
+    dfs: Dict[str, pd.DataFrame],
+    touched_layer_ids: Iterable[int],
+) -> None:
+    """Remove the vector blobs of the layers not in ``touched_layer_ids``:
+    ``process_clip_data`` would throw their renders away (ADR 0016 of the
+    downstream project). A blob that no layer row names is kept."""
+    vector_df = dfs.get("VectorObjectList")
+    if vector_df is None:
+        return
+    touched = set(touched_layer_ids)
+    for key, lid in zip(vector_df["VectorData"], vector_df["LayerId"]):
+        if not isinstance(key, bytes) or pd.isna(lid) or int(lid) in touched:
+            continue
+        name = key.decode("ascii", "replace")
+        if isinstance(clip_data.get(name), bytes):
+            del clip_data[name]
+
+
+def equal_vectors(
+    tasks: List[Tuple[str, bytes]],
+    depths: Dict[str, int],
+    offsets: Dict[str, Tuple[int, int]],
+    boxes: Dict[str, Tuple[int, int, int, int]],
+) -> Dict[str, List[str]]:
+    """``{key: the later keys drawn exactly as it}``, for the first of each
+    set of equal tasks: the same blob and everything else ``_rasterize_one``
+    looks up by the key. Copied cels hold the same strokes."""
+    first: Dict[Tuple, str] = {}
+    same: Dict[str, List[str]] = {}
+    for key, value in tasks:
+        drawn_by = (value, depths.get(key, 0), offsets.get(key), boxes.get(key))
+        original = first.setdefault(drawn_by, key)
+        if original == key:
+            same[key] = []
+        else:
+            same[original].append(key)
+    return same
+
+
 def parse_layer_strokes(
     blob: bytes, offset: Optional[Tuple[int, int]] = None
 ) -> List[VectorStroke]:
@@ -377,9 +418,14 @@ def rasterize_vectors(
     dfs: Dict[str, pd.DataFrame],
     canvas_shape: Tuple[int, int],
     reaches: Optional[Dict[int, Tuple[int, int, int, int]]] = None,
+    touched_layer_ids: Optional[Iterable[int]] = None,
 ) -> None:
     """Mutate ``clip_data`` in place: each raw-bytes vector entry becomes an
     ``np.ndarray`` render.
+
+    With ``touched_layer_ids`` the vectors of other layers are removed
+    undrawn. Vectors that would be drawn alike are drawn once and share one
+    array (``equal_vectors``): it must not be written to.
 
     A layer in ``reaches`` (layer id: box x0, y0, x1, y1 in canvas pixels,
     ``layer_keyframes.layer_reaches``) is drawn over its box rather than the
@@ -396,6 +442,8 @@ def rasterize_vectors(
     Every stroke goes through ``render_vector_line_stamp``, which hands
     spray brushes (``SprayFlag != 0``) to ``spray.render_spray_stroke``.
     """
+    if touched_layer_ids is not None:
+        drop_untouched_vectors(clip_data, dfs, touched_layer_ids)
     brush_styles = dfs.get("BrushStyle")
     pattern_images = extract_brush_pattern_images(clip_data, dfs)
     multiply_cascade_depths = _compute_multiply_cascade_depths(dfs)
@@ -410,6 +458,12 @@ def rasterize_vectors(
     ]
     if not tasks:
         return
+    same = equal_vectors(tasks, multiply_cascade_depths, layer_offsets, boxes)
+    tasks = [(key, value) for key, value in tasks if key in same]
+
+    def drawn(key: str, rendered: np.ndarray) -> None:
+        for k in (key, *same[key]):
+            clip_data[k] = rendered
 
     # Serial path for small vector counts: process spawn + dfs pickling
     # dominates that bench once vector count drops below ~4.
@@ -480,7 +534,7 @@ def rasterize_vectors(
                         for key, rendered in _run_within_budget(
                             pool, tasks, peaks, workers, budget
                         ):
-                            clip_data[key] = rendered
+                            drawn(key, rendered)
                     except BaseException:
                         # Leaving the ``with`` would otherwise wait for every
                         # queued layer, still short of memory.
@@ -501,7 +555,6 @@ def rasterize_vectors(
     _rasterize_vectors_worker_init(*ctx_args)
     try:
         for task in tasks:
-            key, rendered = _rasterize_one(task)
-            clip_data[key] = rendered
+            drawn(*_rasterize_one(task))
     finally:
         _WORKER_CTX.clear()

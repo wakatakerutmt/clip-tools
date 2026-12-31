@@ -114,7 +114,7 @@ class ClipImage(ClipLayer):
         # that brush patterns (also in clip_data) are available. Those inside
         # moved folders are drawn as far beyond the canvas as the folders
         # bring onto it.
-        rasterize_vectors(clip_data, dfs, canvas_size, reaches)
+        rasterize_vectors(clip_data, dfs, canvas_size, reaches, touched_layer_ids)
 
         logger.debug("Processed CLIP binary data")
 
