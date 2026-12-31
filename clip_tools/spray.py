@@ -18,8 +18,8 @@ from clip_tools.brush_pattern import (
     get_pattern_style_order,
     pattern_index_for_counter,
 )
+from clip_tools.constants import ERASE_COMPOSITE_MODES
 from clip_tools.stamp import (
-    ERASE_COMPOSITE_MODE,
     paper_texture,
     composite_q15_alpha_onto,
     disc_alpha_into,
@@ -406,7 +406,7 @@ def render_spray_stroke(
     # Composite the per-stroke Q15 alpha plane onto the canvas in one
     # alpha-over pass at stroke end (NOT per-stamp blending). This is the
     # key behavioural difference vs the line-stamp path's direct blit.
-    if brush.composite_mode == ERASE_COMPOSITE_MODE:
+    if brush.composite_mode in ERASE_COMPOSITE_MODES:
         buf.apply(
             x0, y0, stroke_alpha_q15.astype(np.float32) / 32768.0, erase_alpha_onto
         )

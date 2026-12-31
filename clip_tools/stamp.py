@@ -799,12 +799,6 @@ def composite_alpha_onto(
     buffer[..., 3] = out_a
 
 
-# CSP's "Erase" brush (CompositeMode 27): destination-out. A stroke
-# lays down no color and takes its alpha out of what the layer's
-# earlier strokes painted (#89).
-ERASE_COMPOSITE_MODE = 27
-
-
 def erase_alpha_onto(buffer: np.ndarray, stroke_alpha: np.ndarray) -> None:
     """Destination-out: scale the buffer's alpha by ``1 - stroke_alpha``.
     ``buffer`` holds straight RGB, so the color of a partly erased pixel

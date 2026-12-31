@@ -224,8 +224,11 @@ def process_clip_data(
     render_offscreens = mipmap_offscreen_ids(dfs, "LayerRenderMipmap")
     original_offscreens = mipmap_offscreen_ids(dfs, "ResizableOriginalMipmap")
     before_keyframes = mipmap_offscreen_ids(dfs, "TimeLineOriginalMipmap")
-    # A layer mask is not the layer's image; clip-tools does not draw it (#120)
-    mask_offscreens = mipmap_offscreen_ids(dfs, "LayerLayerMaskMipmap")
+    # A layer mask is not the layer's image; clip-tools does not draw it (#120).
+    # Nor the mask a layer had before its keyframes (#260).
+    mask_offscreens = mipmap_offscreen_ids(
+        dfs, "LayerLayerMaskMipmap"
+    ) | mipmap_offscreen_ids(dfs, "TimeLineOriginalMaskMipmap")
 
     touched_set: Optional[Set[int]] = (
         set(touched_layer_ids) if touched_layer_ids is not None else None

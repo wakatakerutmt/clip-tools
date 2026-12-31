@@ -1,9 +1,10 @@
-"""Erase brush (CompositeMode 27): destination-out on the strokes drawn
-before it on the same vector layer (#89)."""
+"""Erase brush (CompositeMode 27, and 35 #261): destination-out on the
+strokes drawn before it on the same vector layer (#89)."""
 
 import dataclasses
 
 import numpy as np
+import pytest
 
 from clip_tools import spray
 from clip_tools.layer_buffer import TiledLayerBuffer
@@ -18,10 +19,12 @@ PEN, ERASER = 1, 2
 CANVAS = (60, 100)  # (h, w)
 
 
-def brushes_by_id():
+def brushes_by_id(mode=27):
     pen = mk_shaped_brush(texture_pattern=0, interval_base=1.0)
     pen.pattern_style = 0
-    eraser = dataclasses.replace(pen, main_id=ERASER, composite_mode=27, hardness=0.01)
+    eraser = dataclasses.replace(
+        pen, main_id=ERASER, composite_mode=mode, hardness=0.01
+    )
     return {PEN: pen, ERASER: eraser}
 
 
@@ -41,19 +44,21 @@ LINE = ((10.0, 30.0), (90.0, 30.0))  # horizontal, y = 30
 CROSS = ((50.0, 10.0), (50.0, 50.0))  # vertical, x = 50
 
 
-def render(strokes):
+def render(strokes, mode=27):
     rendered = rendering.render_vector_line_stamp(
-        strokes, CANVAS, None, {}, {}, brushes=brushes_by_id()
+        strokes, CANVAS, None, {}, {}, brushes=brushes_by_id(mode)
     )
     return rendered
 
 
-def test_eraser_removes_the_line_drawn_before_it():
+@pytest.mark.parametrize("mode", [27, 35])
+def test_eraser_removes_the_line_drawn_before_it(mode):
     out = render(
         [
             make_stroke(PEN, LINE, 6.0),
             make_stroke(ERASER, CROSS, 12.0, color=(242, 130, 225)),
         ],
+        mode,
     )
     # The crossing point is (almost) gone: the soft eraser's centre takes
     # ~95% out. The line away from the eraser stays.
@@ -84,9 +89,10 @@ def test_eraser_does_not_touch_strokes_drawn_after_it():
     assert out[30, 50, 3] > 200
 
 
-def test_spray_eraser_takes_alpha_out_without_painting():
+@pytest.mark.parametrize("mode", [27, 35])
+def test_spray_eraser_takes_alpha_out_without_painting(mode):
     eraser = brush(
-        spray_flag=1, spray_size_base=20.0, spray_density_base=4.0, composite_mode=27
+        spray_flag=1, spray_size_base=20.0, spray_density_base=4.0, composite_mode=mode
     )
     buf = TiledLayerBuffer((60, 170), 1)
     # a layer painted all over
@@ -97,3 +103,14 @@ def test_spray_eraser_takes_alpha_out_without_painting():
     painted = buf.dense()
     assert painted[..., 3].min() < 0.5  # the spray took alpha out
     assert np.allclose(painted[..., :3], (0.2, 0.4, 0.6))  # and laid down no color
+
+
+@pytest.mark.parametrize("mode", [27, 35])
+def test_fallback_rasterizer_draws_no_eraser(mode):
+    import pandas as pd
+
+    from clip_tools.structs.vector import rasterize_polylines
+
+    styles = pd.DataFrame({"MainId": [ERASER], "CompositeMode": [mode]})
+    out = rasterize_polylines([make_stroke(ERASER, LINE, 6.0)], CANVAS, styles)
+    assert out[30, 50, 3] == 0

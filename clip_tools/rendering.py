@@ -26,10 +26,10 @@ from clip_tools.brush_pattern import (
     pattern_index_for_counter,
 )
 from clip_tools.spray import render_spray_stroke
+from clip_tools.constants import ERASE_COMPOSITE_MODES
 from clip_tools.stamp import (
     ACCUMULATING_SOFT_DISC_TIP_MAX_HARDNESS,
     AUTO_INTERVAL_SIZE,
-    ERASE_COMPOSITE_MODE,
     HARD_DISC_STAMP_RATE,
     PATTERN_STAMP_OFFSET_PX,
     PEN_SOFT_DISC_TEXTURE_ASPECT_CUT,
@@ -1162,8 +1162,8 @@ def render_vector_line_stamp(
                     stroke_alpha *= grain
             # ``brush.composite_mode`` selects the per-stroke blend
             # formula. CSP exposes a dozen+ modes; the fixture set uses
-            # Normal (0), Multiply (2) and Erase (27).
-            if brush.composite_mode == ERASE_COMPOSITE_MODE:
+            # Normal (0), Multiply (2) and Erase (27, 35).
+            if brush.composite_mode in ERASE_COMPOSITE_MODES:
                 op = erase_alpha_onto
             elif brush.composite_mode == 2:
                 op = functools.partial(
