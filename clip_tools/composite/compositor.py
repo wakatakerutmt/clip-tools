@@ -359,6 +359,15 @@ class Compositor:
         knockout = False  # clip-tools has no knockout tag yet; always False.
         blend_mode = _blend_mode(layer)
 
+        if not _layer_clip_flag(layer) and (settings := leaf_hsl(layer)) is not None:
+            if self._isolated:
+                self._correct(layer, settings)
+            else:
+                # Under a pass-through folder it would correct what is under
+                # the folder, which its result (drawn where its layers drew)
+                # cannot carry
+                warn_unsupported(layer, also=(Feature.ADJUSTMENT_LAYER,))
+            return None
         if is_group(layer):
             color, shape, alpha, box = self._get_group(layer, knockout)
         else:
@@ -380,6 +389,19 @@ class Compositor:
 
         self._apply_source(color, shape, alpha, blend_mode, knockout, box)
         return source_alpha
+
+    def _correct(self, layer, settings) -> None:
+        """Correct what is drawn so far in this folder merged as one image
+        by the HSL correction ``layer`` not clipped (#274): its colour, by the
+        layer's opacity through its mask, keeping its alpha."""
+        a = self._get_const(layer)[1]
+        if (mask := leaf_mask(layer)) is not None:
+            visible = crop_to_viewport(mask, self._viewport)[..., None]
+            a = a * (visible.astype(np.float32) / 255.0)
+        corrected = hsl(self._color, *settings)
+        self._color = (self._color * (1.0 - a) + corrected * a).astype(
+            np.float32, copy=False
+        )
 
     def apply_clipping_chain(self, base, clipped) -> bool:
         """Composite ``base`` with the leaves ``clipped`` onto it.
@@ -565,8 +587,13 @@ class Compositor:
                 # clips with (_own_alpha): nothing of it is drawn
                 if drawn_from_settings(layer) and self.is_shown(layer):
                     warn_unsupported(layer)
-                elif leaf_hsl(layer) is not None and self.is_shown(layer):
-                    # Drawn only in a clipping chain (apply_clipping_chain)
+                elif (
+                    leaf_hsl(layer) is not None
+                    and _layer_clip_flag(layer)
+                    and self.is_shown(layer)
+                ):
+                    # A clipped one is drawn only in a clipping chain
+                    # (apply_clipping_chain); one not clipped by _correct
                     warn_unsupported(layer, also=(Feature.ADJUSTMENT_LAYER,))
                 return None
         elif (matrix := keyframe_matrix(layer)) is not None:
