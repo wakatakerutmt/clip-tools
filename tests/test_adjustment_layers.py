@@ -197,11 +197,14 @@ def test_a_drawn_correction_is_not_reported_but_one_left_out_is():
     with collect_unsupported() as found:
         composite(folder(red_square(), correction(2, (120, 0, 0))))
     assert found == []
-    # a multiply base takes the masked over-blend, which draws no correction
-    base = red_square()
-    base.metadata.layer_composite = 2
+    # a folder clipped in the chain takes the masked over-blend, which draws
+    # no correction
+    clipped_folder = folder(leaf(4, np.zeros((*CANVAS, 4), np.uint8)))
+    clipped_folder.layer_id = 101
+    clipped_folder.metadata.layer_clip = 1
+    clipped_folder._raster = dict(clipped_folder._children[0]._raster)
     with collect_unsupported() as found:
-        composite(folder(base, correction(3, (120, 0, 0))))
+        composite(folder(red_square(), clipped_folder, correction(3, (120, 0, 0))))
     assert [(f.layer_id, f.features) for f in found] == [(3, ["adjustment layer"])]
 
 
