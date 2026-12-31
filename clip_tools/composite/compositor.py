@@ -776,17 +776,15 @@ class Compositor:
 
         clip-tools has no fill_opacity concept; return (1.0, layer_opacity).
 
-        CSP draws a NORMAL or pass-through layer's ``LayerOpacity`` (0..256)
-        as the 8-bit alpha ``LayerOpacity - 1`` over 255 (0 stays 0): checked
-        against CSP's own export at 22 opacities on a leaf, and folders drawn
-        this way came closer to CSP's export in every changed image (#227).
-        Other blend modes keep ``min(LayerOpacity, 255) / 255``: a MULTIPLY
-        layer came out 1-2 levels darker than either, so its rounding is
-        still unknown. ``ClipLayer.opacity`` keeps /256, the stored scale.
+        CSP draws a layer's ``LayerOpacity`` (0..256) as the 8-bit alpha
+        ``LayerOpacity - 1`` over 255 (0 stays 0): checked against CSP's own
+        export at 22 opacities on a NORMAL leaf, and folders drawn this way
+        came closer to CSP's export in every changed image (#227). A MULTIPLY
+        paper on a transparent canvas matched it too, and the other blend
+        modes drawn this way came closer to CSP's export in every changed
+        image (#273). ``ClipLayer.opacity`` keeps /256, the stored scale.
         """
-        raw = _stored_opacity(layer)
-        if _blend_mode(layer) in (LayerComposite.NORMAL, LayerComposite.PASS_THROUGH):
-            raw -= 1
+        raw = _stored_opacity(layer) - 1
         return 1.0, min(max(raw, 0), 255) / 255.0
 
     # ---- Porter-Duff + blend merge ------------------------------------
