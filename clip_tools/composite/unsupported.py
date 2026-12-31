@@ -57,13 +57,16 @@ def _uses_keyframes(layer) -> bool:
     """Layer keyframes that are not drawn (clip_tools.layer_keyframes): the
     layer has no pose at the frame drawn. An audio layer's keyframes (#113)
     change only its sound; a 2D camera's (#118) move only its frame, not the
-    drawing, unless it is inside another camera's folder
-    (clip_tools.layer_keyframes.CameraView)."""
+    drawing, unless it is inside another camera's folder and applies its
+    transform (clip_tools.layer_keyframes.CameraView)."""
     meta = getattr(layer, "metadata", None)
     return (
         flag_on(meta, "timeline_layer_keyframe_enabled")
         and not flag_on(meta, "audio_layer")
-        and (_layer_kind(meta) != LayerKind.CAMERA_2D or _in_a_camera(layer))
+        and (
+            _layer_kind(meta) != LayerKind.CAMERA_2D
+            or (flag_on(meta, "camera_2d_apply_transform") and _in_a_camera(layer))
+        )
         and keyframe_pose(layer) is None
     )
 
