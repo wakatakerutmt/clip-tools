@@ -690,15 +690,14 @@ def frame_showing(
     """The frame at which CSP shows the cel at the end of ``path`` (layer ids
     from the top down): the current frame, when the track of its nearest
     animation folder shows a cel there, else the first frame it does; and in
-    the span of every other animation folder on the way. The frame CSP's own
+    the span of every other animation folder on the way, the cel itself
+    included when it is one. The frame CSP's own
     export of that cel is made at (``tests/local/csp_ground_truth.py``
     downstream, which shows the cel by giving it the shown cel's name).
     The current frame when this cannot be worked out."""
     frame, fps = timeline.frame, timeline.fps
     folders = [p for p, _ in zip(path, path[1:]) if p in animation]
-    if not folders:
-        return frame
-    nearest = tracks.get(folders[-1])
+    nearest = tracks.get(folders[-1]) if folders else None
     moved = False
     if nearest is not None and nearest.times and not nearest.shows_a_cel(frame, fps):
         first = nearest.first_frame(fps)
@@ -706,8 +705,11 @@ def frame_showing(
         if not nearest.shows_a_cel(frame, fps):
             return timeline.frame
         moved = True
+    # The cel itself too, when it is an animation folder (ADR 0044 downstream)
     others = [
-        tracks[p] for p in path if p in animation and p != folders[-1] and p in tracks
+        tracks[p]
+        for p in path
+        if p in animation and p not in folders[-1:] and p in tracks
     ]
     if all(t.in_span(frame, fps) for t in others):
         return frame

@@ -562,6 +562,13 @@ def test_and_in_the_span_of_the_other_animation_folders_above_it():
     assert show(inner, path=(1, 2, 3), animation=(1, 2), others={1: outer}) == 20
 
 
+def test_a_cel_that_is_an_animation_folder_on_no_other_is_drawn_in_its_span():
+    # the cel itself is an animation folder, placed from time 135 (frame 54)
+    own = CelTrack(start=135.0, end=345.0, rate=60.0)
+    assert frame_showing([1], {1}, {1: own}, Timeline(0.0, 24.0)) == 54
+    assert frame_showing([1], {1}, {1: own}, Timeline(60.0, 24.0)) == 60.0
+
+
 def test_the_current_frame_when_no_frame_shows_the_cel():
     never = read_cel_track(cel_doc([(0.0, "")]))
     assert show(never, frame=3.0) == 3.0
