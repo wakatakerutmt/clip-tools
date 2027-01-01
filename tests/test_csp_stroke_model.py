@@ -516,6 +516,49 @@ def test_pen_texture_cut_grows_with_the_tip_aspect():
     assert wide_tex / wide_bare < round_tex / round_bare - 0.05
 
 
+def test_soft_disc_texture_cut_ignores_the_thin_ends_of_a_pen_stroke():
+    """A composite-2 soft disc over the pen tip sizes takes the grain off
+    every stamp, so thin tapered ends do not weaken the whole line's cut
+    (they set it when it came off the finished stroke)."""
+    grain = {5: np.random.default_rng(0).integers(80, 256, (16, 16)).astype(np.uint8)}
+
+    def kept(taper):
+        stroke = line(bsize=14.0, velocity=0.5)
+        if taper:
+            stroke.points[0].size = stroke.points[-1].size = 0.2
+        tex, bare = (
+            render(textured(0.98, density=d), stroke, patterns=grain).sum()
+            for d in (0.59, 0.0)
+        )
+        return tex / bare
+
+    assert kept(True) < 0.7
+    assert abs(kept(True) - kept(False)) < 0.02
+
+
+def test_soft_disc_texture_cut_follows_the_brush_flow_not_the_pressure():
+    """Pressure lowering the flow fades the line with its grain; it does
+    not make the per-stamp cut take a larger share of it."""
+    grain = {5: np.random.default_rng(0).integers(80, 256, (16, 16)).astype(np.uint8)}
+    by_pressure = BrushEffector(
+        flags=0x11, pressure=EffectorPressure(min=0.0, curve_id=0)
+    )
+
+    def kept(pressure):
+        stroke = line(bsize=14.0, pressure=pressure)
+        tex, bare = (
+            render(
+                textured(0.98, density=d, flow_effector=by_pressure),
+                stroke,
+                patterns=grain,
+            ).sum()
+            for d in (0.59, 0.0)
+        )
+        return tex / bare
+
+    assert kept(0.3) > kept(1.0) - 0.1
+
+
 def test_soft_disc_stamps_every_min_step_between_path_samples(monkeypatch):
     counts = []
     real = R._stamp_discs_fast

@@ -109,3 +109,58 @@ def test_stale_kernel_module_falls_back_to_numpy(monkeypatch):
     without = render_shaped(monkeypatch, SQUARE_NIB, stroke, **kwargs)
     assert with_kernel[..., 3].max() > 0
     assert np.abs(with_kernel.astype(int) - without.astype(int)).max() <= 1
+
+
+@pytest.mark.parametrize("hardness", [0.2, 0.0])
+def test_stamp_discs_circular_cut_matches_disc_alpha_into(hardness):
+    # The per-stamp texture cut of accumulating soft discs.
+    rng = np.random.default_rng(3)
+    ref = np.zeros((50, 60), dtype=np.float32)
+    plane = rng.uniform(0, 1, ref.shape).astype(np.float32)
+    cxs, cys, radii, opacities, caps, cuts = [], [], [], [], [], []
+    for _ in range(30):
+        cx, cy = rng.uniform(-3, 63), rng.uniform(-3, 53)
+        r = rng.uniform(0.6, 12)
+        opacity, cap, k = (
+            rng.uniform(0.05, 1.0),
+            rng.uniform(0.2, 1.0),
+            rng.uniform(0, 0.8),
+        )
+        stamp.disc_alpha_into(
+            ref,
+            cx,
+            cy,
+            r,
+            r,
+            hardness,
+            0.0,
+            opacity,
+            accumulate=True,
+            cap=cap,
+            cut=(plane, k),
+        )
+        for xs, v in zip(
+            (cxs, cys, radii, opacities, caps, cuts), (cx, cy, r, opacity, cap, k)
+        ):
+            xs.append(v)
+    out = np.zeros_like(ref)
+    f64 = lambda xs: np.asarray(xs, dtype=np.float64)  # noqa: E731
+    fast.stamp_discs_circular(
+        out,
+        f64(cxs),
+        f64(cys),
+        f64(radii),
+        f64(opacities),
+        hardness,
+        True,
+        f64(caps),
+        plane,
+        f64(cuts),
+    )
+    uncut = np.zeros_like(ref)
+    fast.stamp_discs_circular(
+        uncut, f64(cxs), f64(cys), f64(radii), f64(opacities), hardness, True, f64(caps)
+    )
+    assert ref.max() > 0.1
+    assert uncut.sum() > out.sum() * 1.1
+    np.testing.assert_allclose(out, ref, atol=1e-5)
