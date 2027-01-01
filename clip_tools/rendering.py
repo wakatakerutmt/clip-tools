@@ -28,6 +28,7 @@ from clip_tools.brush_pattern import (
 from clip_tools.spray import render_spray_stroke
 from clip_tools.constants import ERASE_COMPOSITE_MODES
 from clip_tools.stamp import (
+    FIXED_INTERVAL_TYPE,
     ACCUMULATING_SOFT_DISC_TIP_MAX_HARDNESS,
     AUTO_INTERVAL_SIZE,
     HARD_DISC_STAMP_RATE,
@@ -642,12 +643,16 @@ def render_vector_line_stamp(
                 rotate_deg=brush.texture_rotate,
             ).astype(np.float32)
 
-        # Accumulating soft discs harder than the thin tips are laid as CSP
-        # lays them: one stamp of the full flow every ``diameter ×
-        # IntervalBase`` and none at the start of the stroke (#277). CSP drew
-        # a dotted line at IntervalBase 1.0 and a solid one at 0.1-0.3, and
-        # nothing for a stroke shorter than one interval.
-        csp_spaced = soft_build_up and not thin_soft_tip
+        # Accumulating soft discs harder than the thin tips, of the fixed
+        # interval type, are laid as CSP lays them: one stamp of the full flow
+        # every ``diameter × IntervalBase`` and none at the start of the stroke
+        # (#277). CSP drew a dotted line at IntervalBase 1.0 and a solid one at
+        # 0.1-0.3, and nothing for a stroke shorter than one interval.
+        csp_spaced = (
+            soft_build_up
+            and not thin_soft_tip
+            and brush.auto_interval_type == FIXED_INTERVAL_TYPE
+        )
         start_unlaid = csp_spaced
 
         def stamp_step(stamp_size: float) -> float:

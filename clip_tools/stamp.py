@@ -1044,6 +1044,12 @@ pencil tip re-converted at ThicknessBase 0.5 / 0.7 / 0.85 came out at
 tip (``thin_tip_mask`` and dense stamping), a soft line without CSP's solid
 core. The thin-tip handling was measured on types 1 and 3."""
 
+FIXED_INTERVAL_TYPE = 0
+"""``BrushStyle.AutoIntervalType`` of brushes stamped every ``diameter ×
+IntervalBase``. Soft discs (hardness 0.2-0.9) of this type are laid at that
+spacing (#277). A soft disc of type 2 at IntervalBase 1.0 came out solid in
+CSP, where that spacing would draw a dotted line: type 2 does not use it."""
+
 STAMP_INTERVAL_TYPE = 1
 """``BrushStyle.AutoIntervalType`` of the shaped tips that are, like type 2
 (``AUTO_INTERVAL_SIZE``), built up in proportion to their size, at

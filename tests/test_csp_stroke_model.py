@@ -1541,3 +1541,11 @@ def test_a_stroke_shorter_than_one_interval_draws_nothing():
     its interval drew nothing."""
     a = render(csp_spaced_brush(interval_base=0.5), line(x0=40, x1=50, bsize=40.0))
     assert a.max() == 0.0
+
+
+def test_a_soft_disc_of_the_auto_interval_type_is_not_dotted_at_interval_1():
+    """A type 2 soft disc (hardness 0.4) at IntervalBase 1.0 came out solid in
+    CSP: type 2 does not stamp every diameter."""
+    b = csp_spaced_brush(interval_base=1.0, auto_interval_type=stamp.AUTO_INTERVAL_SIZE)
+    center = render(b, line(bsize=15.0, y=30.5))[30, 20:140]
+    assert center.min() > 0.8 * center.max()
