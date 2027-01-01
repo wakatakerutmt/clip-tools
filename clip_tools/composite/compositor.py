@@ -214,7 +214,8 @@ def _run(
     # (the chain base) has alpha; a folder base clips by its composited
     # alpha (only in the shape checked against CSP: ``_clips_by_folder_alpha``).
     # A NORMAL, fully opaque base (leaf or folder) whose shown clipped layers
-    # are all NORMAL leaves is composited as CSP does (``apply_clipping_chain``).
+    # are all leaves (in any blend mode with a blend function) is composited
+    # as CSP does (``apply_clipping_chain``).
     # Otherwise each clipped layer is masked by the base's alpha and blended
     # over what is below. Without a chain base — clipped at the top of a
     # group, or after a hidden folder or one of an unchecked shape — drop
@@ -391,14 +392,18 @@ class Compositor:
         mixed in the black and raised the alpha (0.6 -> 0.84), so recoloured
         lines came out darker.
 
+        A clipped layer in another blend mode covers the base the same way
+        with ``blend(base, clipped)`` (#276): over a semi-transparent base the
+        masked over-blend mixed the clipped colour itself in, so a dark
+        overlay came out darker than CSP's export.
+
         Only what has been checked against CSP's export takes this path: a
         shown NORMAL base at full opacity (a leaf, or a folder by its
-        composited colour and alpha, #107), and shown clipped layers that are
-        all NORMAL leaves; a leaf base below full opacity too when every shown
-        clipped layer is an HSL correction (clip_tools.adjustment_layers).
-        Otherwise (including a chain mixing NORMAL and other blend modes) it
-        returns False and draws nothing, and the caller uses the masked
-        over-blend.
+        composited colour and alpha, #107), and shown clipped leaves in any
+        blend mode with a blend function; a leaf base below full opacity too
+        when every shown clipped layer is an HSL correction
+        (clip_tools.adjustment_layers). Otherwise it returns False and draws
+        nothing, and the caller uses the masked over-blend.
         """
         shown = [c for c in clipped if self.is_shown(c)]
         if (
@@ -407,9 +412,7 @@ class Compositor:
             or not self.is_shown(base)
             or _blend_mode(base) != LayerComposite.NORMAL
             or (_stored_opacity(base) < 255 and any(leaf_hsl(c) is None for c in shown))
-            or any(
-                is_group(c) or _blend_mode(c) != LayerComposite.NORMAL for c in shown
-            )
+            or any(is_group(c) or _blend_mode(c) not in BLEND_FUNC for c in shown)
         ):
             return False
         if is_group(base):
@@ -441,7 +444,8 @@ class Compositor:
                 c = Plane(clipped_src.color, clipped_src.box).within(box)
                 a = Plane(clipped_src.alpha, clipped_src.box).within(box)
                 a = a * self._get_const(layer)[1]
-                color = color * (1.0 - a) + c * a
+                blend_fn = BLEND_FUNC[_blend_mode(layer)]
+                color = color * (1.0 - a) + blend_fn(color, c) * a
         # A base stored at 255 draws at 254/255, as it does with nothing
         # clipped on it (#227).
         alpha = alpha * self._get_const(base)[1]
