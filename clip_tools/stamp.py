@@ -47,6 +47,7 @@ def disc_alpha_into(
     opacity: float,
     accumulate: bool = False,
     cap: float = 1.0,
+    cut: Optional[Tuple[np.ndarray, float]] = None,
 ) -> Optional[Tuple[slice, slice]]:
     """Accumulate an analytic elliptical soft stamp into an alpha buffer using
     MAX (not over-composite), or with ``accumulate`` toward ``cap``. Returns
@@ -119,6 +120,10 @@ def disc_alpha_into(
                 )
                 * opacity
             ).astype(np.float32)
+    if cut is not None:
+        # The stamp loses ``k × plane`` before it is laid (``STAMP_SUBTRACT_GAIN``).
+        plane, k = cut
+        src_a = np.maximum(src_a - k * plane[dy0:dy1, dx0:dx1], 0.0).astype(np.float32)
     region = alpha_buf[dy0:dy1, dx0:dx1]
     if accumulate:
         # Each stamp moves the region toward ``cap`` at rate ``src_a``
@@ -642,7 +647,20 @@ the layer images CSP stores; against those, the gain was best at 1.5 (1.25
 and 2.0 farther). Measured on brushes without ``TEXTURE_PER_STAMP``; on a
 file's key-animation cells, drawn mostly with brushes that have it, the
 per-stamp cut also came nearer CSP's export than leaving those brushes'
-grain on the finished stroke."""
+grain on the finished stroke.
+
+Accumulating round soft discs (``soft_build_up``) take the same cut, scaled
+to the stamp: its alpha is ``rate × (falloff − min(1, density) × GAIN ×
+(1 - grain) / flow_base)``, floored at 0 (``disc_alpha_into``'s ``cut``), so
+a faint brush loses its line first while a pressure-tapered end fades with
+the rest. The finished-stroke cut of such a pen stroke took its strength
+from the thin tapered stamps alone and kept ~0.9 of the line's ink where
+CSP kept ~0.45; against a CSP re-conversion of one such layer the per-stamp
+cut was best at a gain of 1.5 (1.0 to 2.6 tried), and at texture density 0
+both drew the same line. Pen strokes whose brush size is within
+``PEN_SOFT_DISC_TIPS`` keep their fitted finished-stroke cut
+(``PEN_SOFT_DISC_TEXTURE_ASPECT_CUT``); elongated soft tips were tried and
+drew lighter than CSP, so they keep it too."""
 
 SOFT_DISC_MIN_STEP_PX = 0.4
 """Maximum stamp interval (canvas px) for soft (hardness < 0.9) discs.

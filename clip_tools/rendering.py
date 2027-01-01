@@ -494,6 +494,7 @@ def render_vector_line_stamp(
         fast_radii: List[float] = []
         fast_opacities: List[float] = []
         fast_caps: List[float] = []
+        fast_cuts: List[float] = []
         # Elliptical disc stamps for ``_stamp_ellipses_fast``, in order.
         fast_ellipses: List[Tuple[float, ...]] = []
         # Disc stamps of the per-stamp numpy path, kept for the coverage
@@ -627,7 +628,17 @@ def render_vector_line_stamp(
         # Composite-2 plain tips take the grain off every stamp before it
         # builds up (``STAMP_SUBTRACT_GAIN``), not off the finished stroke.
         stamp_cut: Optional[np.ndarray] = None
-        if plain_tip and brush.texture_composite == 2 and tip_texture is not None:
+        # Composite-2 accumulating round soft discs too (``STAMP_SUBTRACT_GAIN``).
+        soft_cut = (
+            soft_build_up
+            and round_tip
+            and not (pen_stroke and effective_size / ss <= PEN_SOFT_DISC_TIPS[-1][0])
+            and brush.texture_composite == 2
+            and tip_texture is not None
+        )
+        if soft_cut or (
+            plain_tip and brush.texture_composite == 2 and tip_texture is not None
+        ):
             stamp_cut = 1.0 - sample_paper_grain_patch(
                 tip_texture,
                 sy1 - sy0,
@@ -738,12 +749,13 @@ def render_vector_line_stamp(
                 stroke_stats["flow"] = max(stroke_stats["flow"], alpha)
                 if phased_hard:
                     alpha *= HARD_DISC_STAMP_RATE
-                stroke_stats["density"] += apply_effector(
+                stamp_density = apply_effector(
                     brush.texture_density_effector,
                     brush.texture_density_base,
                     cp,
                     effector_curves,
                 )
+                stroke_stats["density"] += stamp_density
                 stroke_stats["n"] += 1
                 if soft_build_up:
                     aspect = (
@@ -782,6 +794,17 @@ def render_vector_line_stamp(
                 # curve scales each stamp (see ``pressure_alpha_factor``).
                 alpha *= pressure_alpha_factor(
                     brush, cp, effector_curves, stroke_implicit_pressure_flow
+                )
+            # The per-stamp texture cut of a composite-2 soft disc: a share
+            # of the falloff set by the brush's flow, not the pressure's
+            # (see ``STAMP_SUBTRACT_GAIN``).
+            disc_cut = 0.0
+            if soft_cut and brush.flow_base > 0.0:
+                disc_cut = (
+                    min(1.0, stamp_density)
+                    * STAMP_SUBTRACT_GAIN
+                    * alpha
+                    / brush.flow_base
                 )
             if use_analytic_disc:
                 # The tip is round unless ThicknessBase or the thickness
@@ -832,6 +855,7 @@ def render_vector_line_stamp(
                     fast_radii.append(rx)
                     fast_opacities.append(alpha)
                     fast_caps.append(cap)
+                    fast_cuts.append(disc_cut)
                 else:
                     cx = s.x * ss - stroke_alpha_origin[0]
                     cy = s.y * ss - stroke_alpha_origin[1]
@@ -846,6 +870,7 @@ def render_vector_line_stamp(
                         alpha,
                         accumulate=stroke_accumulate_over,
                         cap=cap,
+                        cut=None if stamp_cut is None else (stamp_cut, disc_cut),
                     )
                     if aliased_hard:
                         slow_discs.append((cx, cy, rx, ry, rot))
@@ -1028,6 +1053,8 @@ def render_vector_line_stamp(
                 np.asarray(fast_caps, dtype=np.float64)
                 if any(c != 1.0 for c in fast_caps)
                 else None,
+                stamp_cut if soft_cut else None,
+                np.asarray(fast_cuts, dtype=np.float64) if soft_cut else None,
             )
 
         if fast_ellipses:
