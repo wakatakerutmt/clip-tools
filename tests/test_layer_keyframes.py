@@ -813,3 +813,24 @@ def test_the_image_before_the_keyframes_lies_where_it_was_before_them():
     assert ClipLayer.bbox.fget(layer) == (0, -512, 0, 0)
     layer._raster = {7: LayerEntry("raster", red_block())}
     assert ClipLayer.bbox.fget(layer) == (0, 0, 0, 0)
+
+
+def test_a_border_in_a_folder_scaled_up_keeps_its_width_on_the_canvas():
+    # CSP lays a 2D camera's フチ in canvas pixels: a 1 px border (reach 2.5)
+    # round a layer the camera shows twice as large stays 2.5 px wide, not 5
+    dot = np.zeros((12, 12, 4), np.uint8)
+    dot[2, 2] = (255, 0, 0, 255)
+    leaf = make_layer(None, rgba=dot, effects=effect_blob(width=1.0))
+    twice = Pose(matrix=np.array([[2.0, 0.0, 0.5], [0.0, 2.0, 0.5], [0.0, 0.0, 1.0]]))
+    folder = make_folder([leaf], twice)
+    root = make_folder([folder], None)
+    for layer in (leaf, folder, root):
+        layer._canvas_size = (12, 12)
+    leaf.bbox = (0, 0, 12, 12)
+    _, _, alpha = composite(root)
+    row = alpha[5, :, 0]  # through the middle of the enlarged dot (x 4.5-6.5)
+    # the border, enlarged by the camera as the dot is, still reaches 3 px
+    # past it, but not the 5 px a border laid in the folder's own pixels
+    # (then enlarged) would
+    assert row[1] > 0 and row[8] > 0
+    assert row[0] == 0.0 and row[9] == 0.0
