@@ -32,6 +32,7 @@ from clip_tools.composite.layer_color import (
 from clip_tools.composite.leaf import (
     edge_effect,
     flag_on,
+    image_material_half_pixel,
     image_material_transform,
     is_group,
     keyframe_matrix,
@@ -45,6 +46,7 @@ from clip_tools.composite.leaf import (
 from clip_tools.composite.placement import (
     Viewport,
     crop_to_viewport,
+    index_raster_on_canvas,
     linear_scale,
     move_raster_on_canvas,
     place_raster_on_canvas,
@@ -626,9 +628,12 @@ class Compositor:
             to_view = translate(-left, -top) @ matrix
             rgba = place_raster_through(raster, (bottom - top, right - left), to_view)
         elif (matrix := image_material_transform(layer)) is not None:
-            rgba = warp_raster_on_canvas(
-                raster, layer._canvas_size, matrix, mipmap=True
-            )
+            if (index := image_material_half_pixel(layer)) is not None:
+                rgba = index_raster_on_canvas(raster, *index)
+            else:
+                rgba = warp_raster_on_canvas(
+                    raster, layer._canvas_size, matrix, mipmap=True
+                )
             rgba = crop_to_viewport(rgba, self._viewport)
         elif boxed and (raster_box := self._boxed_raster_box(layer)) is not None:
             box = raster_box

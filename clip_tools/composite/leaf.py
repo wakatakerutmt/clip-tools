@@ -205,3 +205,46 @@ def image_material_transform(layer) -> Optional[np.ndarray]:
         ]
     )
     return to_canvas @ corners @ to_corner
+
+
+def _half_pixel_index(n: int, shift: float, centre: float) -> np.ndarray:
+    """The source index of each of ``n`` canvas pixels on one axis, for an
+    image moved by ``shift`` (a whole or half number of pixels)."""
+    canvas = np.arange(n)
+    if shift == np.floor(shift):
+        return canvas - int(shift)
+    # Moved forwards, CSP rounds the move up. Moved backwards, it rounds it
+    # down before the centre and up from the pixel whose centre is on it: the
+    # source pixel at the centre is drawn twice (#293).
+    up = int(np.ceil(shift))
+    if shift > 0:
+        return canvas - up
+    return canvas - np.where(canvas + 0.5 >= centre, up, up - 1)
+
+
+def image_material_half_pixel(layer) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """For an image material moved by a half pixel (not resized or turned):
+    the source column of each canvas column and the source row of each
+    canvas row, as CSP places it (#293). CSP draws it without blending:
+    checked against its export over 11 moves of either sign on either axis,
+    all on layers with no offset of their own. The centre is where the
+    material's middle lands (ResizableImageInfo's offset). None for any other
+    image material, placed by ``image_material_transform``."""
+    meta = layer.metadata
+    if meta.layer_offset_x or meta.layer_offset_y:
+        return None  # not checked against CSP
+    matrix = image_material_transform(layer)
+    if matrix is None or not np.allclose(matrix[:2, :2], np.eye(2), rtol=0, atol=1e-9):
+        return None
+    twice = matrix[:2, 2] * 2
+    if not np.allclose(twice, np.round(twice), rtol=0, atol=1e-9):
+        return None
+    shifts = np.round(twice) / 2
+    if np.all(shifts == np.floor(shifts)):
+        return None
+    info = process_resizable_image_attributes(meta.resizable_image_info)
+    h_c, w_c = layer._canvas_size
+    return (
+        _half_pixel_index(w_c, shifts[0], info.offset_x),
+        _half_pixel_index(h_c, shifts[1], info.offset_y),
+    )
