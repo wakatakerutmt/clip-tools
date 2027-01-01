@@ -1,11 +1,13 @@
-"""A NORMAL or pass-through layer's opacity (``LayerOpacity``, 0..256) as CSP draws it (#227).
+"""A layer's opacity (``LayerOpacity``, 0..256) as CSP draws it (#227, #273).
 
 CSP turns the opacity into an 8-bit alpha ``LayerOpacity - 1`` (0 stays 0)
 and draws with that over 255. Measured with CSP's own export of a flat
 (10, 10, 14) layer over white and of a flat (250, 255, 197) layer over white
 at 22 and 18 opacities (compared after the same JPEG as CSP's): every one
 matched; ``LayerOpacity / 256`` missed 6 and ``min(LayerOpacity, 255) / 255``
-missed 20 of them.
+missed 20 of them. A MULTIPLY layer takes the same alpha: the flat
+(250, 255, 197) paper at 179 as MULTIPLY on a transparent canvas came out in
+CSP's export as at 178/255 (#273).
 """
 
 import types
@@ -75,12 +77,19 @@ def test_opacity_256_draws_the_layer_fully():
     assert over_white((10, 10, 14), 256) == [10, 10, 14]
 
 
-def test_other_blend_modes_keep_the_opacity_out_of_255():
-    """A MULTIPLY layer did not follow ``LayerOpacity - 1`` in CSP (#227)."""
-    layer = flat(2, (0, 0, 0), 128)
+def multiply_paper(opacity=179):
+    layer = flat(2, (250, 255, 197), opacity)
     layer.metadata.layer_composite = 2
-    color, _shape, _alpha = composite(group_of(flat(1, (255, 255, 255), 256), layer))
-    assert color[0, 0, 0] == pytest.approx(1 - 128 / 255, abs=1e-6)
+    return layer
+
+
+def test_a_multiply_layer_takes_one_less_too():
+    _color, _shape, alpha = composite(group_of(multiply_paper()))
+    assert alpha[0, 0, 0] == pytest.approx(178 / 255, abs=1e-6)
+    color, _shape, _alpha = composite(
+        group_of(flat(1, (255, 255, 255), 256), multiply_paper())
+    )
+    assert np.floor(color[0, 0, 2] * 255 + 0.5) == 215
 
 
 def test_an_unknown_blend_mode_draws_as_normal_with_its_opacity():
