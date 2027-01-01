@@ -135,7 +135,8 @@ class Motion:
 
 @dataclasses.dataclass(frozen=True)
 class CameraView:
-    """A 2D camera folder inside another one's (``nested_cameras``): CSP draws
+    """A 2D camera folder inside another one's (``nested_cameras``), its
+    ``Camera2DApplyTransform`` on (``applies_transform``): CSP draws
     what it holds as the inner camera frames it, put where the outer camera
     frames: through ``outer · inner⁻¹``, each camera's transform being its
     keyframes' (``canvas_matrix``). One camera alone moves nothing (its frame
@@ -249,8 +250,9 @@ def layer_motions(
 def nested_cameras(
     dfs: Dict[str, pd.DataFrame], clip_data: dict, timeline: Timeline
 ) -> Dict[int, CameraView]:
-    """The view of each 2D camera folder inside another one's, through the
-    nearest camera folder above it (``CameraView``)."""
+    """The view of each 2D camera folder inside another one's that applies
+    its transform (``applies_transform``), through the nearest camera folder
+    above it (``CameraView``)."""
     layers = dfs["Layer"]
     rows = {
         int(row["MainId"]): row
@@ -265,6 +267,8 @@ def nested_cameras(
     parent = layer_parents(layers)
     views: Dict[int, CameraView] = {}
     for camera in rows:
+        if not applies_transform(rows[camera]):
+            continue
         outer = parent.get(camera)
         while outer is not None and outer not in rows:
             outer = parent.get(outer)
@@ -278,6 +282,14 @@ def nested_cameras(
         except Exception as e:  # drawn unmoved, and reported
             logger.debug("Camera %s: view not read: %r", camera, e)
     return views
+
+
+def applies_transform(row) -> bool:
+    """A 2D camera folder whose ``Camera2DApplyTransform`` is on: CSP draws
+    what it holds through its view when it is inside another camera's folder
+    (``CameraView``). With it off, CSP draws it unmoved, as a camera alone."""
+    flag = row.get("Camera2DApplyTransform")
+    return bool(pd.notna(flag) and flag)
 
 
 def layer_parents(layers: pd.DataFrame) -> Dict[int, int]:
