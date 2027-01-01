@@ -40,9 +40,9 @@ def leaf_raster(layer) -> Optional[np.ndarray]:
 
 
 def leaf_hsl(layer) -> Optional[Tuple[int, int, int]]:
-    """The (hue, saturation, lightness) of an HSL correction layer clipped
-    onto the layer below (clip_tools.adjustment_layers); None for any other
-    layer, and for one whose mask is on but not drawn (``leaf_mask``)."""
+    """The (hue, saturation, lightness) of an HSL correction layer
+    (clip_tools.adjustment_layers); None for any other layer, and for one
+    whose mask is on but not drawn (``leaf_mask``)."""
     raster = getattr(layer, "_raster", None)
     entry = raster.get(layer.layer_id) if raster is not None else None
     if getattr(entry, "type", None) != "adjustment":

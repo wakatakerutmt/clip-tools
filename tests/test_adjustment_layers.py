@@ -80,14 +80,12 @@ def layer_rows(**columns):
     [
         ({}, None, True),
         ({"LayerType": 4096}, None, True),  # no mask
-        ({"LayerClip": 0}, None, False),  # corrects everything below: not drawn
+        ({"LayerClip": 0}, None, True),  # corrects everything below it (#274)
         ({"FilterLayerInfo": info(30, 0, 0, kind=3)}, None, False),
         ({}, {6}, False),
     ],
 )
-def test_only_an_hsl_correction_clipped_onto_the_layer_below_is_drawn(
-    columns, touched, drawn
-):
+def test_only_an_hsl_correction_is_drawn(columns, touched, drawn):
     raster: dict = {}
     add_adjustment_layers(raster, layer_rows(**columns), touched)
     assert (5 in raster) == drawn
@@ -225,6 +223,45 @@ def test_a_correction_whose_mask_is_not_drawn_where_it_lies_is_left_out():
     assert [f.layer_id for f in found] == [2]
 
 
+def blue_square():
+    image = np.zeros((*CANVAS, 4), np.uint8)
+    image[0:5, 0:5] = (0, 0, 255, 255)
+    return leaf(3, image)
+
+
+def test_a_correction_not_clipped_corrects_everything_under_it_in_its_folder():
+    root = folder(red_square(), blue_square(), correction(2, (120, 0, 0), clip=0))
+    with collect_unsupported() as found:
+        color, _s, alpha = composite(root)
+    assert found == []
+    assert color[10, 10].tolist() == pytest.approx([0.0, 1.0, 0.0], abs=1e-6)
+    assert color[2, 2].tolist() == pytest.approx([1.0, 0.0, 0.0], abs=1e-6)
+    assert alpha[10, 10, 0] == pytest.approx(153 / 255, abs=1e-6)
+    assert alpha[0, 0, 0] == 1.0 and alpha[0, 10, 0] == 0.0
+
+
+def test_a_correction_not_clipped_shows_through_its_mask_and_its_opacity():
+    mask = np.zeros(CANVAS, np.uint8)
+    mask[:, 10:] = 255
+    c = correction(2, (0, 0, -100), clip=0, mask=mask, opacity=129)
+    color, _s, _a = composite(folder(red_square(alpha=255), c))
+    assert color[10, 6].tolist() == pytest.approx([1.0, 0.0, 0.0], abs=1e-6)
+    assert color[10, 12, 0] == pytest.approx(1 - 128 / 255, abs=1e-6)
+
+
+@pytest.mark.parametrize("blend, reported", [(0, False), (30, True)])
+def test_a_correction_in_a_folder_leaves_what_is_under_the_folder(blend, reported):
+    # in a pass-through folder CSP would correct it: not drawn, reported
+    inner = folder(correction(2, (120, 0, 0), clip=0))
+    inner.layer_id = 101
+    inner._raster = dict(inner._children[0]._raster)
+    inner.metadata.layer_composite = blend
+    with collect_unsupported() as found:
+        color, _s, _a = composite(folder(red_square(alpha=255), inner))
+    assert color[10, 10].tolist() == pytest.approx([1.0, 0.0, 0.0], abs=1e-6)
+    assert [f.layer_id for f in found] == ([2] if reported else [])
+
+
 def test_a_feature_found_later_for_a_layer_already_reported_is_added():
     layer = types.SimpleNamespace(layer_id=7, name="correction 7")
     with collect_unsupported() as found:
@@ -233,3 +270,12 @@ def test_a_feature_found_later_for_a_layer_already_reported_is_added():
         warn_unsupported(layer, also=(Feature.ADJUSTMENT_LAYER,))
     assert len(found) == 1
     assert found[0].features == [Feature.LAYER_MASK, Feature.ADJUSTMENT_LAYER]
+
+
+def test_a_layer_clipped_onto_a_correction_not_clipped_is_reported():
+    # how CSP clips onto a correction is not checked: not drawn, reported
+    clipped = leaf(3, np.zeros((*CANVAS, 4), np.uint8))
+    clipped.metadata.layer_clip = 1
+    with collect_unsupported() as found:
+        composite(folder(red_square(), correction(2, (120, 0, 0), clip=0), clipped))
+    assert [f.layer_id for f in found] == [3]

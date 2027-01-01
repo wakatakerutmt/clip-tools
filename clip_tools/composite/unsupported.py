@@ -115,9 +115,9 @@ def _is_3d(layer) -> bool:
 
 
 def _is_adjustment(layer) -> bool:
-    """A colour-correction layer (トーンカーブ etc.), but an HSL one clipped
-    onto the layer below (clip_tools.adjustment_layers): the compositor draws
-    that in a clipping chain, and warns itself when it cannot."""
+    """A colour-correction layer (トーンカーブ etc.), but an HSL one
+    (clip_tools.adjustment_layers): the compositor draws that, and warns
+    itself when it cannot (a clipped one off a clipping chain)."""
     return (
         _layer_kind(getattr(layer, "metadata", None)) == LayerKind.FILTER
         and leaf_hsl(layer) is None
