@@ -108,3 +108,36 @@ def test_a_normal_or_pass_through_folder_takes_one_less(blend):
     inner.metadata.layer_composite = blend
     color, _shape, _alpha = composite(group_of(flat(1, (255, 255, 255), 256), inner))
     assert color[0, 0, 0] == pytest.approx(1 - 127 / 255, abs=1e-6)
+
+
+def pass_through_over(child_keyframes, opacity):
+    inner = group_of(flat(2, (0, 0, 0), 256))
+    inner.layer_id = 3
+    inner.metadata.layer_composite = 30
+    inner.metadata.layer_opacity = opacity
+    inner._children[0].metadata.timeline_layer_keyframe_enabled = child_keyframes
+    color, _shape, _alpha = composite(group_of(flat(1, (255, 255, 255), 256), inner))
+    return color[0, 0, 0]
+
+
+@pytest.mark.parametrize("opacity, drawn", [(60, 60), (113, 113), (200, 199)])
+def test_a_pass_through_folder_over_keyframed_layers_rounds_to_255(opacity, drawn):
+    """CSP's export of a pass-through folder holding a 2D camera (#288)."""
+    assert pass_through_over(1.0, opacity) == pytest.approx(1 - drawn / 255, abs=1e-6)
+
+
+def test_a_pass_through_folder_over_layers_without_keyframes_takes_one_less():
+    # measured in CSP: 95 drawn as 94 over a folder without keyframes (#288)
+    assert pass_through_over(None, 95) == pytest.approx(1 - 94 / 255, abs=1e-6)
+    assert pass_through_over(0.0, 95) == pytest.approx(1 - 94 / 255, abs=1e-6)
+
+
+def test_hidden_layers_without_keyframes_do_not_count():
+    inner = group_of(flat(2, (0, 0, 0), 256), flat(4, (0, 0, 0), 256))
+    inner.layer_id = 3
+    inner.metadata.layer_composite = 30
+    inner.metadata.layer_opacity = 113
+    inner._children[0].metadata.timeline_layer_keyframe_enabled = 1.0
+    inner._children[1].visible = False
+    color, _shape, _alpha = composite(group_of(flat(1, (255, 255, 255), 256), inner))
+    assert color[0, 0, 0] == pytest.approx(1 - 113 / 255, abs=1e-6)

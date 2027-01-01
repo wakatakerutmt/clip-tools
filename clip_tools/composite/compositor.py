@@ -847,8 +847,14 @@ class Compositor:
         paper on a transparent canvas matched it too, and the other blend
         modes drawn this way came closer to CSP's export in every changed
         image (#273). ``ClipLayer.opacity`` keeps /256, the stored scale.
+        A pass-through folder over keyframed layers takes another alpha
+        (``_opacity_over_keyframes``).
         """
-        raw = _stored_opacity(layer) - 1
+        stored = _stored_opacity(layer)
+        if _opacity_over_keyframes(layer, self.is_shown):
+            raw = int(stored * 255 / 256 + 0.5)
+        else:
+            raw = stored - 1
         return 1.0, min(max(raw, 0), 255) / 255.0
 
     # ---- Porter-Duff + blend merge ------------------------------------
@@ -1044,6 +1050,22 @@ def _union_box(a: Box, b: Box) -> Box:
 def _layer_clip_flag(layer) -> int:
     """CSP's "下のレイヤーでクリッピング" bit. 0 = normal, 1 = clipped."""
     return int(getattr(layer.metadata, "layer_clip", 0) or 0)
+
+
+def _opacity_over_keyframes(layer, is_shown) -> bool:
+    """Whether CSP draws ``layer``'s opacity as the 8-bit alpha
+    ``round(LayerOpacity × 255 / 256)`` instead of ``LayerOpacity - 1``: a
+    pass-through folder whose shown layers all have keyframes (a folder
+    holding a 2D camera). Measured with CSP's own export of such a folder at
+    60 / 113 / 200 (drawn at 60 / 113 / 199 over 255, against the same folder
+    at 256); a pass-through folder over a folder without keyframes drew 95
+    as 94 (#288)."""
+    if not is_group(layer) or _blend_mode(layer) != LayerComposite.PASS_THROUGH:
+        return False
+    children = [c for c in getattr(layer, "_children", None) or [] if is_shown(c)]
+    return bool(children) and all(
+        flag_on(child.metadata, "timeline_layer_keyframe_enabled") for child in children
+    )
 
 
 def _stored_opacity(layer) -> int:
