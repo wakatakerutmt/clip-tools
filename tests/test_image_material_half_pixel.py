@@ -23,16 +23,17 @@ W, H = 6, 4  # the stored image
 CANVAS = (8, 14)
 
 
-def info_blob(move):
-    """``ResizableImageInfo`` of a W x H image moved by ``move``, as CSP
+def info_blob(move, size=(W, H), origin=None, offset=None):
+    """``ResizableImageInfo`` of an image of ``size`` moved by ``move``, as CSP
     writes it: the middle (``origin``) lands at ``offset``."""
-    origin = (W / 2, H / 2)
-    offset = (origin[0] + move[0], origin[1] + move[1])
-    head = struct.pack(">II4I2I2I", 120, 0, 0, 0, 0, 0, 0, 0, W, H)
+    w, h = size
+    origin = origin or (w / 2, h / 2)
+    offset = offset or (origin[0] + move[0], origin[1] + move[1])
+    head = struct.pack(">II4I2I2I", 120, 0, 0, 0, 0, 0, 0, 0, w, h)
     transform = struct.pack(">7d", 1.0, 1.0, 0.0, *offset, *origin)
     middle = struct.pack(">4I2I", 0, 0, 0, 0, 0, 0)
     dx, dy = move
-    corners = [(dx, dy), (W + dx, dy), (dx, H + dy), (W + dx, H + dy)]
+    corners = [(dx, dy), (w + dx, dy), (dx, h + dy), (w + dx, h + dy)]
     return head + transform + middle + struct.pack(">8d", *np.ravel(corners))
 
 
@@ -45,9 +46,12 @@ def stripes():
     return rgba
 
 
-def moved(move, offset=(0, 0)):
-    layer = material(stripes(), [(0, 0)] * 4, offset=offset, canvas=CANVAS)
-    layer.metadata.resizable_image_info = info_blob(move)
+def moved(move, offset=(0, 0), rgba=None, origin=None, centre=None):
+    """A material moved by ``move``; ``offset`` is the layer's own offset."""
+    rgba = stripes() if rgba is None else rgba
+    layer = material(rgba, [(0, 0)] * 4, offset=offset, canvas=CANVAS)
+    blob = info_blob(move, rgba.shape[1::-1], origin=origin, offset=centre)
+    layer.metadata.resizable_image_info = blob
     return layer
 
 
@@ -65,6 +69,26 @@ def test_moved_backwards_draws_the_pixel_at_the_centre_twice():
     rows = image_material_half_pixel(moved((2.0, -0.5)))[1]
     # the middle (y = 2) lands at 1.5: rows 0 and 1 from rows 1 and 1
     assert rows[:4].tolist() == [1, 1, 2, 3]
+
+
+def test_an_odd_width_splits_at_the_first_pixel_past_the_centre():
+    # 5 wide, middle 2.5 moved by -1.5 lands at 1.0 (a pixel edge): pixel 0
+    # rounds down, pixels 1.. round up, so source pixel 2 is drawn twice
+    columns, _ = image_material_half_pixel(moved((-1.5, 0.0), rgba=stripes()[:, :5]))
+    assert columns[:4].tolist() == [2, 2, 3, 4]
+
+
+def test_a_centre_stored_a_hair_off_the_half_pixel_splits_at_the_same_place():
+    columns, _ = image_material_half_pixel(
+        moved((-1.5, 2.0), centre=(1.5 + 1e-10, 4.0))
+    )
+    assert columns[:5].tolist() == [2, 2, 3, 4, 5]
+
+
+def test_a_moved_pivot_is_placed_as_before():
+    # not checked against CSP
+    layer = moved((-1.5, 2.0), origin=(2.0, 2.0), centre=(0.5, 4.0))
+    assert image_material_half_pixel(layer) is None
 
 
 @pytest.mark.parametrize("move", [(2.0, 1.0), (1.25, 0.0), (0.5, 0.3)])
