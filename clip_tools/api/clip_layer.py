@@ -14,6 +14,7 @@ from clip_tools.constants import (
     DEBUG,
     LayerComposite,
     LayerFolderBit,
+    LayerKind,
     LayerVisibilityBit,
 )
 from clip_tools.structs import (
@@ -181,8 +182,13 @@ class ClipLayer:
                 # row. Drop it (don't report a phantom child) and stop
                 # the walk rather than looping forever.
                 break
-            result.append(current)
-            current = int(self._record.loc[idx]["LayerNextIndex"])
+            row = self._record.loc[idx]
+            # Light-table entries share the chain but are not layers of the
+            # canvas (``LayerKind.LIGHT_TABLE``; bit 1 is the layer-mask bit).
+            kind = row.get("LayerType", 0)
+            if pd.isna(kind) or int(kind) & ~2 != LayerKind.LIGHT_TABLE:
+                result.append(current)
+            current = int(row["LayerNextIndex"])
         return result
 
     @property

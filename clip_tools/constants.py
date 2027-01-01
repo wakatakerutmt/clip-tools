@@ -88,6 +88,11 @@ class LayerKind(enum.IntEnum):
     PAPER = 1584  # paper layer (one per canvas)
     FILTER = 4096  # adjustment / filter layer
     FILTER_MASKED = 4098
+    # A light-table entry (#298): a layer registered to cels' light tables
+    # (their ``LightTableInfo`` names it as ``referlayerid``). CSP keeps it in
+    # the canvas root's chain but shows it only in the light table, not in the
+    # layer stack, and never draws it in an export, visible or not.
+    LIGHT_TABLE = 10016
 
 
 class FilterLayerKind(enum.IntEnum):
