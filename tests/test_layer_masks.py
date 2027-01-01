@@ -83,17 +83,22 @@ def test_an_untouched_layers_mask_is_not_read():
 
 @pytest.mark.parametrize(
     "tables",
-    [{"visibility": 1}, {"mask_x": 4, "baked": 10}, {"folder": 1}],
-    ids=["mask off", "moved on an image with its offsets baked in", "folder"],
+    [{"visibility": 1}, {"mask_x": 4, "baked": 10}],
+    ids=["mask off", "moved on an image with its offsets baked in"],
 )
 def test_a_mask_that_is_not_drawn_is_not_read(tables):
-    folder = tables.pop("folder", 0)
     baked = tables.pop("baked", None)
     dfs, clip_data = mask_tables(**tables)
-    dfs["Layer"]["LayerFolder"] = folder
     dfs["Layer"]["DrawToRenderOffscreenType"] = baked
     assert layer_masks(clip_data, dfs) == {}
     assert "extrnlidMASK" not in clip_data
+
+
+def test_a_folders_mask_is_read():
+    # drawn on the folder by the compositor (folder_mask, #273)
+    dfs, clip_data = mask_tables()
+    dfs["Layer"]["LayerFolder"] = 1
+    assert list(layer_masks(clip_data, dfs)) == [7]
 
 
 def test_a_mask_with_no_blocks_named_is_skipped():
@@ -111,8 +116,8 @@ def leaf_raster(kind="raster"):
     return {7: LayerEntry(type=kind, image=np.zeros((H, W, 4), np.uint8))}
 
 
-@pytest.mark.parametrize("kind", ["raster", "vector", "text", "gradient"])
-def test_a_mask_that_is_on_goes_on_its_leaf(kind):
+@pytest.mark.parametrize("kind", ["raster", "vector", "text", "gradient", "group"])
+def test_a_mask_that_is_on_goes_on_its_leaf_or_folder(kind):
     dfs, _ = mask_tables()
     raster = leaf_raster(kind)
     plane = np.full((H, W), 255, np.uint8)
@@ -124,11 +129,7 @@ def test_a_mask_that_is_on_goes_on_its_leaf(kind):
     ("tables", "raster", "plane_size"),
     [
         ({"visibility": 1}, leaf_raster(), (H, W)),  # bit 1 cleared: off
-        (
-            {},
-            {7: LayerEntry(type="group", image=np.zeros((H, W, 4), np.uint8))},
-            (H, W),
-        ),
+        ({}, leaf_raster("mipmap"), (H, W)),  # neither a leaf nor a folder
         ({}, {}, (H, W)),  # nothing drawn
     ],
 )
@@ -255,6 +256,66 @@ def test_the_compositor_draws_a_leaf_through_its_mask(boxed):
     expected[2, 2] = 0.2
     assert np.allclose(alpha, expected)
     assert np.allclose(src.shape, src.alpha)
+
+
+def masked_folder(mask, blend=0):
+    """Root > folder 3 (its mask ``mask``, blend mode ``blend``) > an opaque
+    leaf 7 covering the canvas."""
+    leaf = masked_leaf(None)
+    leaf._raster[3] = LayerEntry(type="group", image=None, mask=mask)
+    folder = types.SimpleNamespace(
+        layer_id=3,
+        name="F",
+        visible=True,
+        metadata=types.SimpleNamespace(
+            layer_folder=1, layer_clip=0, layer_composite=blend, layer_opacity=256
+        ),
+        bbox=(0, 0, W, H),
+        _children=[leaf],
+        _raster=leaf._raster,
+        _canvas_size=(H, W),
+    )
+    return types.SimpleNamespace(
+        layer_id=0,
+        name="root",
+        visible=True,
+        metadata=types.SimpleNamespace(
+            layer_folder=1, layer_clip=0, layer_composite=0, layer_opacity=256
+        ),
+        _children=[folder],
+        _canvas_size=(H, W),
+    )
+
+
+def folder_mask_plane():
+    mask = np.zeros((H, W), np.uint8)
+    mask[:, :2] = 255
+    mask[2, 3] = 51
+    return mask
+
+
+def test_a_folders_mask_hides_what_its_layers_drew():
+    from clip_tools.composite.compositor import composite
+
+    _, _, alpha = composite(masked_folder(folder_mask_plane()))
+    assert np.allclose(alpha[..., 0], folder_mask_plane() / 255.0)
+
+
+@pytest.mark.parametrize(
+    "blend, edged", [(30, False), (0, True)], ids=["pass-through", "border"]
+)
+def test_a_folders_mask_not_compared_with_csp_is_left_out(monkeypatch, blend, edged):
+    from clip_tools.composite import leaf as leaf_module
+    from clip_tools.composite.compositor import composite
+    from clip_tools.composite.leaf import folder_mask
+
+    if edged:
+        monkeypatch.setattr(leaf_module, "edge_effect", lambda layer: object())
+    root = masked_folder(folder_mask_plane(), blend=blend)
+    assert folder_mask(root._children[0]) is None
+    if not edged:  # a bordered folder draws its border (no edge blob here)
+        _, _, alpha = composite(root)
+        assert np.allclose(alpha, 1.0)
 
 
 def test_the_mask_hides_the_border_too(monkeypatch):

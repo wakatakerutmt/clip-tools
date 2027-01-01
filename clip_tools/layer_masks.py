@@ -6,18 +6,25 @@ content, and CSP hides the layer where no block is stored (compared with
 CSP's export, #221). The mask is on while bit 1 of ``LayerVisibility`` is set:
 with it cleared, CSP draws the layer whole.
 
-Only a leaf's mask is drawn. The mask plane's top-left is on the canvas at
-the sum of the layer's offset (``LayerOffset*``), the mask's
-(``LayerMaskOffset*``) and the mask offscreen's (``LayerMaskOffscrOffset*``),
-and CSP hides the layer where the plane does not reach (compared with CSP's
-export of a mask left where it was when its image moved, of one moved on the
-canvas, and of one moved only in its offscreen, #241). That is drawn on a
-layer whose offscreen is not refreshed (``DrawToRenderOffscreenType``
-empty), and on any layer with no offset but the mask offscreen's. A folder's
-mask, a mask with offsets on a refreshed layer (its image is placed by its
-offsets as well, ClipLayer.bbox #264, but no such mask has been compared with
-CSP), and a mask that shows the layer where no block is stored (white init
-colour) that does not cover the canvas stay unsupported.
+A leaf's mask is drawn, and a folder's that is merged as one image (not
+pass-through), has no フチ and is not moved by keyframes: it hides what the
+folder's layers drew, as a leaf's hides its pixels (compared with CSP's
+export, #273; ``clip_tools.composite.leaf.folder_mask``).
+
+The mask plane's top-left is on the canvas at the sum of the layer's offset
+(``LayerOffset*``), the mask's (``LayerMaskOffset*``) and the mask
+offscreen's (``LayerMaskOffscrOffset*``), and CSP hides the layer where the
+plane does not reach (compared with CSP's export of a mask left where it was
+when its image moved, of one moved on the canvas, and of one moved only in
+its offscreen, #241). That is drawn on a layer whose offscreen is not
+refreshed (``DrawToRenderOffscreenType`` empty), and on any layer with no
+offset but the mask offscreen's.
+
+Unsupported: a mask with offsets on a refreshed layer (its image is placed
+by its offsets as well, ClipLayer.bbox #264, but no such mask has been
+compared with CSP), a pass-through, bordered or moved folder's mask, and a
+mask that shows the layer where no block is stored (white init colour) that
+does not cover the canvas.
 """
 
 from __future__ import annotations
@@ -29,15 +36,16 @@ from typing import Dict, Iterable, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from clip_tools.constants import LayerFolderBit, LayerVisibilityBit
+from clip_tools.constants import LayerVisibilityBit
 from clip_tools.processing import mipmap_offscreen_ids
 from clip_tools.structs.layer_blocks import process_layer_blocks, shows_unstored
 from clip_tools.text_render import cell
 
 logger = logging.getLogger(__name__)
 
-# the kinds of LayerEntry the compositor draws as a leaf (leaf_raster)
-_LEAF_TYPES = ("raster", "vector", "text", "gradient", "adjustment")
+# the kinds of LayerEntry the compositor draws as a leaf (leaf_raster), and
+# a folder's (folder_mask)
+_MASKED_TYPES = ("raster", "vector", "text", "gradient", "adjustment", "group")
 
 
 def _placed(row) -> bool:
@@ -58,13 +66,11 @@ def _origin(row) -> Tuple[int, int]:
 
 
 def _drawn(row) -> bool:
-    """Whether the mask of the Layer ``row`` is drawn: it is on, on a leaf,
-    and placed as compared with CSP (``_placed``)."""
-    return (
-        bool(int(cell(row, "LayerVisibility", 0)) & LayerVisibilityBit.MASK_ON)
-        and not int(cell(row, "LayerFolder", 0)) & LayerFolderBit.IS_FOLDER
-        and _placed(row)
-    )
+    """Whether the mask of the Layer ``row`` is read: it is on and placed
+    as compared with CSP (``_placed``)."""
+    return bool(
+        int(cell(row, "LayerVisibility", 0)) & LayerVisibilityBit.MASK_ON
+    ) and _placed(row)
 
 
 def _on_canvas(
@@ -98,7 +104,7 @@ def layer_masks(
     canvas_size: Optional[Tuple[int, int]] = None,
 ) -> Dict[int, np.ndarray]:
     """The plane (uint8, the size its offscreen gives) of each mask that is
-    drawn (on, on a leaf, not moved on the canvas), by layer id. Takes every mask's
+    drawn (on, not moved on the canvas), by layer id. Takes every mask's
     blocks out of ``clip_data``, drawn or not: nothing else reads them.
     Layers outside ``touched_layer_ids`` (when given) are skipped, and, with
     ``canvas_size``, a mask that shows the layer where no block is stored and
@@ -147,12 +153,17 @@ def attach_masks(
     layer_df: pd.DataFrame,
     canvas_size: Tuple[int, int],
 ) -> None:
-    """Set each mask that is drawn (``_drawn``) on its leaf's image in
-    ``raster`` (layer id → LayerEntry), placed on the canvas (``_origin``)."""
+    """Set each mask that is drawn (``_drawn``) on its leaf's or folder's
+    entry in ``raster`` (layer id → LayerEntry), placed on the canvas
+    (``_origin``)."""
     rows = layer_df.set_index("MainId")
     for layer_id, plane in masks.items():
         entry = raster.get(layer_id)
-        if entry is None or entry.type not in _LEAF_TYPES or layer_id not in rows.index:
+        if (
+            entry is None
+            or entry.type not in _MASKED_TYPES
+            or layer_id not in rows.index
+        ):
             continue
         row = rows.loc[layer_id]
         if not _drawn(row):
