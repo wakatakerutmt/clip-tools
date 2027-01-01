@@ -205,3 +205,53 @@ def image_material_transform(layer) -> Optional[np.ndarray]:
         ]
     )
     return to_canvas @ corners @ to_corner
+
+
+def _half_pixel_index(n: int, shift: float, centre: float) -> np.ndarray:
+    """The source index of each of ``n`` canvas pixels on one axis, for an
+    image moved by ``shift`` (a whole or half number of pixels)."""
+    canvas = np.arange(n)
+    if shift == np.floor(shift):
+        return canvas - int(shift)
+    # Moved forwards, CSP rounds the move up. Moved backwards, it rounds it
+    # down before the centre and up from the first pixel whose centre is at
+    # or past it, so one source pixel is drawn twice (#293). Checked on images
+    # of odd and of even size.
+    up = int(np.ceil(shift))
+    if shift > 0:
+        return canvas - up
+    return canvas - np.where(canvas + 0.5 >= centre, up, up - 1)
+
+
+def image_material_half_pixel(layer) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """For an image material moved by a half pixel (not resized or turned):
+    the source column of each canvas column and the source row of each
+    canvas row, as CSP places it (#293). CSP draws it without blending:
+    checked against its export over 11 moves of either sign on either axis,
+    all on layers with no offset of their own and with the pivot in the
+    material's middle. The centre is where the middle lands
+    (ResizableImageInfo's offset). None for any other image material, placed
+    by ``image_material_transform``."""
+    meta = layer.metadata
+    if meta.layer_offset_x or meta.layer_offset_y:
+        return None  # not checked against CSP
+    matrix = image_material_transform(layer)
+    if matrix is None or not np.allclose(matrix[:2, :2], np.eye(2), rtol=0, atol=1e-9):
+        return None
+    twice = matrix[:2, 2] * 2
+    if not np.allclose(twice, np.round(twice), rtol=0, atol=1e-9):
+        return None
+    shifts = np.round(twice) / 2
+    if np.all(shifts == np.floor(shifts)):
+        return None
+    info = process_resizable_image_attributes(meta.resizable_image_info)
+    middle = (info.original_width / 2, info.original_height / 2)
+    if not np.allclose((info.origin_x, info.origin_y), middle, rtol=0, atol=1e-6):
+        return None  # a moved pivot: not checked against CSP
+    # The centre on the half-pixel grid, as the move is
+    centre = np.round(np.array([info.offset_x, info.offset_y]) * 2) / 2
+    h_c, w_c = layer._canvas_size
+    return (
+        _half_pixel_index(w_c, shifts[0], centre[0]),
+        _half_pixel_index(h_c, shifts[1], centre[1]),
+    )

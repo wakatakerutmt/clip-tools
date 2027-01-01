@@ -78,6 +78,20 @@ def warp_raster_on_canvas(
     return out
 
 
+def index_raster_on_canvas(arr: np.ndarray, columns, rows) -> np.ndarray:
+    """An RGBA uint8 raster on the canvas, each canvas pixel taken from the
+    raster's pixel at ``(rows[y], columns[x])`` (transparent where that is
+    off the raster), as float32 in [0, 1]."""
+    columns, rows = np.asarray(columns), np.asarray(rows)
+    out = np.zeros((len(rows), len(columns), 4), dtype=np.float32)
+    x_in = (columns >= 0) & (columns < arr.shape[1])
+    y_in = (rows >= 0) & (rows < arr.shape[0])
+    if x_in.any() and y_in.any():
+        picked = arr[np.ix_(rows[y_in], columns[x_in])]
+        out[np.ix_(y_in, x_in)] = picked.astype(np.float32) / 255.0
+    return out
+
+
 def move_raster_on_canvas(arr: np.ndarray, canvas_size, offset) -> np.ndarray:
     """Like ``place_raster_on_canvas`` for an RGBA uint8 raster at a
     fractional ``offset``: bilinear, on premultiplied colour (cv2 rounds the
