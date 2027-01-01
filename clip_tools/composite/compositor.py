@@ -109,6 +109,23 @@ _BOXED_BLENDS = frozenset(
 )
 
 
+def _blend_func(blend_mode: LayerComposite, alpha: np.ndarray) -> Callable:
+    """The blend function of ``blend_mode`` for a source of ``alpha``.
+
+    CSP's 覆い焼き（発光） (GLOW_DODGE) dodges by the source colour times its
+    alpha and does not mix the result by that alpha. Returned in the form the
+    merge mixes by ``alpha``, so that the mix gives ``color_dodge(Cb, Cs * alpha)``
+    back. Checked in CSP on an opaque backdrop (clip-tools #295)."""
+    fn = BLEND_FUNC.get(blend_mode, normal)
+    if blend_mode != LayerComposite.GLOW_DODGE:
+        return fn
+
+    def glow_dodge(cb: np.ndarray, cs: np.ndarray) -> np.ndarray:
+        return cb + (fn(cb, cs * alpha) - cb) / np.maximum(alpha, 1e-6)
+
+    return glow_dodge
+
+
 class Plane(NamedTuple):
     """An (h, w, c) array covering ``box`` of the viewport; transparent
     (zero) outside it. A source covers only where its layer draws, so the
@@ -487,7 +504,7 @@ class Compositor:
                 c = Plane(clipped_src.color, clipped_src.box).within(box)
                 a = Plane(clipped_src.alpha, clipped_src.box).within(box)
                 a = a * self._get_const(layer)[1]
-                blend_fn = BLEND_FUNC[_blend_mode(layer)]
+                blend_fn = _blend_func(_blend_mode(layer), a)
                 color = color * (1.0 - a) + blend_fn(color, c) * a
         # A base stored at 255 draws at 254/255, as it does with nothing
         # clipped on it (#227).
@@ -948,7 +965,7 @@ class Compositor:
         alpha_b = alpha_0 if knockout else alpha_previous
         color_b = self._color_0[at] if knockout else color_s
 
-        blend_fn = BLEND_FUNC.get(blend_mode, normal)
+        blend_fn = _blend_func(blend_mode, alpha)
         color_t = (shape - alpha) * alpha_b * color_b + alpha * (
             (1.0 - alpha_b) * color + alpha_b * blend_fn(color_b, color)
         )
