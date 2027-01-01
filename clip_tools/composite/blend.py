@@ -294,7 +294,8 @@ BLEND_FUNC = {
     LayerComposite.SCREEN: screen,
     LayerComposite.COLOR_DODGE: color_dodge,
     # CSP-specific GLOW_DODGE / ADD_GLOW: closest standard Photoshop match.
-    # Bit-exact parity for these is a separate follow-up (see clip-tools#17).
+    # GLOW_DODGE dodges by the source colour times its alpha; the compositor
+    # wraps this entry for it (compositor._blend_func, #295). ADD_GLOW: #17.
     LayerComposite.GLOW_DODGE: color_dodge,
     LayerComposite.ADD: linear_dodge,
     LayerComposite.ADD_GLOW: linear_dodge,
