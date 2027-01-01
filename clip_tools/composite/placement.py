@@ -218,3 +218,9 @@ def crop_to_viewport(arr: np.ndarray, viewport: Viewport) -> np.ndarray:
 def translate(x: float, y: float) -> np.ndarray:
     """A 3 x 3 matrix moving pixel indices by (``x``, ``y``)."""
     return np.array([[1.0, 0.0, x], [0.0, 1.0, y], [0.0, 0.0, 1.0]])
+
+
+def linear_scale(matrix: np.ndarray) -> float:
+    """How much ``matrix`` (3 x 3) enlarges lengths: the square root of its
+    area scale, so a stretch along one axis counts by its mean."""
+    return float(np.sqrt(abs(np.linalg.det(matrix[:2, :2]))))

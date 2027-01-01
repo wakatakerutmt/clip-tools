@@ -45,6 +45,7 @@ from clip_tools.composite.leaf import (
 from clip_tools.composite.placement import (
     Viewport,
     crop_to_viewport,
+    linear_scale,
     move_raster_on_canvas,
     place_raster_on_canvas,
     place_raster_through,
@@ -174,10 +175,13 @@ def _run(
     force: bool,
     as_layer: bool,
     nested: bool = False,
+    view_scale: float = 1.0,
 ) -> "Compositor":
     """Composite ``group``'s children and return the Compositor holding the
     result. ``nested`` is for a folder drawn inside another composite, whose
-    result is only read where its children drew (``Compositor.source``)."""
+    result is only read where its children drew (``Compositor.source``).
+    ``view_scale`` is how much the folders that hold ``group`` enlarge it on
+    the way to the canvas (``Compositor._view_scale``)."""
     if viewport is None:
         h, w = group._canvas_size  # (H, W)
         viewport = (0, 0, int(w), int(h))
@@ -208,6 +212,7 @@ def _run(
         layer_filter=layer_filter,
         force=force,
         nested=nested,
+        view_scale=view_scale,
     )
     target = group._children if (is_group(group) and not as_layer) else [group]
     # CSP clipping-group (「下のレイヤーでクリッピング」, layer_clip=1): a
@@ -311,8 +316,13 @@ class Compositor:
         layer_filter: Optional[LayerFilter] = None,
         force: bool = False,
         nested: bool = False,
+        view_scale: float = 1.0,
     ) -> None:
         self._viewport = viewport
+        # How much the folders moved by keyframes (a 2D camera) enlarge this
+        # composite on the way to the canvas: CSP lays a フチ that many
+        # canvas pixels wide, not that many of the folder's own.
+        self._view_scale = view_scale
         self._layer_filter = layer_filter
         self._force = force
         self._isolated = isolated
@@ -634,7 +644,7 @@ class Compositor:
             edge = edge_effect(layer)
             if edge is not None:
                 edge_cover = edge_cover_on_canvas(
-                    raster, layer, edge.width, self._viewport
+                    raster, layer, edge.width, self._viewport, self._view_scale
                 )
             if self._beyond(layer):
                 left, top, right, bottom = self._viewport
@@ -723,6 +733,7 @@ class Compositor:
             self._force,
             as_layer=False,
             nested=nested,
+            view_scale=self._view_scale,
         ).source()
         box = (box[0] + top, box[1] + left, box[2] + top, box[3] + left)
         if child_isolated:
@@ -745,7 +756,7 @@ class Compositor:
         drawn under the result, over the whole viewport. The layers are
         composited a border's reach past it, so a border reaches into the
         viewport from what they draw outside it."""
-        pad = edge_pad(group, edge.width)
+        pad = edge_pad(group, edge.width, self._view_scale)
         left, top, right, bottom = self._viewport
         color, shape, alpha = _run(
             group,
@@ -755,10 +766,13 @@ class Compositor:
             self._layer_filter,
             self._force,
             as_layer=False,
+            view_scale=self._view_scale,
         ).finish()
         # recoloured before the border goes under it, as a leaf's pixels are
         color = apply_layer_color(group, color)
-        color, shape, alpha = edge_folder(group, edge, color, shape, alpha)
+        color, shape, alpha = edge_folder(
+            group, edge, color, shape, alpha, self._view_scale
+        )
         at = np.s_[pad:-pad, pad:-pad]
         return Source(color[at], shape[at], alpha[at], self._full_box())
 
@@ -795,6 +809,7 @@ class Compositor:
             self._layer_filter,
             self._force,
             as_layer=False,
+            view_scale=self._view_scale * linear_scale(matrix),
         ).finish()
         to_view = translate(-left, -top) @ matrix @ translate(x0, y0)
         color, shape, alpha = warp_composite(color, shape, alpha, to_view, size)

@@ -304,3 +304,27 @@ def test_a_folders_border_reaches_a_viewport_from_pixels_past_it():
     # the folder's only pixels are left of the viewport x = 8..20
     _, _, alpha = composite(edged_folder(x=5, w=20), viewport=(8, 0, 20, 1))
     assert alpha[0, :2, 0].tolist() == [1.0, 0.5]  # x = 8, 9: 5's border
+
+
+def test_a_border_is_measured_in_canvas_pixels_when_the_canvas_shows_it_larger():
+    # a 2D camera zoomed in twice: 3 px + 1.5 px of reach on the canvas are
+    # 2.25 px of the layer's own, so the 4th canvas pixel is the 2nd own one
+    alpha = np.zeros((1, 20), np.float32)
+    alpha[0, 5] = 1.0
+    cover = edge_coverage(alpha, 3.0, view_scale=2.0)
+    assert cover[0, 2:9].tolist() == [0.0, 0.5, 1.0, 1.0, 1.0, 0.5, 0.0]
+    comp = Compositor((0, 0, 20, 1), None, None, isolated=True, view_scale=2.0)
+    _, _, alpha = comp._get_object(make_layer(effect_blob(), red_dot()))
+    assert alpha[0, 2:9, 0].tolist() == [0.0, 0.5, 1.0, 1.0, 1.0, 0.5, 0.0]
+
+
+def test_a_folders_border_is_measured_in_canvas_pixels_too():
+    from clip_tools.composite.compositor import _run
+
+    # enlarged twice: 2.25 of the folder's own pixels, the 4th at half
+    comp = _run(edged_folder(), None, None, None, None, False, False, view_scale=2.0)
+    _, _, alpha = comp.finish()
+    around = [0.5, 1.0, 1.0, 1.0, 0.5]
+    assert (
+        alpha[0, :, 0].tolist() == [0.0] * 3 + around + [0.0] * 5 + around + [0.0] * 2
+    )

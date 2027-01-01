@@ -330,7 +330,9 @@ def test_the_mask_hides_the_border_too(monkeypatch):
     monkeypatch.setattr(
         compositor,
         "edge_cover_on_canvas",
-        lambda raster, layer, width, viewport: np.ones((H, W, 1), np.float32),
+        lambda raster, layer, width, viewport, view_scale: np.ones(
+            (H, W, 1), np.float32
+        ),
     )
     layer = masked_leaf(np.zeros((H, W), np.uint8))
     layer._raster[7].image[..., 3] = 0  # only the border would show
