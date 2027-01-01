@@ -1509,3 +1509,35 @@ def test_aliased_stroke_sits_on_its_stored_path():
     cols = a[20:40].sum(0)
     centre = float((cols * (np.arange(cols.size) + 0.5)).sum() / cols.sum())
     assert centre == pytest.approx(50.5, abs=0.15)
+
+
+# ---------------------------------------------------------------------------
+# Soft discs harder than the thin tips: laid at CSP's spacing (#277)
+# ---------------------------------------------------------------------------
+
+
+def csp_spaced_brush(**kw):
+    return brush(hardness=0.6, flow_base=1.0, **kw)
+
+
+def test_a_soft_disc_line_at_a_small_interval_is_solid_at_the_stroke_opacity():
+    """CSP drew a solid line at IntervalBase 0.1 with flow 1.0 (hardness 0.6,
+    15 px): the center reaches the stroke opacity, without the 1.5 gain of
+    the build-up ceiling."""
+    a = render(csp_spaced_brush(interval_base=0.1), line(bsize=15.0, op=0.7))
+    assert a[:, 40:120].max(axis=0).min() == pytest.approx(0.7, abs=2 / 255)
+
+
+def test_a_soft_disc_line_at_interval_1_is_dotted():
+    """At IntervalBase 1.0 CSP lays one stamp every diameter: a dotted line."""
+    a = render(csp_spaced_brush(interval_base=1.0), line(bsize=15.0, y=30.5))
+    center = a[30, 20:140]
+    assert center.max() > 0.9
+    assert center.min() < 0.5 * center.max()
+
+
+def test_a_stroke_shorter_than_one_interval_draws_nothing():
+    """CSP lays no stamp at the start: a 2115 px airbrush stroke shorter than
+    its interval drew nothing."""
+    a = render(csp_spaced_brush(interval_base=0.5), line(x0=40, x1=50, bsize=40.0))
+    assert a.max() == 0.0

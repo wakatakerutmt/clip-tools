@@ -615,7 +615,10 @@ tip's falloff integrated along the line in radius units (2 at the center
 of a hard tip, ``1 + hardness`` for the linear soft falloff) and
 ``D = LINE_DENSITY × (1 - exp(-size / SIZE_PX))``. Re-converted lines fit
 flows 0.2 / 0.7 with one exponential; matching their ink needed D ≈ 1.1 /
-1.6 / 2.45 / 3.3 at 2 / 3 / 6 / 12 px."""
+1.6 / 2.45 / 3.3 at 2 / 3 / 6 / 12 px. Only the thin tips (hardness up
+to ``ACCUMULATING_SOFT_DISC_TIP_MAX_HARDNESS``) build up this way; harder
+soft discs are laid at CSP's own spacing (``render_vector_line_stamp``,
+#277)."""
 
 SOFT_DISC_DENSITY_SIZE_PX = 4.7
 """Stamp diameter (canvas px) over which ``SOFT_DISC_LINE_DENSITY`` ramps
