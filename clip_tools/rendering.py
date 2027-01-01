@@ -28,6 +28,7 @@ from clip_tools.brush_pattern import (
 from clip_tools.spray import render_spray_stroke
 from clip_tools.constants import ERASE_COMPOSITE_MODES
 from clip_tools.stamp import (
+    FIXED_INTERVAL_TYPE,
     ACCUMULATING_SOFT_DISC_TIP_MAX_HARDNESS,
     AUTO_INTERVAL_SIZE,
     HARD_DISC_STAMP_RATE,
@@ -642,7 +643,21 @@ def render_vector_line_stamp(
                 rotate_deg=brush.texture_rotate,
             ).astype(np.float32)
 
+        # Accumulating soft discs harder than the thin tips, of the fixed
+        # interval type, are laid as CSP lays them: one stamp of the full flow
+        # every ``diameter × IntervalBase`` and none at the start of the stroke
+        # (#277). CSP drew a dotted line at IntervalBase 1.0 and a solid one at
+        # 0.1-0.3, and nothing for a stroke shorter than one interval.
+        csp_spaced = (
+            soft_build_up
+            and not thin_soft_tip
+            and brush.auto_interval_type == FIXED_INTERVAL_TYPE
+        )
+        start_unlaid = csp_spaced
+
         def stamp_step(stamp_size: float) -> float:
+            if csp_spaced:
+                return max(1.0, stamp_size * brush.interval_base)
             if dense_shaped:
                 return max(
                     1.0, stamp_size * brush.interval_base / 30.0 * brush.thickness_base
@@ -656,6 +671,7 @@ def render_vector_line_stamp(
 
         def draw_stamp(s: VectorSample, tangent_rad: float) -> float:
             """Returns the per-stamp size so the caller can adjust step_px."""
+            nonlocal start_unlaid
             # Per-stamp curve point. Pressure is used as stored: CSP draws
             # nothing for a pressure-0 sample of a brush whose flow curve
             # starts at 0 (a former 0.1 floor drew those). The disk only
@@ -710,6 +726,9 @@ def render_vector_line_stamp(
                 # rate: CSP's fade toward a low-flow point (a square cut
                 # end) measured closer to this than to either alone.
                 cap = stroke_opacity_ceiling(brush, stroke_op, cp, effector_curves)
+                if csp_spaced and not has_pressure_opacity_curve(brush):
+                    # levels off at the stroke opacity, without the gain
+                    cap = stroke_op
                 cap *= sample_flow_factor(s)
                 if not grain_on_ceiling:
                     cap = min(1.0, cap)
@@ -750,9 +769,13 @@ def render_vector_line_stamp(
                             nominal_size, ss, aspect
                         )
                         stroke_stats["k"] = max(stroke_stats["k"], alpha * line_density)
-                    alpha = soft_disc_stamp_rate(
-                        alpha, brush.hardness, stamp_step(size), size, line_density
-                    )
+                    if csp_spaced:
+                        alpha = 0.0 if start_unlaid else min(alpha, 1.0)
+                        start_unlaid = False
+                    else:
+                        alpha = soft_disc_stamp_rate(
+                            alpha, brush.hardness, stamp_step(size), size, line_density
+                        )
             else:
                 # MAX-combined strokes: the implicit linear pressure flow
                 # (``FlowEffector`` flags 0x1) or the pressure opacity

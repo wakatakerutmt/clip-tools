@@ -615,7 +615,10 @@ tip's falloff integrated along the line in radius units (2 at the center
 of a hard tip, ``1 + hardness`` for the linear soft falloff) and
 ``D = LINE_DENSITY × (1 - exp(-size / SIZE_PX))``. Re-converted lines fit
 flows 0.2 / 0.7 with one exponential; matching their ink needed D ≈ 1.1 /
-1.6 / 2.45 / 3.3 at 2 / 3 / 6 / 12 px."""
+1.6 / 2.45 / 3.3 at 2 / 3 / 6 / 12 px. Only the thin tips (hardness up
+to ``ACCUMULATING_SOFT_DISC_TIP_MAX_HARDNESS``) build up this way; harder
+soft discs are laid at CSP's own spacing (``render_vector_line_stamp``,
+#277)."""
 
 SOFT_DISC_DENSITY_SIZE_PX = 4.7
 """Stamp diameter (canvas px) over which ``SOFT_DISC_LINE_DENSITY`` ramps
@@ -1040,6 +1043,12 @@ pencil tip re-converted at ThicknessBase 0.5 / 0.7 / 0.85 came out at
 0.95-0.97x of CSP's ink built up this way, and 0.63-0.71x drawn as a thin
 tip (``thin_tip_mask`` and dense stamping), a soft line without CSP's solid
 core. The thin-tip handling was measured on types 1 and 3."""
+
+FIXED_INTERVAL_TYPE = 0
+"""``BrushStyle.AutoIntervalType`` of brushes stamped every ``diameter ×
+IntervalBase``. Soft discs (hardness 0.2-0.9) of this type are laid at that
+spacing (#277). A soft disc of type 2 at IntervalBase 1.0 came out solid in
+CSP, where that spacing would draw a dotted line: type 2 does not use it."""
 
 STAMP_INTERVAL_TYPE = 1
 """``BrushStyle.AutoIntervalType`` of the shaped tips that are, like type 2
