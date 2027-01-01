@@ -461,9 +461,10 @@ def test_a_base_at_255_draws_at_254_with_or_without_layers_clipped_on_it():
 
 
 def test_clipping_chain_takes_only_the_form_checked_against_csp():
-    """Source-atop applies only to a NORMAL opaque leaf base with shown
-    leaves clipped on it, in any blend mode with a blend function; anything
-    else keeps the masked over-blend."""
+    """Source-atop applies to a shown leaf base in any blend mode with a
+    blend function, at any opacity, with shown leaves clipped on it in any
+    blend mode with a blend function; anything else keeps the masked
+    over-blend."""
     from clip_tools.composite.compositor import Compositor
 
     def chain_taken(edit):
@@ -477,12 +478,40 @@ def test_clipping_chain_takes_only_the_form_checked_against_csp():
 
     assert chain_taken(lambda b, c: None)
     assert chain_taken(lambda b, c: setattr(c.metadata, "layer_composite", 2))
-    assert not chain_taken(lambda b, c: setattr(b.metadata, "layer_composite", 2))
-    assert not chain_taken(lambda b, c: setattr(b.metadata, "layer_opacity", 128))
+    assert chain_taken(lambda b, c: setattr(b.metadata, "layer_composite", 2))
+    assert chain_taken(lambda b, c: setattr(b.metadata, "layer_opacity", 128))
     # 255 still counts as an opaque base, though it draws at 254/255 (#227).
     assert chain_taken(lambda b, c: setattr(b.metadata, "layer_opacity", 255))
     assert not chain_taken(lambda b, c: setattr(b, "visible", False))
     assert not chain_taken(lambda b, c: setattr(c, "visible", False))
+
+
+def test_a_chain_on_a_multiply_base_merges_by_the_bases_blend_mode_and_opacity():
+    """CSP draws the clipped layers onto the base, then merges the result by
+    the base's blend mode and opacity (#275): an opaque red clipped onto a
+    grey MULTIPLY base at alpha 128/255 over white tints the white red by
+    128/255. The masked over-blend drew the grey, then the red over it."""
+    from clip_tools.composite.compositor import composite
+
+    canvas = (20, 20)
+    white = _mk_leaf_shim(
+        image=_mk_rect(canvas, 0, 0, 20, 20, (255, 255, 255, 255)),
+        bbox_xy=(0, 0),
+        canvas_hw=canvas,
+        layer_id=3,
+    )
+    group = semi_transparent_line_with_recoloured_copy(255)
+    base, clipped = group._children
+    base._raster[1].image[5:15, 5:15] = (128, 128, 128, 128)
+    base.metadata.layer_composite = 2
+    group._children = [white, base, clipped]
+    for layer in group._children:
+        layer._raster = {k: v for c in group._children for k, v in c._raster.items()}
+    color, _shape, alpha = composite(group)
+    assert alpha[10, 10, 0] == pytest.approx(1.0, abs=1e-6)
+    assert color[10, 10].tolist() == pytest.approx(
+        [1.0, 1 - 128 / 255, 1 - 128 / 255], abs=1e-6
+    )
 
 
 def test_a_hidden_clipped_layer_does_not_change_how_the_others_draw():
