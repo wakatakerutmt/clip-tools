@@ -1062,6 +1062,35 @@ pencil tip re-converted at ThicknessBase 0.5 / 0.7 / 0.85 came out at
 tip (``thin_tip_mask`` and dense stamping), a soft line without CSP's solid
 core. The thin-tip handling was measured on types 1 and 3."""
 
+
+def hard_flat_shaped_tip(brush) -> bool:
+    """Type-2 shaped tips that are hard (hardness 1) and flat (ThicknessBase
+    < 1), drawn unlike the round ones in two ways.
+
+    * They build up as a ``SHAPED_BUILD_UP_MIN_SIZE_PX`` tip at every size:
+      CSP does not space them out as they grow. One key-animation layer of a
+      grainy pencil of this kind, re-converted by CSP with every stroke 0.6 /
+      1.0 / 1.5 / 2.0 times as large, came out 1.06 / 0.98 / 0.89 / 0.84x of
+      CSP's ink spaced in proportion to the size (the thick lines' cores
+      stayed grainy where CSP's fill in solid), and 1.06 / 1.03 / 1.03 /
+      1.04x spaced as a 2 px tip.
+    * Their image keeps its transparent padding at the brush size instead of
+      being scaled up until its painted part spans it: a tip image painted
+      over 45% of its width drew lines twice as wide as CSP's (6 px at size
+      15), and 1.00x of CSP's ink unscaled.
+
+    Across the ground truths the pair moved, all 20 came closer. Round tips
+    (the colour-trace disc ``SHAPED_STAMP_INTERVAL`` was fitted on) and soft
+    flat tips keep both: spaced at 2 px, a soft flat tip's painted background
+    came out farther from its ground truth (mean difference 0.99 -> 1.34),
+    and unscaled it did too (0.99 -> 1.29)."""
+    return (
+        brush.auto_interval_type == AUTO_INTERVAL_SIZE
+        and brush.hardness >= 1.0
+        and brush.thickness_base < 1.0
+    )
+
+
 FIXED_INTERVAL_TYPE = 0
 """``BrushStyle.AutoIntervalType`` of brushes stamped every ``diameter ×
 IntervalBase``. Soft discs (hardness 0.2-0.9) of this type are laid at that

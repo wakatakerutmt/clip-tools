@@ -170,6 +170,73 @@ def test_shaped_stroke_ink_grows_with_size_at_the_same_peak(monkeypatch):
     assert peak6 == pytest.approx(peak2, abs=0.05)
 
 
+def test_a_hard_flat_type2_tip_builds_up_more_as_it_grows(monkeypatch):
+    # CSP does not space a hard flat type-2 tip (ThicknessBase < 1) out as it
+    # grows (hard_flat_shaped_tip): its thick lines fill in where a round
+    # tip's keep the same peak at every size.
+    def peak(size, thickness_base):
+        a = (
+            render_shaped(
+                monkeypatch,
+                SQUARE_NIB,
+                mk_single_stamp_stroke(
+                    brush_size=size, points=[(20.0 + i, 50.0) for i in range(61)]
+                ),
+                canvas=(100, 100),
+                interval_base=1.0,
+                flow_base=0.1,
+                auto_interval_type=2,
+                thickness_base=thickness_base,
+            )[..., 3]
+            / 255.0
+        )
+        return float(a[:, 30:70].max())
+
+    assert peak(12.0, 0.85) > 1.5 * peak(4.0, 0.85)
+    assert peak(12.0, 1.0) == pytest.approx(peak(4.0, 1.0), abs=0.05)
+
+
+def test_a_hard_flat_type2_tip_keeps_its_image_padding(monkeypatch):
+    # CSP draws a hard flat type-2 tip's image with its transparent padding
+    # at the brush size (hard_flat_shaped_tip): a tip painted over the middle
+    # half of its width draws a line half as wide as a fully painted one.
+    # Other shaped tips are scaled until their painted part spans the size.
+    padded = np.zeros((32, 32), dtype=np.uint8)
+    padded[:, 8:24] = 255
+
+    def width(nib, thickness_base):
+        a = (
+            render_shaped(
+                monkeypatch,
+                nib,
+                mk_single_stamp_stroke(
+                    brush_size=20.0, points=[(50.0, 20.0 + i) for i in range(61)]
+                ),
+                canvas=(100, 100),
+                interval_base=1.0,
+                auto_interval_type=2,
+                thickness_base=thickness_base,
+            )[..., 3]
+            / 255.0
+        )
+        return float((a[45:55, :] > 0.5).sum(axis=1).mean())
+
+    full = np.full((32, 32), 255, dtype=np.uint8)
+    assert width(padded, 0.85) < 0.65 * width(full, 0.85)
+    assert width(padded, 1.0) == pytest.approx(width(full, 1.0), rel=0.15)
+
+
+def test_a_soft_flat_type2_tip_keeps_the_proportional_spacing():
+    from clip_tools.stamp import hard_flat_shaped_tip
+    from tests.builders import mk_shaped_brush
+
+    hard = mk_shaped_brush(texture_pattern=0)
+    hard.auto_interval_type, hard.thickness_base = 2, 0.85
+    assert hard_flat_shaped_tip(hard)
+    hard.hardness = 0.2
+    assert not hard_flat_shaped_tip(hard)
+
+
 def test_a_type1_shaped_line_builds_up_in_proportion_to_its_size(monkeypatch):
     # CSP builds full-width AutoIntervalType-1 tips up per size too
     # (STAMP_INTERVAL_TYPE): a pencil whose size follows the pen pressure
