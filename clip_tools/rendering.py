@@ -55,6 +55,7 @@ from clip_tools.stamp import (
     accumulating_soft_disc_tip,
     alias_off_edges,
     built_up,
+    hard_flat_shaped_tip,
     composite_alpha_onto,
     composite4_texture,
     compute_stamp_alpha,
@@ -402,9 +403,10 @@ def render_vector_line_stamp(
         per_stamp_alpha = brush.flow_base
 
         # Shaped brushes (pattern_style > 0): the image is scaled so its
-        # painted stripe (not its transparent padding) matches brush_size.
+        # painted stripe (not its transparent padding) matches brush_size,
+        # except a hard flat type-2 tip's (``hard_flat_shaped_tip``).
         shaped = brush.pattern_style > 0
-        if shaped:
+        if shaped and not hard_flat_shaped_tip(brush):
             tex_h, tex_w = tex_mask.shape
             # For tall textures the painted stripe runs vertically — its width
             # is the count of non-zero columns. For wide textures, it's rows.
@@ -921,12 +923,14 @@ def render_vector_line_stamp(
                 rate = 1.0 - (1.0 - rate) ** SHAPED_FLOW_EXPONENT
                 rate = min(rate, SHAPED_BUILD_UP_RATE_MAX)
                 # A type-2 tip thinned under 2 px builds up as a 2 px one
-                # (``SHAPED_BUILD_UP_MIN_SIZE_PX``).
-                build_size = (
-                    max(size, SHAPED_BUILD_UP_MIN_SIZE_PX * ss)
-                    if brush.auto_interval_type == AUTO_INTERVAL_SIZE
-                    else size
-                )
+                # (``SHAPED_BUILD_UP_MIN_SIZE_PX``); a hard flat one does at
+                # every size (``hard_flat_shaped_tip``).
+                if hard_flat_shaped_tip(brush):
+                    build_size = SHAPED_BUILD_UP_MIN_SIZE_PX * ss
+                elif brush.auto_interval_type == AUTO_INTERVAL_SIZE:
+                    build_size = max(size, SHAPED_BUILD_UP_MIN_SIZE_PX * ss)
+                else:
+                    build_size = size
                 spacing = max(1.0, build_size * brush.interval_base * build_up_interval)
                 rate = 1.0 - (1.0 - rate) ** (stamp_step(size) / spacing)
             cx = (s.x + PATTERN_STAMP_OFFSET_PX) * ss - stroke_alpha_origin[0]
