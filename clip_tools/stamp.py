@@ -1097,6 +1097,36 @@ IntervalBase``. Soft discs (hardness 0.2-0.9) of this type are laid at that
 spacing (#277). A soft disc of type 2 at IntervalBase 1.0 came out solid in
 CSP, where that spacing would draw a dotted line: type 2 does not use it."""
 
+FLAT_SOFT_DISC_LONG_AXIS = 0.9
+"""Length of a flat soft disc's long axis (``flat_soft_disc``), as a share
+of the brush size."""
+
+
+def flat_soft_disc(brush) -> bool:
+    """Soft (hardness < 0.9) disc tips flattened by ThicknessBase < 1, of
+    the fixed interval type with anti-aliasing 2, which CSP draws unlike
+    ``compute_stamp_dimensions``' ellipse in two ways: their thin axis is
+    the tip's x axis (not y), and their long axis is
+    ``FLAT_SOFT_DISC_LONG_AXIS`` of the brush size.
+
+    One layer of such a brush, re-converted by CSP with the rotation random
+    off and ThicknessBase 0.3 / 0.6 / 0.85, drew vertical lines as thin as
+    the thin axis and horizontal ones as wide as the long axis, where
+    clip-tools drew the reverse (mean difference 2.96 / 2.06 / 1.13). Turned
+    a quarter, 0.62 / 0.82 / 0.86; with the long axis at 0.95 / 0.9 / 0.85
+    / 0.8 of the size as well, 0.95 / 0.91 / 0.93 / 1.03 for 0.3 and 0.75 /
+    0.70 / 0.71 / 0.79 for 0.85. With the rotation random on, the copy went
+    1.26 -> 1.01. Across the ground truths, the 22 images it moved came
+    closer; applied to every flat disc, 14 more moved farther."""
+    return (
+        brush.pattern_style == 0
+        and brush.auto_interval_type == FIXED_INTERVAL_TYPE
+        and brush.anti_alias == 2
+        and brush.hardness < 0.9
+        and brush.thickness_base < 1.0
+    )
+
+
 STAMP_INTERVAL_TYPE = 1
 """``BrushStyle.AutoIntervalType`` of the shaped tips that are, like type 2
 (``AUTO_INTERVAL_SIZE``), built up in proportion to their size, at

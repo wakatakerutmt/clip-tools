@@ -56,6 +56,8 @@ from clip_tools.stamp import (
     alias_off_edges,
     built_up,
     hard_flat_shaped_tip,
+    flat_soft_disc,
+    FLAT_SOFT_DISC_LONG_AXIS,
     composite_alpha_onto,
     composite4_texture,
     compute_stamp_alpha,
@@ -832,6 +834,10 @@ def render_vector_line_stamp(
                         * apply_effector(thick, 1.0, cp, effector_curves)
                     )
                     rot = stamp_rotation(brush, base_rot, s.angle_deg, rng)
+                    if flat_soft_disc(brush):
+                        # thin along x, long axis shortened (``flat_soft_disc``)
+                        rx *= FLAT_SOFT_DISC_LONG_AXIS
+                        rot += np.pi / 2
                 # Accumulating strokes build up toward ``cap``; the rest
                 # (hard pens, soft multiply pens) keep the per-pixel MAX.
                 #
