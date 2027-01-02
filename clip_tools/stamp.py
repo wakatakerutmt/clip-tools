@@ -1117,7 +1117,9 @@ def flat_soft_disc(brush) -> bool:
     / 0.8 of the size as well, 0.95 / 0.91 / 0.93 / 1.03 for 0.3 and 0.75 /
     0.70 / 0.71 / 0.79 for 0.85. With the rotation random on, the copy went
     1.26 -> 1.01. Across the ground truths, the 22 images it moved came
-    closer; applied to every flat disc, 14 more moved farther."""
+    closer; applied to every flat disc, 14 more moved farther. The build-up
+    rate (``soft_disc_line_density``, ``soft_disc_stamp_rate``) keeps the
+    unshortened tip, as it was when the 0.9 was measured."""
     return (
         brush.pattern_style == 0
         and brush.auto_interval_type == FIXED_INTERVAL_TYPE
