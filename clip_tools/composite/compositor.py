@@ -237,7 +237,11 @@ def _run(
     # CSP clipping-group (「下のレイヤーでクリッピング」, layer_clip=1): a
     # clipped sibling draws only where the most recent non-clipped sibling
     # (the chain base) has alpha; a folder base clips by its composited
-    # alpha (only in the shape checked against CSP: ``_clips_by_folder_alpha``).
+    # alpha, in any blend mode and at any opacity. A pass-through folder base
+    # does not clip: CSP draws the clipped layers as if not clipped, outside
+    # the folder's layers too, with or without a paper under them. A hidden
+    # base draws nothing of the layers clipped onto it. All checked against
+    # CSP's export (#86, #87, #109).
     # A leaf base, or a NORMAL opaque folder base, whose shown clipped layers
     # are all leaves in a blend mode with a blend function is composited as
     # CSP does (``apply_clipping_chain``): the clipped layers onto the base,
@@ -248,6 +252,7 @@ def _run(
     # the clipped layer rather than paint it unmasked (which leaks its full
     # source across the canvas; see Issue #54).
     clip_mask_source: Optional[Plane] = None
+    clip_unmasked = False  # the base is a shown pass-through folder
     # A layer clipped onto an HSL correction is not drawn: how CSP clips onto
     # a correction is not checked. Reported, not dropped silently.
     clips_onto_correction = False
@@ -263,6 +268,9 @@ def _run(
                 i = end
                 continue
         i += 1
+        if is_clipped and clip_unmasked:
+            compositor.apply(layer)
+            continue
         if is_clipped and clip_mask_source is None:
             if clips_onto_correction and compositor.is_shown(layer):
                 warn_unsupported(layer, also=(Feature.ADJUSTMENT_LAYER,))
@@ -273,7 +281,17 @@ def _run(
         )
         if not is_clipped:
             clips_onto_correction = leaf_hsl(layer) is not None
-            if is_group(layer) and not _clips_by_folder_alpha(compositor, layer):
+            shown = compositor.is_shown(layer)
+            clip_unmasked = shown and _passes_through(layer)
+            # Here the chain was declined (a clipped folder, or a blend mode
+            # without a blend function). The masked over-blend ignores the
+            # base's opacity and blend mode, so on a folder that is not
+            # NORMAL and opaque the clipped layers are dropped, as before.
+            if (
+                not shown
+                or clip_unmasked
+                or (is_group(layer) and not _opaque_normal(layer))
+            ):
                 clip_mask_source = None
             else:
                 clip_mask_source = (
@@ -463,7 +481,8 @@ class Compositor:
 
         This path takes a shown leaf base in any blend mode with a blend
         function, at any opacity, or a folder base by its composited colour
-        and alpha (NORMAL at full opacity, #107), with shown clipped leaves
+        and alpha in any blend mode with a blend function, at any opacity
+        (#107, #87), with shown clipped leaves
         in any blend mode with a blend function or HSL corrections
         (clip_tools.adjustment_layers). Otherwise it returns False and draws
         nothing, and the caller uses the masked over-blend.
@@ -471,7 +490,6 @@ class Compositor:
         shown = [c for c in clipped if self.is_shown(c)]
         if (
             not shown
-            or (is_group(base) and not _clips_by_folder_alpha(self, base))
             or not self.is_shown(base)
             or _blend_mode(base) not in BLEND_FUNC
             or any(is_group(c) or _blend_mode(c) not in BLEND_FUNC for c in shown)
@@ -1152,11 +1170,9 @@ def _blend_mode(layer) -> LayerComposite:
         return LayerComposite.NORMAL
 
 
-def _clips_by_folder_alpha(compositor, folder) -> bool:
-    """Whether the layers clipped onto ``folder`` are masked by its
-    composited alpha. Only the shape checked against CSP's export (#107): a
-    NORMAL, fully opaque folder, a cel registered to a light table included
-    (#237). Otherwise the clipped layers are dropped, as before."""
-    return (
-        _blend_mode(folder) == LayerComposite.NORMAL and _stored_opacity(folder) >= 255
-    )
+def _opaque_normal(layer) -> bool:
+    return _blend_mode(layer) == LayerComposite.NORMAL and _stored_opacity(layer) >= 255
+
+
+def _passes_through(layer) -> bool:
+    return is_group(layer) and _blend_mode(layer) == LayerComposite.PASS_THROUGH
