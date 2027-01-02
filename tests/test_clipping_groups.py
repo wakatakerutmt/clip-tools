@@ -309,24 +309,88 @@ def test_clipping_group_group_base_clips_by_its_composited_alpha():
     )
 
 
-@pytest.mark.parametrize(
-    "field,value",
-    [("layer_composite", 30), ("layer_opacity", 128)],  # 30 = PASS_THROUGH
-)
-def test_clipping_group_unchecked_group_base_drops_the_clipped_layer(field, value):
-    """Only a NORMAL, fully opaque folder is a clipping base (the shape
-    checked against CSP's export, #107); on any other folder the clipped
-    layer is dropped, as before."""
+@pytest.mark.parametrize("composite_mode", [0, 2])  # NORMAL, MULTIPLY
+def test_clipping_group_folder_base_clips_at_any_opacity_and_blend_mode(composite_mode):
+    """A folder at half opacity, in NORMAL or MULTIPLY, clips the layer onto
+    it by its composited alpha, and the chain merges at the folder's
+    opacity (checked against CSP's export, #87): red inside the folder's
+    rect at about half alpha, nothing outside it."""
     from clip_tools.composite.compositor import composite
 
     grp = group_base_with_clipped_red()
-    setattr(grp._children[0].metadata, field, value)
+    grp._children[0].metadata.layer_opacity = 128
+    grp._children[0].metadata.layer_composite = composite_mode
     color, _shape, alpha = composite(grp)
-    assert alpha[15, 15, 0] > 0.4
-    assert color[15, 15, 2] > 0.9 and color[15, 15, 0] < 0.1, color[
-        15, 15
-    ]  # blue, no red
+    assert 0.4 < alpha[15, 15, 0] < 0.6, alpha[15, 15]
+    assert color[15, 15, 0] > 0.9 and color[15, 15, 2] < 0.1, color[15, 15]
     assert alpha[5, 5, 0] == 0.0
+
+
+def test_clipping_group_clipped_folder_on_a_half_opaque_folder_is_dropped():
+    """A folder clipped onto a folder that is not NORMAL and opaque cannot go
+    through the clipping chain, and the masked over-blend would ignore the
+    base's opacity: the clipped folder is dropped, as before (not checked
+    against CSP)."""
+    from clip_tools.composite.compositor import composite
+
+    grp = group_base_with_clipped_red()
+    canvas = (40, 40)
+    red = grp._children[1]
+    red.metadata.layer_clip = 0
+    grp._children[1] = _mk_group_shim(
+        children=[red], canvas_hw=canvas, layer_id=3, layer_clip=1
+    )
+    grp._children[0].metadata.layer_opacity = 128
+    color, _shape, alpha = composite(grp)
+    assert color[15, 15, 0] < 0.1 and color[15, 15, 2] > 0.9, color[15, 15]
+    assert alpha[5, 5, 0] == 0.0
+
+
+def test_clipping_group_pass_through_folder_base_does_not_clip():
+    """CSP draws a layer clipped onto a pass-through folder as if it were
+    not clipped, outside the folder's layers too (checked against CSP's
+    export with and without a paper under it, #109)."""
+    from clip_tools.composite.compositor import composite
+
+    grp = group_base_with_clipped_red()
+    grp._children[0].metadata.layer_composite = 30  # PASS_THROUGH
+    color, _shape, alpha = composite(grp)
+    for y, x in ((15, 15), (5, 5), (30, 30)):
+        assert alpha[y, x, 0] > 0.9, (y, x, alpha[y, x])
+        assert color[y, x, 0] > 0.9 and color[y, x, 2] < 0.1, (y, x, color[y, x])
+
+
+def leaf_base_with_clipped_red():
+    canvas = (40, 40)
+    base = _mk_leaf_shim(
+        image=_mk_rect(canvas, 10, 10, 20, 20, (0, 0, 255, 255)),
+        bbox_xy=(0, 0),
+        canvas_hw=canvas,
+        layer_id=1,
+    )
+    clipped = _mk_leaf_shim(
+        image=_mk_rect(canvas, 0, 0, 40, 40, (255, 0, 0, 255)),
+        bbox_xy=(0, 0),
+        canvas_hw=canvas,
+        layer_id=2,
+        layer_clip=1,
+    )
+    return _mk_group_shim(children=[base, clipped], canvas_hw=canvas, layer_id=10)
+
+
+def test_clipping_group_hidden_leaf_base_draws_nothing_clipped_onto_it():
+    """A base left out of the drawing (hidden, as the export leaves it out
+    with ``force`` and a filter) draws nothing of the layer clipped onto
+    it: CSP's export does not draw it (#86). Its shape used to clip the
+    layer, which then showed over the layers below."""
+    from clip_tools.composite.compositor import composite
+
+    _color, _shape, alpha = composite(
+        leaf_base_with_clipped_red(),
+        force=True,
+        layer_filter=lambda layer: layer.layer_id != 1,
+    )
+    assert float(alpha.max()) == 0.0
 
 
 def test_clipping_group_light_table_reference_base_clips_like_any_folder():
